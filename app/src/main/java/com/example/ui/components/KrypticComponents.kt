@@ -129,6 +129,40 @@ fun KrypticLogoBadge(
 }
 
 /**
+ * Unified top header shared across all 3 root tabs (Explorer, Editor, Dismantle)
+ * so the Kryptic Dysmantle logo stays locked at the exact same coordinates.
+ */
+@Composable
+fun KrypticTabHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        KrypticLogoBadge(
+            size = 30.dp,
+            shape = RoundedCornerShape(9.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        actions()
+    }
+}
+
+/**
  * Clean borderless metric item for stream telemetry.
  */
 @Composable

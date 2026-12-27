@@ -42,4 +42,7 @@
     <string name="action_drive_short">Drive</string>
     <string name="action_open_drive">On Drive</string>
     <string name="cd_upload_drive">Upload cleaned video to Google Drive</string>
+    <string name="nav_explorer">Explorer</string>
+    <string name="nav_editor">Editor</string>
+    <string name="nav_dismantle">Dismantle</string>
 </resources>
