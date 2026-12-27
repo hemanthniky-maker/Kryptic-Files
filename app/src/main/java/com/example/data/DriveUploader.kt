@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 object DriveUploader {
 
     const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
-    private const val DRIVE_FOLDER_NAME = "KrypticDismamtle"
+    private const val DRIVE_FOLDER_NAME = "Kryptic Dysmantle"
     private const val JSON_MEDIA_TYPE = "application/json; charset=utf-8"
 
     data class DriveUploadResult(
@@ -49,7 +49,7 @@ object DriveUploader {
                 error("Cleaned video file size could not be read.")
             }
 
-            // Step 1: Find or create the KrypticDismamtle folder inside Google Drive
+            // Step 1: Find or create the Kryptic Dysmantle folder inside Google Drive
             val folderId = findOrCreateFolder(accessToken)
 
             // Step 2: Initiate resumable upload session

@@ -68,6 +68,13 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    jniLibs {
+      // Compress native .so libraries in the APK for drastically smaller downloads;
+      // all bundled .so binaries remain 16KB ELF-aligned for Android 15+ devices.
+      useLegacyPackaging = true
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -109,7 +116,7 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
-  implementation(libs.ffmpeg.kit.full.gpl)
+  implementation(libs.ffmpeg.kit.min.gpl)
   // implementation(libs.firebase.ai)
   // implementation(libs.firebase.firestore)
   // implementation(libs.firebase.auth)

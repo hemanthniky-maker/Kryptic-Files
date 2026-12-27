@@ -73,7 +73,7 @@ val KrypticShapes = Shapes(
 )
 
 @Composable
-fun KrypticDismamtleTheme(
+fun KrypticDysmantleTheme(
     darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {

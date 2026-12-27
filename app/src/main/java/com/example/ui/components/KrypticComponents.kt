@@ -102,7 +102,7 @@ fun AmbientObsidianBackdrop(
 }
 
 /**
- * Borderless, seamless KrypticDismamtle sigil emblem on pure black.
+ * Borderless, seamless Kryptic Dysmantle sigil emblem on pure black.
  */
 @Composable
 fun KrypticLogoBadge(

@@ -1,5 +1,5 @@
 {
-  "name": "KrypticDismamtle",
+  "name": "Kryptic Dysmantle",
   "description": "On-device video AI/container metadata stripper with ffprobe inspection, Fast lossless and Balanced re-encode modes, and optional audio removal.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

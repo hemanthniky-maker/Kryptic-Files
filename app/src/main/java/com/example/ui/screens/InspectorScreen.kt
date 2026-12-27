@@ -137,7 +137,8 @@ fun InspectorScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(id = R.string.cd_back)
+                            contentDescription = stringResource(id = R.string.cd_back),
+                            tint = MaterialTheme.colorScheme.onBackground
                         )
                     }
                     Text(
@@ -152,6 +153,9 @@ fun InspectorScreen(
                     )
                     TextButton(
                         onClick = onAddMoreVideos,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ),
                         modifier = Modifier.testTag("add_more_videos_button")
                     ) {
                         Icon(

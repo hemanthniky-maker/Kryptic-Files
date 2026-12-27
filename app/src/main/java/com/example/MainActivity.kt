@@ -51,7 +51,8 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InspectorScreen
 import com.example.ui.screens.ProcessingScreen
 import com.example.ui.screens.ResultScreen
-import com.example.ui.theme.KrypticDismamtleTheme
+import androidx.compose.material3.MaterialTheme
+import com.example.ui.theme.KrypticDysmantleTheme
 import com.example.util.FileHelper
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -78,7 +79,7 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            KrypticDismamtleTheme(darkTheme = true) {
+            KrypticDysmantleTheme(darkTheme = true) {
                 KrypticApp(viewModel = viewModel)
             }
         }
@@ -295,7 +296,8 @@ private fun KrypticApp(viewModel: MainViewModel) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        containerColor = Color.Transparent
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground
     ) { _ ->
         NavHost(
             navController = navController,

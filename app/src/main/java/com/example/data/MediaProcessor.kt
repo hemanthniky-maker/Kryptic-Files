@@ -11,6 +11,8 @@ import com.example.model.TagScope
 import com.example.model.VideoProbeInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -82,26 +84,98 @@ object MediaProcessor {
         val errorMessage: String? = null
     )
 
-    suspend fun probeVideo(filePath: String): Result<VideoProbeInfo> = withContext(Dispatchers.IO) {
-        runCatching {
-            val file = File(filePath)
-            if (!file.exists()) error("Video file not found on cache.")
+    private val probeMutex = Mutex()
+    private val initLock = Any()
 
-            val args = arrayOf(
-                "-v", "quiet",
-                "-print_format", "json",
-                "-show_format",
-                "-show_streams",
-                "-show_chapters",
-                filePath
-            )
-            val session = FFprobeKit.executeWithArguments(args)
-            val output = session.output.orEmpty()
-            if (!ReturnCode.isSuccess(session.returnCode) || output.isBlank()) {
-                val hint = session.allLogsAsString?.takeLast(240)?.trim().orEmpty()
-                error(if (hint.isNotBlank()) "ffprobe failed: $hint" else "ffprobe could not read this container.")
+    @Volatile
+    private var engineInitDone = false
+
+    private var engineInitFailure: Throwable? = null
+
+    /**
+     * Loads native FFmpeg/FFmpegKit libraries in dependency order on a single
+     * synchronized path to prevent concurrent <clinit> races on FFmpegKitConfig.
+     */
+    fun ensureEngineInitialized() {
+        if (engineInitDone) {
+            engineInitFailure?.let { throw it }
+            return
+        }
+        synchronized(initLock) {
+            if (engineInitDone) {
+                engineInitFailure?.let { throw it }
+                return
             }
-            parseProbeJson(output, file.length())
+            try {
+                // Pre-load shared libraries explicitly so OEM dynamic linkers resolve
+                // transitive dependencies (e.g., libc++_shared.so) before libffmpegkit.so.
+                val orderedLibs = listOf(
+                    "c++_shared",
+                    "avutil",
+                    "swscale",
+                    "swresample",
+                    "avcodec",
+                    "avformat",
+                    "avfilter",
+                    "avdevice",
+                    "ffmpegkit_abidetect",
+                    "ffmpegkit"
+                )
+                for (lib in orderedLibs) {
+                    runCatching { System.loadLibrary(lib) }
+                }
+                // Trigger FFmpegKitConfig static initialization once under lock.
+                FFmpegKitConfig.getVersion()
+                engineInitFailure = null
+            } catch (t: Throwable) {
+                engineInitFailure = t
+                throw t
+            } finally {
+                engineInitDone = true
+            }
+        }
+    }
+
+    private fun formatThrowable(t: Throwable): String {
+        val parts = mutableListOf<String>()
+        var current: Throwable? = t
+        var depth = 0
+        while (current != null && depth < 3) {
+            val type = current.javaClass.simpleName.ifBlank { "Error" }
+            val msg = current.message?.takeIf { it.isNotBlank() }
+            parts += if (msg != null) "$type: $msg" else type
+            current = current.cause?.takeIf { it !== current }
+            depth++
+        }
+        return parts.joinToString(" → ")
+    }
+
+    suspend fun probeVideo(filePath: String): Result<VideoProbeInfo> = withContext(Dispatchers.IO) {
+        probeMutex.withLock {
+            try {
+                val file = File(filePath)
+                if (!file.exists()) error("Video file not found on cache.")
+
+                ensureEngineInitialized()
+
+                val args = arrayOf(
+                    "-v", "quiet",
+                    "-print_format", "json",
+                    "-show_format",
+                    "-show_streams",
+                    "-show_chapters",
+                    filePath
+                )
+                val session = FFprobeKit.executeWithArguments(args)
+                val output = session.output.orEmpty()
+                if (!ReturnCode.isSuccess(session.returnCode) || output.isBlank()) {
+                    val hint = session.allLogsAsString?.takeLast(240)?.trim().orEmpty()
+                    error(if (hint.isNotBlank()) "ffprobe failed: $hint" else "ffprobe could not read this container.")
+                }
+                Result.success(parseProbeJson(output, file.length()))
+            } catch (t: Throwable) {
+                Result.failure(RuntimeException(formatThrowable(t), t))
+            }
         }
     }
 

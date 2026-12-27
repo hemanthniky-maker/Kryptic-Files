@@ -180,7 +180,7 @@ fun HomeScreen(
                     }
 
                     Text(
-                        text = "Saves on-device to Movies/KrypticDismamtle",
+                        text = "Saves on-device to Movies/Kryptic Dysmantle",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                         textAlign = TextAlign.Center

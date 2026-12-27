@@ -272,14 +272,14 @@ class VideoCleanWorker(
                 )
                 val afterProbe = MediaProcessor.probeVideo(tempOutput.absolutePath).getOrNull()
 
-                // Export to MediaStore Movies/KrypticDismamtle
+                // Export to MediaStore Movies/Kryptic Dysmantle
                 ProcessingBatchStore.updateProgress(
                     ProcessingProgress(
                         currentIndex = index,
                         totalCount = total,
                         currentFileName = spec.displayName,
                         percent = ((index + 0.98f) / total.toFloat()).coerceIn(0f, 0.99f),
-                        stageMessage = "Saving to Movies/KrypticDismamtle...",
+                        stageMessage = "Saving to Movies/Kryptic Dysmantle...",
                         totalDurationMs = spec.beforeInfo.durationMs
                     )
                 )

@@ -432,7 +432,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             if (successCount > 0) {
                 val msg = if (successCount == 1) {
-                    "Uploaded to Drive / KrypticDismamtle."
+                    "Uploaded to Drive / Kryptic Dysmantle."
                 } else {
                     "Uploaded $successCount videos to Drive."
                 }

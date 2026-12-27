@@ -4,7 +4,7 @@ import androidx.compose.ui.graphics.Color
 
 // =============================================================================
 // LOGO-DRIVEN ACCENT TOKENS
-// Swap these hex values anytime to re-skin the entire KrypticDismamtle palette.
+// Swap these hex values anytime to re-skin the entire Kryptic Dysmantle palette.
 // Primary (#FDA811) was sampled directly from the center of the provided logo.
 // =============================================================================
 val BrandPrimaryAccent = Color(0xFFFDA811)      // Vivid Amber-Gold sigil core
