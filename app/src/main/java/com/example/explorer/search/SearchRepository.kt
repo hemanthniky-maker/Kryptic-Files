@@ -128,6 +128,45 @@ class SearchRepository(
         indexedFileDao.suggestNames(clean)
     }
 
+    suspend fun upsertDirectFile(file: File) = withContext(Dispatchers.IO) {
+        if (!file.exists()) return@withContext
+        val parent = file.parentFile ?: return@withContext
+        val vol = DirectStorageHelper.listDirectVolumes(context).firstOrNull { v ->
+            file.absolutePath.startsWith(v.rootPath)
+        }
+        val rootKey = vol?.let { "DIRECT:${it.rootPath}" } ?: "DIRECT:${parent.absolutePath}"
+        val folderLabel = if (vol != null) {
+            val rel = parent.absolutePath.removePrefix(vol.rootPath).trimStart('/')
+            if (rel.isBlank()) vol.label else "${vol.label}/$rel"
+        } else {
+            parent.name.ifBlank { parent.absolutePath }
+        }
+        val name = file.name
+        val isDir = file.isDirectory
+        val mime = if (isDir) "vnd.android.document/directory" else ExplorerFormatters.guessMimeType(name)
+        val modMs = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+        indexedFileDao.upsertAll(
+            listOf(
+                IndexedFileEntity(
+                    uri = Uri.fromFile(file).toString(),
+                    documentId = file.absolutePath,
+                    rootTreeUri = rootKey,
+                    folderPath = folderLabel,
+                    name = name,
+                    extension = if (isDir) "" else ExplorerFormatters.extensionOf(name),
+                    mimeType = mime,
+                    isDirectory = isDir,
+                    isHidden = ExplorerFormatters.isHiddenName(name),
+                    sizeBytes = if (isDir) 0L else file.length(),
+                    createdAtMs = modMs,
+                    lastModifiedMs = modMs,
+                    category = ExplorerFormatters.categorizeFile(name, mime, folderLabel, isDir),
+                    sourceKind = "DIRECT"
+                )
+            )
+        )
+    }
+
     /**
      * Incrementally indexes app-owned MediaStore videos + all user-granted SAF roots
      * without requesting any broad storage permission.

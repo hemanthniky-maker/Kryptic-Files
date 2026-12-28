@@ -216,7 +216,7 @@ fun AnalyzerScreen(
 
                     AnalyzerTab.LARGE -> CleanupItemsList(
                         items = data.largeFiles,
-                        emptyText = "No files over 50 MB indexed.",
+                        emptyText = "No files over 50 MB.",
                         selectedKeys = selectedKeys,
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
@@ -235,7 +235,7 @@ fun AnalyzerScreen(
 
                     AnalyzerTab.OLD -> CleanupItemsList(
                         items = data.oldFiles,
-                        emptyText = "No files older than 6 months indexed.",
+                        emptyText = "No files older than 6 months.",
                         selectedKeys = selectedKeys,
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
@@ -254,7 +254,7 @@ fun AnalyzerScreen(
 
                     AnalyzerTab.APKS -> CleanupItemsList(
                         items = data.unusedApks,
-                        emptyText = "No APK files indexed.",
+                        emptyText = "No APK files.",
                         selectedKeys = selectedKeys,
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
@@ -273,7 +273,7 @@ fun AnalyzerScreen(
 
                     AnalyzerTab.DOWNLOADS -> CleanupItemsList(
                         items = data.unnecessaryDownloads,
-                        emptyText = "No old or large downloads indexed.",
+                        emptyText = "No old or large downloads.",
                         selectedKeys = selectedKeys,
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
@@ -313,7 +313,7 @@ fun AnalyzerScreen(
                         if (data.folderSizes.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = "No folders indexed yet.",
+                                    text = "No folders yet.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -680,7 +680,7 @@ private fun OverviewTab(
                     }
                 } else {
                     Text(
-                        text = "Connect volume via SAF to analyze.",
+                        text = "Grant storage access to analyze.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -728,7 +728,7 @@ private fun OverviewTab(
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                             )
                             Text(
-                                text = "${data.totalIndexedFiles} indexed files",
+                                text = "${data.totalIndexedFiles} files",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

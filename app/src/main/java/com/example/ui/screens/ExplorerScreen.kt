@@ -277,6 +277,13 @@ fun ExplorerScreen(
                     val singleWritable = singleItem?.takeIf {
                         it.sourceKind == ExplorerSourceKind.SAF || it.sourceKind == ExplorerSourceKind.DIRECT
                     }
+                    val videoTargets = uiState.selectedVideoItems
+                    val allFiles = uiState.selectedItems.filterNot { it.isDirectory }
+                    val selectedImages = allFiles.filter { it.isImage }
+                    val selectedPdfs = allFiles.filter {
+                        it.name.endsWith(".pdf", ignoreCase = true) || it.mimeType == "application/pdf"
+                    }
+                    val singleEditableVideo = videoTargets.singleOrNull()
                     SelectionOverflowTopBar(
                         selectedCount = uiState.selectedKeys.size,
                         allSelected = allSelected,
@@ -285,13 +292,54 @@ fun ExplorerScreen(
                         onSelectAllToggle = {
                             if (allSelected) onClearSelection() else onSelectAll()
                         },
+                        onEdit = singleEditableVideo?.let { vid ->
+                            {
+                                val uri = vid.uri
+                                onClearSelection()
+                                onSendToEditor(uri)
+                            }
+                        },
+                        onSendToDismantle = if (videoTargets.isNotEmpty()) {
+                            {
+                                val uris = videoTargets.map { it.uri }
+                                onClearSelection()
+                                onSendToDismantle(uris)
+                            }
+                        } else null,
+                        onShare = if (allFiles.isNotEmpty()) {
+                            {
+                                val uris = allFiles.map { it.uri }
+                                onClearSelection()
+                                onShareUris(uris)
+                            }
+                        } else null,
                         onMoveTo = { onCutItems(uiState.selectedItems) },
                         onCopyTo = { onCopyItems(uiState.selectedItems) },
-                        onCompress = {
-                            val targets = uiState.selectedItems
-                            onClearSelection()
-                            onCreateArchiveFromItems(targets)
-                        },
+                        onCompress = if (allFiles.isNotEmpty()) {
+                            {
+                                val targets = allFiles
+                                onClearSelection()
+                                onCreateArchiveFromItems(targets)
+                            }
+                        } else null,
+                        onImagesToPdf = if (selectedImages.isNotEmpty() && selectedImages.size == allFiles.size && onImagesToPdf != null) {
+                            {
+                                onClearSelection()
+                                onImagesToPdf(selectedImages)
+                            }
+                        } else null,
+                        onConvertImages = if (selectedImages.size >= 2 && selectedImages.size == allFiles.size && onBatchConvertImages != null) {
+                            {
+                                onClearSelection()
+                                onBatchConvertImages(selectedImages)
+                            }
+                        } else null,
+                        onMergePdfs = if (selectedPdfs.size >= 2 && selectedPdfs.size == allFiles.size && onMergePdfs != null) {
+                            {
+                                onClearSelection()
+                                onMergePdfs(selectedPdfs)
+                            }
+                        } else null,
                         onRename = singleWritable?.let { w -> { onRequestRename(w) } },
                         onDeletePermanently = onRequestDeleteSelected,
                         onInfo = singleItem?.let { s -> { onClearSelection(); onShowProperties(s) } }
@@ -372,11 +420,11 @@ fun ExplorerScreen(
                             Box {
                                 IconButton(
                                     onClick = { sortMenuExpanded = true },
-                                    modifier = Modifier.testTag("explorer_sort_button")
+                                    modifier = Modifier.testTag("explorer_folder_overflow_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                        contentDescription = "Sort files",
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "More options",
                                         tint = MaterialTheme.colorScheme.onBackground
                                     )
                                 }
@@ -384,6 +432,38 @@ fun ExplorerScreen(
                                     expanded = sortMenuExpanded,
                                     onDismissRequest = { sortMenuExpanded = false }
                                 ) {
+                                    if (displayedItems.isNotEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Select all") },
+                                            onClick = {
+                                                sortMenuExpanded = false
+                                                onSelectAll()
+                                            }
+                                        )
+                                    }
+                                    if (uiState.canCreateFolderHere) {
+                                        DropdownMenuItem(
+                                            text = { Text("New folder") },
+                                            onClick = {
+                                                sortMenuExpanded = false
+                                                onOpenNewFolder()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("New text file") },
+                                            onClick = {
+                                                sortMenuExpanded = false
+                                                onOpenNewTextFile()
+                                            }
+                                        )
+                                    }
+                                    HorizontalDivider()
+                                    Text(
+                                        text = "Sort by",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
                                     ExplorerSortField.entries.forEach { field ->
                                         val active = uiState.sortField == field
                                         DropdownMenuItem(
@@ -418,29 +498,6 @@ fun ExplorerScreen(
                                         Icons.Rounded.ViewList
                                     },
                                     contentDescription = "Toggle list or grid view",
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                        }
-
-                        if (uiState.canCreateFolderHere) {
-                            IconButton(
-                                onClick = onOpenNewTextFile,
-                                modifier = Modifier.testTag("explorer_new_text_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.NoteAdd,
-                                    contentDescription = "New text file",
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                            IconButton(
-                                onClick = onOpenNewFolder,
-                                modifier = Modifier.testTag("explorer_new_folder_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CreateNewFolder,
-                                    contentDescription = "Create folder",
                                     tint = MaterialTheme.colorScheme.onBackground
                                 )
                             }
@@ -601,10 +658,10 @@ fun ExplorerScreen(
                                                 haptics = haptics
                                             ),
                                         contentPadding = PaddingValues(
-                                            start = 12.dp,
-                                            end = 12.dp,
+                                            start = 10.dp,
+                                            end = 8.dp,
                                             top = 4.dp,
-                                            bottom = if (uiState.isSelectionMode) 96.dp else 20.dp
+                                            bottom = 24.dp
                                         ),
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
@@ -646,7 +703,7 @@ fun ExplorerScreen(
                                             start = 14.dp,
                                             end = 14.dp,
                                             top = 6.dp,
-                                            bottom = if (uiState.isSelectionMode) 96.dp else 20.dp
+                                            bottom = 24.dp
                                         ),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -669,142 +726,6 @@ fun ExplorerScreen(
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
-
-                    // Contextual multi-select bottom action bar
-                    this@Column.AnimatedVisibility(
-                        visible = uiState.isSelectionMode,
-                        enter = slideInVertically { it } + fadeIn(),
-                        exit = slideOutVertically { it } + fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                    ) {
-                        val videoTargets = uiState.selectedVideoItems
-                        val allFiles = uiState.selectedItems.filterNot { it.isDirectory }
-                        val singleWritable = uiState.selectedItems.singleOrNull()
-                            ?.takeIf {
-                                it.sourceKind == ExplorerSourceKind.SAF || it.sourceKind == ExplorerSourceKind.DIRECT
-                            }
-
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 6.dp
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (videoTargets.size == 1) {
-                                    SelectionActionButton(
-                                        icon = Icons.Rounded.MovieCreation,
-                                        label = "Edit",
-                                        onClick = {
-                                            val uri = videoTargets.first().uri
-                                            onClearSelection()
-                                            onSendToEditor(uri)
-                                        }
-                                    )
-                                }
-                                if (videoTargets.isNotEmpty()) {
-                                    SelectionActionButton(
-                                        icon = Icons.Rounded.Shield,
-                                        label = "Dismantle",
-                                        accent = true,
-                                        onClick = {
-                                            val uris = videoTargets.map { it.uri }
-                                            onClearSelection()
-                                            onSendToDismantle(uris)
-                                        }
-                                    )
-                                }
-                                SelectionActionButton(
-                                    icon = Icons.Rounded.ContentCopy,
-                                    label = "Copy",
-                                    onClick = { onCopyItems(uiState.selectedItems) }
-                                )
-                                SelectionActionButton(
-                                    icon = Icons.Rounded.ContentCut,
-                                    label = "Cut",
-                                    onClick = { onCutItems(uiState.selectedItems) }
-                                )
-                                if (allFiles.isNotEmpty()) {
-                                    val selectedImages = allFiles.filter { it.isImage }
-                                    val selectedPdfs = allFiles.filter {
-                                        it.name.endsWith(".pdf", ignoreCase = true) || it.mimeType == "application/pdf"
-                                    }
-                                    if (selectedImages.isNotEmpty() && selectedImages.size == allFiles.size && onImagesToPdf != null) {
-                                        SelectionActionButton(
-                                            icon = Icons.Rounded.PictureAsPdf,
-                                            label = "To PDF",
-                                            accent = true,
-                                            onClick = {
-                                                onClearSelection()
-                                                onImagesToPdf(selectedImages)
-                                            }
-                                        )
-                                    }
-                                    if (selectedImages.size >= 2 && selectedImages.size == allFiles.size && onBatchConvertImages != null) {
-                                        SelectionActionButton(
-                                            icon = Icons.Rounded.Transform,
-                                            label = "Convert",
-                                            accent = true,
-                                            onClick = {
-                                                onClearSelection()
-                                                onBatchConvertImages(selectedImages)
-                                            }
-                                        )
-                                    }
-                                    if (selectedPdfs.size >= 2 && selectedPdfs.size == allFiles.size && onMergePdfs != null) {
-                                        SelectionActionButton(
-                                            icon = Icons.Rounded.PictureAsPdf,
-                                            label = "Merge PDF",
-                                            accent = true,
-                                            onClick = {
-                                                onClearSelection()
-                                                onMergePdfs(selectedPdfs)
-                                            }
-                                        )
-                                    }
-                                    SelectionActionButton(
-                                        icon = Icons.Rounded.Archive,
-                                        label = "Zip",
-                                        onClick = {
-                                            val targets = allFiles
-                                            onClearSelection()
-                                            onCreateArchiveFromItems(targets)
-                                        }
-                                    )
-                                    SelectionActionButton(
-                                        icon = Icons.Rounded.Share,
-                                        label = "Share",
-                                        onClick = {
-                                            val uris = allFiles.map { it.uri }
-                                            onClearSelection()
-                                            onShareUris(uris)
-                                        }
-                                    )
-                                }
-                                if (singleWritable != null) {
-                                    SelectionActionButton(
-                                        icon = Icons.Rounded.DriveFileRenameOutline,
-                                        label = "Rename",
-                                        onClick = { onRequestRename(singleWritable) }
-                                    )
-                                }
-                                SelectionActionButton(
-                                    icon = Icons.Rounded.DeleteOutline,
-                                    label = "Delete",
-                                    destructive = true,
-                                    onClick = onRequestDeleteSelected
-                                )
                             }
                         }
                     }
@@ -943,7 +864,6 @@ fun ExplorerScreen(
         val count = uiState.pendingDeleteItems.size
         DeleteChoiceDialog(
             title = if (count == 1) "Delete \"${uiState.pendingDeleteItems.first().name}\"?" else "Delete $count items?",
-            message = "Choose whether to move selected item(s) to Trash or permanently delete them from storage.",
             onDismiss = onDismissDeleteDialog,
             onMoveToTrash = onConfirmMovePendingToTrash,
             onDeletePermanently = onConfirmDeleteSaf
@@ -1043,7 +963,6 @@ private fun ExplorerHomeContent(
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -1126,8 +1045,7 @@ private fun ExplorerHomeContent(
                                 .clip(RoundedCornerShape(18.dp))
                                 .clickable { onOpenItem(rec) },
                             shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 ExplorerFileThumb(
@@ -1203,21 +1121,12 @@ private fun ExplorerHomeContent(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HomeGridCard(
-                        icon = Icons.Rounded.Download,
-                        title = "Downloads",
-                        subtitle = fmt(categoryTotals.downloadsBytes),
-                        onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.DOWNLOADS)) },
-                        modifier = Modifier.weight(1f).testTag("cat_downloads")
-                    )
-                    HomeGridCard(
                         icon = Icons.Rounded.Image,
                         title = "Images",
                         subtitle = fmt(categoryTotals.imagesBytes),
                         onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.IMAGES)) },
                         modifier = Modifier.weight(1f).testTag("cat_images")
                     )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HomeGridCard(
                         icon = Icons.Rounded.Movie,
                         title = "Videos",
@@ -1225,6 +1134,8 @@ private fun ExplorerHomeContent(
                         onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.VIDEOS)) },
                         modifier = Modifier.weight(1f).testTag("cat_videos")
                     )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HomeGridCard(
                         icon = Icons.Rounded.MusicNote,
                         title = "Audio",
@@ -1232,8 +1143,6 @@ private fun ExplorerHomeContent(
                         onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.AUDIO)) },
                         modifier = Modifier.weight(1f).testTag("cat_audio")
                     )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HomeGridCard(
                         icon = Icons.Rounded.Description,
                         title = "Documents",
@@ -1241,11 +1150,20 @@ private fun ExplorerHomeContent(
                         onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.DOCUMENTS)) },
                         modifier = Modifier.weight(1f).testTag("cat_documents")
                     )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeGridCard(
+                        icon = Icons.Rounded.Download,
+                        title = "Downloads",
+                        subtitle = fmt(categoryTotals.downloadsBytes),
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.DOWNLOADS)) },
+                        modifier = Modifier.weight(1f).testTag("cat_downloads")
+                    )
                     HomeGridCard(
                         icon = Icons.Rounded.Android,
                         title = "Apps",
                         subtitle = fmt(categoryTotals.appsBytes),
-                        onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.APKS)) },
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Apps) },
                         modifier = Modifier.weight(1f).testTag("cat_apps")
                     )
                 }
@@ -1295,7 +1213,7 @@ private fun ExplorerHomeContent(
                     HomeGridCard(
                         icon = Icons.Rounded.Shield,
                         title = "Dismantled",
-                        subtitle = if (cleanedCount == 0) "Tab 3 output" else "$cleanedCount files",
+                        subtitle = if (cleanedCount == 0) null else "$cleanedCount files",
                         onClick = onOpenCleaned,
                         modifier = mod.testTag("explorer_cleaned_folder")
                     )
@@ -1430,8 +1348,7 @@ private fun HomeGridCard(
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Row(
             modifier = Modifier
@@ -1700,11 +1617,11 @@ private fun ExplorerListRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box {
-            FileThumbnailBox(item = item, size = 48.dp)
+            FileThumbnailBox(item = item, size = 56.dp, showBadge = false)
             if (selected) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(56.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.Black.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center
@@ -1852,7 +1769,8 @@ private fun ExplorerGridTile(
 private fun FileThumbnailBox(
     item: ExplorerItem,
     size: androidx.compose.ui.unit.Dp,
-    fillMax: Boolean = false
+    fillMax: Boolean = false,
+    showBadge: Boolean = true
 ) {
     val context = LocalContext.current
     var bitmap by remember(item.key) { mutableStateOf<Bitmap?>(null) }
@@ -1906,8 +1824,7 @@ private fun FileThumbnailBox(
             )
         }
 
-        // Tiny, subtle file-type micro-badge ONLY (no metadata/status clutter)
-        if (!item.isDirectory && item.extensionBadge.isNotBlank()) {
+        if (showBadge && !item.isDirectory && item.extensionBadge.isNotBlank()) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

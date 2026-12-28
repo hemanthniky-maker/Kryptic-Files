@@ -81,7 +81,7 @@ object EditorExporter {
             }
 
             val useHw = settings.useHardwareEncoder
-            onProgress(0.09f, if (useHw) "Encoding (Hardware H.264)…" else "Encoding (libx264)…")
+            onProgress(0.09f, if (useHw) "Encoding (Hardware)…" else "Encoding…")
 
             var run = executeRenderAttempt(
                 project = project,
@@ -102,7 +102,7 @@ object EditorExporter {
             // Fallback to software libx264 if hardware MediaCodec rejects the graph
             if (!run.succeeded && !run.cancelled && useHw) {
                 runCatching { tempOutputFile.delete() }
-                onProgress(0.10f, "Retrying with software libx264…")
+                onProgress(0.10f, "Retrying encoding…")
                 run = executeRenderAttempt(
                     project = project,
                     settings = settings,
@@ -115,7 +115,7 @@ object EditorExporter {
                     useHardwareEncoder = false,
                     onSessionCreated = onSessionCreated,
                     onProgress = { pct ->
-                        onProgress(0.10f + pct * 0.83f, "Rendering (libx264)…")
+                        onProgress(0.10f + pct * 0.83f, "Rendering…")
                     }
                 )
             }
@@ -437,7 +437,7 @@ object EditorExporter {
                         AttemptResult(
                             succeeded = false,
                             cancelled = false,
-                            errorMessage = tail.ifBlank { "FFmpeg exited with code ${rc?.value ?: -1}." }
+                            errorMessage = tail.ifBlank { "Export failed (code ${rc?.value ?: -1})." }
                         )
                     }
                 }

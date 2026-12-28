@@ -117,7 +117,7 @@ fun ExplorerToolsHubScreen(
                 item {
                     ToolHubRow(
                         title = "Safe folder",
-                        subtitle = "AES-256-GCM, PIN & biometric",
+                        subtitle = "PIN & biometric lock",
                         icon = Icons.Rounded.Lock,
                         accent = MaterialTheme.colorScheme.error,
                         tag = "hub_vault",

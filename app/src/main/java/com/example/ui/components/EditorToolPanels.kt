@@ -655,7 +655,7 @@ fun EditorExportBottomSheet(
                 EditorExportState.Idle -> {
                     Text("Export Video", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Renders on-device with FFmpeg and saves to Movies/Kryptic Files.",
+                        text = "Saves to Movies/Kryptic Files.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -699,7 +699,7 @@ fun EditorExportBottomSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Hardware Encoder", style = MaterialTheme.typography.labelLarge)
-                            Text("Uses h264_mediacodec with libx264 fallback", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Faster rendering on supported devices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = settings.useHardwareEncoder,

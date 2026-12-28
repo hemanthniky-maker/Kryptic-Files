@@ -554,7 +554,7 @@ private fun VerificationResultCard(
                         text = buildString {
                             append(result.modeUsed.label)
                             if (result.modeUsed.id == "balanced") {
-                                append(if (result.usedHardwareEncoder) " • MediaCodec" else " • libx264")
+                                append(if (result.usedHardwareEncoder) " • Hardware" else " • Software")
                             }
                             if (result.removedAudio) append(" • Audio stripped")
                             if (result.elapsedMs > 0L) {

@@ -713,7 +713,7 @@ private fun CleaningOptionsCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Use h264_mediacodec with libx264 fallback",
+                            text = "Faster rendering on supported devices",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -777,7 +777,7 @@ private fun CleaningOptionsCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "FFmpeg command",
+                        text = "Processing details",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -6,9 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -317,13 +319,11 @@ fun FastScrollDatePill(
     onJumpBottom: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Kept for backwards compatibility if referenced anywhere else
     if (label.isBlank()) return
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Text(
             text = label,
@@ -336,6 +336,12 @@ fun FastScrollDatePill(
     }
 }
 
+/**
+ * Clean MaterialFiles-style edge fast-scroller:
+ * - Zero permanent edge date labels overlapping row overflow menus
+ * - Generous touch target (44.dp wide x 54.dp tall draggable handle)
+ * - Floating indicator pill appears ONLY while dragging
+ */
 @Composable
 fun EdgeDateSlider(
     ticks: List<DatePeriodTick>,
@@ -351,17 +357,16 @@ fun EdgeDateSlider(
     var previewLabel by remember { mutableStateOf(activeLabel) }
 
     val displayFraction = if (isDragging) dragFraction else scrollFraction.coerceIn(0f, 1f)
-    val visibleTicks = remember(ticks) {
-        if (ticks.size <= 7) ticks
-        else {
-            val step = (ticks.size - 1).toFloat() / 6f
-            (0..6).map { i -> ticks[(i * step).toInt().coerceIn(0, ticks.lastIndex)] }
-                .distinctBy { it.label }
-        }
+    val density = LocalDensity.current
+    val thumbHeightDp = 52.dp
+    val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
+    val thumbYDp = with(density) {
+        (displayFraction * (trackHeightPx - thumbHeightPx).coerceAtLeast(0f)).toDp()
     }
 
     fun scrubAt(yPx: Float) {
-        val frac = (yPx / trackHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        val frac = ((yPx - thumbHeightPx * 0.5f) / usable).coerceIn(0f, 1f)
         dragFraction = frac
         val nearest = ticks.minByOrNull { kotlin.math.abs(it.fraction - frac) } ?: ticks.first()
         previewLabel = nearest.label
@@ -371,87 +376,66 @@ fun EdgeDateSlider(
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .width(68.dp)
-            .padding(vertical = 24.dp)
+            .width(48.dp)
+            .padding(vertical = 12.dp)
             .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-            .pointerInput(ticks) {
-                detectVerticalDragGestures(
-                    onDragStart = { offset ->
-                        isDragging = true
-                        scrubAt(offset.y)
-                    },
-                    onDragEnd = { isDragging = false },
-                    onDragCancel = { isDragging = false },
-                    onVerticalDrag = { change, _ ->
-                        change.consume()
-                        scrubAt(change.position.y)
-                    }
-                )
-            }
     ) {
-        // Subtle vertical timeline ticks showing ONLY periods with actual files
-        visibleTicks.forEach { tick ->
-            val yDp = with(LocalDensity.current) { (tick.fraction * trackHeightPx).toDp() }
-            Row(
+        // Floating pill ONLY while actively dragging
+        if (isDragging && previewLabel.isNotBlank()) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                tonalElevation = 4.dp,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(y = (yDp - 7.dp).coerceAtLeast(0.dp))
-                    .padding(end = 18.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .offset(x = (-54).dp, y = (thumbYDp + 6.dp).coerceAtLeast(0.dp))
             ) {
                 Text(
-                    text = tick.shortLabel,
-                    fontSize = 8.sp,
-                    lineHeight = 9.sp,
-                    fontWeight = if (isDragging && previewLabel == tick.label) FontWeight.Bold else FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                        alpha = if (isDragging) 0.9f else 0.55f
-                    ),
-                    maxLines = 1
-                )
-                Spacer(Modifier.width(3.dp))
-                Box(
-                    modifier = Modifier
-                        .size(width = 4.dp, height = 1.dp)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
+                    text = previewLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                 )
             }
         }
 
-        // Sleek Google Files-style edge thumb + floating date pill beside it when dragging
-        val thumbYDp = with(LocalDensity.current) {
-            (displayFraction * (trackHeightPx - 36.dp.toPx()).coerceAtLeast(0f)).toDp()
-        }
-        Row(
+        // Generous edge-attached draggable handle
+        Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .offset(y = thumbYDp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (isDragging && previewLabel.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    tonalElevation = 4.dp,
-                    modifier = Modifier.padding(end = 6.dp)
-                ) {
-                    Text(
-                        text = previewLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                .offset(y = thumbYDp)
+                .width(48.dp)
+                .height(thumbHeightDp)
+                .pointerInput(ticks, trackHeightPx) {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            val startY = displayFraction * (trackHeightPx - thumbHeightPx).coerceAtLeast(1f) + thumbHeightPx * 0.5f
+                            scrubAt(startY)
+                        },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val curY = dragFraction * (trackHeightPx - thumbHeightPx).coerceAtLeast(1f) + thumbHeightPx * 0.5f
+                            scrubAt(curY + dragAmount)
+                        }
                     )
-                }
-            }
+                },
+            contentAlignment = Alignment.CenterEnd
+        ) {
             Surface(
-                shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
-                color = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                tonalElevation = 3.dp,
+                shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                color = if (isDragging) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f)
+                },
+                tonalElevation = 4.dp,
                 modifier = Modifier
-                    .width(26.dp)
-                    .height(36.dp)
+                    .width(34.dp)
+                    .height(48.dp)
             ) {
                 Column(
                     modifier = Modifier.fillMaxSize(),
@@ -461,15 +445,15 @@ fun EdgeDateSlider(
                     val iconTint = if (isDragging) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
                     Icon(
                         Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = "Scroll dates",
+                        contentDescription = "Scroll list",
                         tint = iconTint,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Icon(
                         Icons.Rounded.KeyboardArrowDown,
                         contentDescription = null,
                         tint = iconTint,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -479,7 +463,8 @@ fun EdgeDateSlider(
 
 /**
  * Long-press any row in a LazyColumn and slide up/down to continuously select or deselect
- * all items in that range, with haptic feedback and automatic edge scrolling.
+ * all items in that range, intercepted on PointerEventPass.Initial so child combinedClickable
+ * rows never swallow the drag gesture. Includes haptic feedback and edge auto-scrolling.
  */
 fun Modifier.dragSelectOnLongPress(
     listState: LazyListState,
@@ -494,23 +479,8 @@ fun Modifier.dragSelectOnLongPress(
     val scope = rememberCoroutineScope()
 
     this.pointerInput(listState) {
-        var initialSelected = emptySet<String>()
-        var anchorIndex = -1
-        var addMode = true
-        var lastPointerY = 0f
-        var autoScrollJob: Job? = null
-
-        fun applyRange(targetIdx: Int) {
-            if (anchorIndex < 0 || targetIdx < 0) return
-            val lo = minOf(anchorIndex, targetIdx).coerceAtLeast(0)
-            val hi = maxOf(anchorIndex, targetIdx).coerceAtMost(currentKeys.lastIndex)
-            val next = initialSelected.toMutableSet()
-            for (i in lo..hi) {
-                val k = currentKeys.getOrNull(i) ?: continue
-                if (addMode) next.add(k) else next.remove(k)
-            }
-            currentOnChange(next)
-        }
+        val touchSlop = viewConfiguration.touchSlop
+        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
 
         fun indexAt(y: Float): Int? {
             return listState.layoutInfo.visibleItemsInfo
@@ -518,58 +488,118 @@ fun Modifier.dragSelectOnLongPress(
                 ?.index
         }
 
-        detectDragGesturesAfterLongPress(
-            onDragStart = { startOffset ->
-                val hitIdx = indexAt(startOffset.y) ?: return@detectDragGesturesAfterLongPress
-                val hitKey = currentKeys.getOrNull(hitIdx) ?: return@detectDragGesturesAfterLongPress
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                initialSelected = currentSelected
-                anchorIndex = hitIdx
-                addMode = hitKey !in currentSelected
-                lastPointerY = startOffset.y
-                applyRange(hitIdx)
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val pointerId = down.id
+            val downPos = down.position
+            var lastPos = downPos
+            var longPressTriggered = false
+            var movedPastSlopBeforeLongPress = false
 
-                autoScrollJob?.cancel()
-                autoScrollJob = scope.launch {
-                    val threshold = 72.dp.toPx()
-                    while (true) {
-                        val height = listState.layoutInfo.viewportSize.height.toFloat()
-                        val delta = when {
-                            lastPointerY < threshold -> -((threshold - lastPointerY) / 3f).coerceIn(4f, 22f)
-                            lastPointerY > height - threshold -> ((lastPointerY - (height - threshold)) / 3f).coerceIn(4f, 22f)
-                            else -> 0f
+            val startTimeMs = System.currentTimeMillis()
+            while (true) {
+                val elapsed = System.currentTimeMillis() - startTimeMs
+                val remaining = (longPressTimeoutMs - elapsed).coerceAtLeast(0L)
+                val event = withTimeoutOrNull(remaining) {
+                    awaitPointerEvent(pass = PointerEventPass.Initial)
+                }
+                if (event == null) {
+                    longPressTriggered = true
+                    break
+                }
+                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                if (!change.pressed) {
+                    // Released before long press fired
+                    return@awaitEachGesture
+                }
+                lastPos = change.position
+                val dist = (lastPos - downPos).getDistance()
+                if (dist > touchSlop) {
+                    movedPastSlopBeforeLongPress = true
+                    break
+                }
+            }
+
+            if (!longPressTriggered || movedPastSlopBeforeLongPress) {
+                return@awaitEachGesture
+            }
+
+            val hitIdx = indexAt(lastPos.y) ?: return@awaitEachGesture
+            val hitKey = currentKeys.getOrNull(hitIdx) ?: return@awaitEachGesture
+
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            val initialSelected = currentSelected
+            val anchorIndex = hitIdx
+            val addMode = hitKey !in currentSelected
+            var lastPointerY = lastPos.y
+            var lastAppliedTarget = hitIdx
+
+            fun applyRange(targetIdx: Int) {
+                if (targetIdx < 0 || currentKeys.isEmpty()) return
+                val lo = minOf(anchorIndex, targetIdx).coerceAtLeast(0)
+                val hi = maxOf(anchorIndex, targetIdx).coerceAtMost(currentKeys.lastIndex)
+                val next = initialSelected.toMutableSet()
+                for (i in lo..hi) {
+                    val k = currentKeys.getOrNull(i) ?: continue
+                    if (addMode) next.add(k) else next.remove(k)
+                }
+                currentOnChange(next)
+            }
+
+            applyRange(hitIdx)
+
+            val autoScrollJob: Job = scope.launch {
+                val threshold = 76.dp.toPx()
+                while (true) {
+                    val height = listState.layoutInfo.viewportSize.height.toFloat()
+                    val delta = when {
+                        lastPointerY < threshold -> -((threshold - lastPointerY) / 3f).coerceIn(4f, 24f)
+                        lastPointerY > height - threshold -> ((lastPointerY - (height - threshold)) / 3f).coerceIn(4f, 24f)
+                        else -> 0f
+                    }
+                    if (delta != 0f) {
+                        listState.scrollBy(delta)
+                        indexAt(lastPointerY)?.let { idx ->
+                            if (idx != lastAppliedTarget) {
+                                lastAppliedTarget = idx
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            applyRange(idx)
                         }
-                        if (delta != 0f) {
-                            listState.scrollBy(delta)
-                            indexAt(lastPointerY)?.let(::applyRange)
+                    }
+                    delay(16L)
+                }
+            }
+
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                    if (!change.pressed) {
+                        change.consume()
+                        break
+                    }
+                    lastPointerY = change.position.y
+                    change.consume()
+                    indexAt(lastPointerY)?.let { idx ->
+                        if (idx != lastAppliedTarget) {
+                            lastAppliedTarget = idx
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
-                        delay(16L)
+                        applyRange(idx)
                     }
                 }
-            },
-            onDragEnd = {
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-                anchorIndex = -1
-            },
-            onDragCancel = {
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-                anchorIndex = -1
-            },
-            onDrag = { change, _ ->
-                if (anchorIndex < 0) return@detectDragGesturesAfterLongPress
-                change.consume()
-                lastPointerY = change.position.y
-                indexAt(change.position.y)?.let(::applyRange)
+            } finally {
+                autoScrollJob.cancel()
             }
-        )
+        }
     }
 }
 
 /**
  * Long-press any tile in a LazyVerticalGrid and slide up/down/across to select or deselect
- * an entire range continuously, with haptic feedback and automatic edge scrolling.
+ * an entire range continuously, intercepted on PointerEventPass.Initial so child tiles never
+ * steal the drag gesture. Includes haptic feedback and edge auto-scrolling.
  */
 fun Modifier.dragSelectGridOnLongPress(
     gridState: LazyGridState,
@@ -584,23 +614,8 @@ fun Modifier.dragSelectGridOnLongPress(
     val scope = rememberCoroutineScope()
 
     this.pointerInput(gridState) {
-        var initialSelected = emptySet<String>()
-        var anchorIndex = -1
-        var addMode = true
-        var lastPointerY = 0f
-        var autoScrollJob: Job? = null
-
-        fun applyRange(targetIdx: Int) {
-            if (anchorIndex < 0 || targetIdx < 0) return
-            val lo = minOf(anchorIndex, targetIdx).coerceAtLeast(0)
-            val hi = maxOf(anchorIndex, targetIdx).coerceAtMost(currentKeys.lastIndex)
-            val next = initialSelected.toMutableSet()
-            for (i in lo..hi) {
-                val k = currentKeys.getOrNull(i) ?: continue
-                if (addMode) next.add(k) else next.remove(k)
-            }
-            currentOnChange(next)
-        }
+        val touchSlop = viewConfiguration.touchSlop
+        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
 
         fun indexAt(x: Float, y: Float): Int? {
             return gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
@@ -609,52 +624,109 @@ fun Modifier.dragSelectGridOnLongPress(
             }?.index
         }
 
-        detectDragGesturesAfterLongPress(
-            onDragStart = { startOffset ->
-                val hitIdx = indexAt(startOffset.x, startOffset.y) ?: return@detectDragGesturesAfterLongPress
-                val hitKey = currentKeys.getOrNull(hitIdx) ?: return@detectDragGesturesAfterLongPress
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                initialSelected = currentSelected
-                anchorIndex = hitIdx
-                addMode = hitKey !in currentSelected
-                lastPointerY = startOffset.y
-                applyRange(hitIdx)
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val pointerId = down.id
+            val downPos = down.position
+            var lastPos = downPos
+            var longPressTriggered = false
+            var movedPastSlopBeforeLongPress = false
 
-                autoScrollJob?.cancel()
-                autoScrollJob = scope.launch {
-                    val threshold = 72.dp.toPx()
-                    while (true) {
-                        val height = gridState.layoutInfo.viewportSize.height.toFloat()
-                        val delta = when {
-                            lastPointerY < threshold -> -((threshold - lastPointerY) / 3f).coerceIn(4f, 22f)
-                            lastPointerY > height - threshold -> ((lastPointerY - (height - threshold)) / 3f).coerceIn(4f, 22f)
-                            else -> 0f
+            val startTimeMs = System.currentTimeMillis()
+            while (true) {
+                val elapsed = System.currentTimeMillis() - startTimeMs
+                val remaining = (longPressTimeoutMs - elapsed).coerceAtLeast(0L)
+                val event = withTimeoutOrNull(remaining) {
+                    awaitPointerEvent(pass = PointerEventPass.Initial)
+                }
+                if (event == null) {
+                    longPressTriggered = true
+                    break
+                }
+                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                if (!change.pressed) {
+                    return@awaitEachGesture
+                }
+                lastPos = change.position
+                if ((lastPos - downPos).getDistance() > touchSlop) {
+                    movedPastSlopBeforeLongPress = true
+                    break
+                }
+            }
+
+            if (!longPressTriggered || movedPastSlopBeforeLongPress) {
+                return@awaitEachGesture
+            }
+
+            val hitIdx = indexAt(lastPos.x, lastPos.y) ?: return@awaitEachGesture
+            val hitKey = currentKeys.getOrNull(hitIdx) ?: return@awaitEachGesture
+
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            val initialSelected = currentSelected
+            val anchorIndex = hitIdx
+            val addMode = hitKey !in currentSelected
+            var lastPointerY = lastPos.y
+            var lastAppliedTarget = hitIdx
+
+            fun applyRange(targetIdx: Int) {
+                if (targetIdx < 0 || currentKeys.isEmpty()) return
+                val lo = minOf(anchorIndex, targetIdx).coerceAtLeast(0)
+                val hi = maxOf(anchorIndex, targetIdx).coerceAtMost(currentKeys.lastIndex)
+                val next = initialSelected.toMutableSet()
+                for (i in lo..hi) {
+                    val k = currentKeys.getOrNull(i) ?: continue
+                    if (addMode) next.add(k) else next.remove(k)
+                }
+                currentOnChange(next)
+            }
+
+            applyRange(hitIdx)
+
+            val autoScrollJob: Job = scope.launch {
+                val threshold = 76.dp.toPx()
+                while (true) {
+                    val height = gridState.layoutInfo.viewportSize.height.toFloat()
+                    val delta = when {
+                        lastPointerY < threshold -> -((threshold - lastPointerY) / 3f).coerceIn(4f, 24f)
+                        lastPointerY > height - threshold -> ((lastPointerY - (height - threshold)) / 3f).coerceIn(4f, 24f)
+                        else -> 0f
+                    }
+                    if (delta != 0f) {
+                        gridState.scrollBy(delta)
+                        indexAt(gridState.layoutInfo.viewportSize.width / 2f, lastPointerY)?.let { idx ->
+                            if (idx != lastAppliedTarget) {
+                                lastAppliedTarget = idx
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            applyRange(idx)
                         }
-                        if (delta != 0f) {
-                            gridState.scrollBy(delta)
-                            indexAt(gridState.layoutInfo.viewportSize.width / 2f, lastPointerY)?.let(::applyRange)
+                    }
+                    delay(16L)
+                }
+            }
+
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                    if (!change.pressed) {
+                        change.consume()
+                        break
+                    }
+                    lastPointerY = change.position.y
+                    change.consume()
+                    indexAt(change.position.x, change.position.y)?.let { idx ->
+                        if (idx != lastAppliedTarget) {
+                            lastAppliedTarget = idx
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
-                        delay(16L)
+                        applyRange(idx)
                     }
                 }
-            },
-            onDragEnd = {
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-                anchorIndex = -1
-            },
-            onDragCancel = {
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-                anchorIndex = -1
-            },
-            onDrag = { change, _ ->
-                if (anchorIndex < 0) return@detectDragGesturesAfterLongPress
-                change.consume()
-                lastPointerY = change.position.y
-                indexAt(change.position.x, change.position.y)?.let(::applyRange)
+            } finally {
+                autoScrollJob.cancel()
             }
-        )
+        }
     }
 }
 
@@ -665,9 +737,15 @@ fun SelectionOverflowTopBar(
     singleSelectedItem: ExplorerItem?,
     onClose: () -> Unit,
     onSelectAllToggle: () -> Unit,
-    onMoveTo: () -> Unit,
-    onCopyTo: () -> Unit,
-    onCompress: () -> Unit,
+    onMoveTo: (() -> Unit)? = null,
+    onCopyTo: (() -> Unit)? = null,
+    onCompress: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
+    onImagesToPdf: (() -> Unit)? = null,
+    onConvertImages: (() -> Unit)? = null,
+    onMergePdfs: (() -> Unit)? = null,
+    onSendToDismantle: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onDeletePermanently: () -> Unit,
     onInfo: (() -> Unit)? = null
@@ -703,34 +781,76 @@ fun SelectionOverflowTopBar(
                     text = { Text(if (allSelected) "Clear selection" else "Select all") },
                     onClick = { menuOpen = false; onSelectAllToggle() }
                 )
-                DropdownMenuItem(
-                    text = { Text("Move to") },
-                    onClick = { menuOpen = false; onMoveTo() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Copy to") },
-                    onClick = { menuOpen = false; onCopyTo() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Compress") },
-                    onClick = { menuOpen = false; onCompress() }
-                )
+                if (onEdit != null) {
+                    DropdownMenuItem(
+                        text = { Text("Edit") },
+                        onClick = { menuOpen = false; onEdit() }
+                    )
+                }
+                if (onSendToDismantle != null) {
+                    DropdownMenuItem(
+                        text = { Text("Send to Dismantle") },
+                        onClick = { menuOpen = false; onSendToDismantle() }
+                    )
+                }
+                if (onShare != null) {
+                    DropdownMenuItem(
+                        text = { Text("Share") },
+                        onClick = { menuOpen = false; onShare() }
+                    )
+                }
+                if (onMoveTo != null) {
+                    DropdownMenuItem(
+                        text = { Text("Move to") },
+                        onClick = { menuOpen = false; onMoveTo() }
+                    )
+                }
+                if (onCopyTo != null) {
+                    DropdownMenuItem(
+                        text = { Text("Copy to") },
+                        onClick = { menuOpen = false; onCopyTo() }
+                    )
+                }
+                if (onCompress != null) {
+                    DropdownMenuItem(
+                        text = { Text("Compress") },
+                        onClick = { menuOpen = false; onCompress() }
+                    )
+                }
+                if (onImagesToPdf != null) {
+                    DropdownMenuItem(
+                        text = { Text("Images to PDF") },
+                        onClick = { menuOpen = false; onImagesToPdf() }
+                    )
+                }
+                if (onConvertImages != null) {
+                    DropdownMenuItem(
+                        text = { Text("Convert images") },
+                        onClick = { menuOpen = false; onConvertImages() }
+                    )
+                }
+                if (onMergePdfs != null) {
+                    DropdownMenuItem(
+                        text = { Text("Merge PDFs") },
+                        onClick = { menuOpen = false; onMergePdfs() }
+                    )
+                }
                 if (singleSelectedItem != null && onRename != null) {
                     DropdownMenuItem(
                         text = { Text("Rename") },
                         onClick = { menuOpen = false; onRename() }
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                    onClick = { menuOpen = false; onDeletePermanently() }
-                )
                 if (singleSelectedItem != null && onInfo != null) {
                     DropdownMenuItem(
                         text = { Text(if (singleSelectedItem.isDirectory) "Folder info" else "File info") },
                         onClick = { menuOpen = false; onInfo() }
                     )
                 }
+                DropdownMenuItem(
+                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    onClick = { menuOpen = false; onDeletePermanently() }
+                )
             }
         }
     }

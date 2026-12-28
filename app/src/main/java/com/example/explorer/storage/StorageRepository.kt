@@ -632,6 +632,21 @@ class StorageRepository(
         entries.size
     }
 
+    suspend fun purgeExpiredTrash(nowMs: Long = System.currentTimeMillis()): Int = withContext(Dispatchers.IO) {
+        val cutoffMs = nowMs - TRASH_RETENTION_MS
+        val expired = trashDao.getAll().filter { it.deletedAtMs > 0L && it.deletedAtMs <= cutoffMs }
+        expired.forEach { entry ->
+            entry.blobPath?.let { runCatching { File(it).deleteRecursively() } }
+            trashDao.deleteById(entry.id)
+        }
+        expired.size
+    }
+
+    companion object {
+        const val TRASH_RETENTION_DAYS = 30
+        const val TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24L * 60L * 60L * 1000L
+    }
+
     suspend fun buildProperties(item: ExplorerItem): FileProperties = withContext(Dispatchers.IO) {
         var childCount = 0
         var totalSize = item.sizeBytes

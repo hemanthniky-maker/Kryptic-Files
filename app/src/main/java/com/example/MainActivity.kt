@@ -561,11 +561,11 @@ private fun KrypticApp(
             }
 
             is EditorEvent.ExportCompletedRefreshExplorer -> {
-                explorerViewModel.refreshHome()
+                explorerViewModel.triggerFullRefreshAfterWrite()
             }
 
             is EditorEvent.HandOffToDismantle -> {
-                explorerViewModel.refreshHome()
+                explorerViewModel.triggerFullRefreshAfterWrite()
                 viewModel.onVideosPicked(listOf(event.uri), append = false)
             }
         }
@@ -834,9 +834,8 @@ private fun KrypticApp(
                 var batchConvertTargets by remember { mutableStateOf<List<ExplorerItem>?>(null) }
                 var batchWorkLabel by remember { mutableStateOf<String?>(null) }
 
-                fun refreshExplorerFiles() {
-                    explorerViewModel.bumpRefreshSignal()
-                    explorerViewModel.refreshHome()
+                fun refreshExplorerFiles(savedFile: java.io.File? = null) {
+                    explorerViewModel.triggerFullRefreshAfterWrite(savedFile)
                 }
 
                 fun runImagesToPdf(images: List<ExplorerItem>) {
@@ -858,7 +857,7 @@ private fun KrypticApp(
                             )
                             tmpFile.delete()
                             savedRes.onSuccess { saved ->
-                                refreshExplorerFiles()
+                                refreshExplorerFiles(saved)
                                 viewModel.notifyMessage("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
                             }.onFailure { err ->
                                 viewModel.notifyMessage(err.message ?: "Save failed")
@@ -886,7 +885,7 @@ private fun KrypticApp(
                             )
                             tmpFile.delete()
                             savedRes.onSuccess { saved ->
-                                refreshExplorerFiles()
+                                refreshExplorerFiles(saved)
                                 viewModel.notifyMessage("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
                             }.onFailure { err ->
                                 viewModel.notifyMessage(err.message ?: "Save failed")
@@ -1144,10 +1143,22 @@ private fun KrypticApp(
 
                     ExplorerSubRoute.Apps -> AppsScreen(
                         appsRepository = c.appsRepository,
+                        searchRepository = c.searchRepository,
+                        showHidden = explorerShowHidden,
+                        refreshSignal = explorerRefreshSignal,
                         onBack = explorerViewModel::backFromSubRoute,
                         onInspectApkUri = { uri, name ->
                             explorerViewModel.openSubRoute(ExplorerSubRoute.ApkPreview(uri, name))
                         },
+                        onInstallApk = { apk -> openExternally(apk.uri, "application/vnd.android.package-archive") },
+                        onZipItems = { list ->
+                            explorerViewModel.openSubRoute(
+                                ExplorerSubRoute.Archives(createUris = list.map { it.uri to it.name })
+                            )
+                        },
+                        onMoveToTrash = explorerViewModel::moveItemsToTrash,
+                        onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) },
+                        onShowProperties = explorerViewModel::showProperties,
                         onShowMessage = viewModel::notifyMessage
                     )
 
@@ -1213,10 +1224,11 @@ private fun KrypticApp(
                         uri = sub.uri,
                         title = sub.title,
                         onBack = explorerViewModel::backFromSubRoute,
+                        onSavedFile = { file ->
+                            explorerViewModel.triggerFullRefreshAfterWrite(file)
+                        },
                         onSaved = { msg ->
                             viewModel.notifyMessage(msg)
-                            explorerViewModel.bumpRefreshSignal()
-                            explorerViewModel.refreshHome()
                             explorerViewModel.backFromSubRoute()
                         }
                     )
@@ -1250,7 +1262,7 @@ private fun KrypticApp(
                             },
                             onMoveToVault = {
                                 explorerViewModel.openSubRoute(ExplorerSubRoute.Vault)
-                                viewModel.notifyMessage("Select the file in Safe Folder to encrypt it.")
+                                viewModel.notifyMessage("Tap + to add files to Safe folder.")
                             },
                             onDeletePermanently = {
                                 explorerViewModel.deleteSingleItemNow(videoItem) { deleted ->

@@ -37,17 +37,17 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -73,7 +74,8 @@ import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.core.MicroTypeBadge
 import com.example.explorer.core.VaultEntryEntity
 import com.example.explorer.settings.SettingsRepository
-import com.example.explorer.ui.CollectionSelectionTopBar
+import com.example.explorer.ui.InAppFilePickerDialog
+import com.example.explorer.ui.KrypticConfirmDeleteDialog
 import com.example.explorer.ui.dragSelectOnLongPress
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.launch
@@ -102,8 +104,10 @@ fun VaultScreen(
     var isBusy by remember { mutableStateOf(false) }
     var pendingRestoreEntry by remember { mutableStateOf<VaultEntryEntity?>(null) }
     var pendingDeleteEntry by remember { mutableStateOf<VaultEntryEntity?>(null) }
+    var showAddFilePicker by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
+    var topMenuOpen by remember { mutableStateOf(false) }
     val isSelectionMode = selectedIds.isNotEmpty()
 
     BackHandler {
@@ -151,19 +155,7 @@ fun VaultScreen(
         prompt.authenticate(info)
     }
 
-    val importFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isBusy = true
-                vaultRepository.importAndEncrypt(uri)
-                    .onSuccess { onShowMessage("Encrypted ${it.originalName}") }
-                    .onFailure { onShowMessage(it.message ?: "Import failed") }
-                isBusy = false
-            }
-        }
-    }
+    // Using in-app file picker instead of external SAF file browser
 
     val exportRestoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -230,15 +222,41 @@ fun VaultScreen(
     ) {
         // Header
         if (isUnlocked && isSelectionMode) {
-            CollectionSelectionTopBar(
-                selectedCount = selectedIds.size,
-                totalCount = entries.size,
-                onClose = { selectedIds = emptySet() },
-                onToggleSelectAll = {
-                    selectedIds = if (selectedIds.size >= entries.size) emptySet()
-                    else entries.mapTo(HashSet()) { it.id }
+            val allSelected = entries.isNotEmpty() && selectedIds.size >= entries.size
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { selectedIds = emptySet() }) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Cancel selection")
                 }
-            )
+                Text(
+                    text = "${selectedIds.size} selected",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { confirmBulkDelete = true }) {
+                    Icon(Icons.Rounded.DeleteForever, contentDescription = "Delete selected", tint = MaterialTheme.colorScheme.error)
+                }
+                Box {
+                    IconButton(onClick = { topMenuOpen = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                    }
+                    DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (allSelected) "Clear selection" else "Select all") },
+                            onClick = {
+                                topMenuOpen = false
+                                selectedIds = if (allSelected) emptySet() else entries.mapTo(HashSet()) { it.id }
+                            }
+                        )
+                    }
+                }
+            }
         } else {
             Row(
                 modifier = Modifier
@@ -251,7 +269,7 @@ fun VaultScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                 }
                 Text(
-                    text = "Private Vault",
+                    text = "Safe folder",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.weight(1f)
                 )
@@ -260,10 +278,10 @@ fun VaultScreen(
                         Icon(Icons.Rounded.LockOpen, contentDescription = "Lock vault")
                     }
                     IconButton(
-                        onClick = { importFileLauncher.launch(arrayOf("*/*")) },
+                        onClick = { showAddFilePicker = true },
                         modifier = Modifier.testTag("vault_import_button")
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Add to vault")
+                        Icon(Icons.Rounded.Add, contentDescription = "Add files")
                     }
                 }
             }
@@ -325,15 +343,15 @@ fun VaultScreen(
                 )
                 rows.forEach { row ->
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
                         modifier = Modifier.padding(vertical = 8.dp)
                     ) {
                         row.forEach { key ->
                             Surface(
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier
-                                    .size(66.dp)
+                                    .size(78.dp)
                                     .clip(CircleShape)
                                     .clickable {
                                         when (key) {
@@ -345,13 +363,21 @@ fun VaultScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     when (key) {
-                                        "DEL" -> Icon(Icons.AutoMirrored.Rounded.Backspace, contentDescription = "Backspace")
+                                        "DEL" -> Icon(
+                                            Icons.AutoMirrored.Rounded.Backspace,
+                                            contentDescription = "Backspace",
+                                            modifier = Modifier.size(24.dp)
+                                        )
                                         "BIO" -> Icon(
                                             Icons.Rounded.Fingerprint,
                                             contentDescription = "Biometric unlock",
-                                            tint = if (hasPin == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                                            tint = if (hasPin == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+                                            modifier = Modifier.size(28.dp)
                                         )
-                                        else -> Text(key, style = MaterialTheme.typography.titleLarge)
+                                        else -> Text(
+                                            text = key,
+                                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium)
+                                        )
                                     }
                                 }
                             }
@@ -369,45 +395,49 @@ fun VaultScreen(
             // Unlocked vault contents
             if (entries.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Button(onClick = { importFileLauncher.launch(arrayOf("*/*")) }) {
+                    Button(
+                        onClick = { showAddFilePicker = true },
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("vault_add_files_button")
+                    ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Encrypt File")
+                        Text("Add files")
                     }
                 }
             } else {
                 val listState = rememberLazyListState()
                 val entryKeys = remember(entries) { entries.map { it.id } }
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .dragSelectOnLongPress(
-                                listState = listState,
-                                itemKeysByIndex = entryKeys,
-                                selectedKeys = selectedIds,
-                                onSelectionChange = { selectedIds = it },
-                                haptics = haptics
-                            ),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 12.dp,
-                            bottom = if (isSelectionMode) 88.dp else 16.dp
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .dragSelectOnLongPress(
+                            listState = listState,
+                            itemKeysByIndex = entryKeys,
+                            selectedKeys = selectedIds,
+                            onSelectionChange = { selectedIds = it },
+                            haptics = haptics
                         ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(entries, key = { it.id }) { entry ->
-                            val selected = entry.id in selectedIds
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                                        else MaterialTheme.colorScheme.surfaceContainerLow
-                                    )
+                    contentPadding = PaddingValues(
+                        start = 6.dp,
+                        end = 8.dp,
+                        top = 6.dp,
+                        bottom = 24.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(entries, key = { it.id }) { entry ->
+                        val selected = entry.id in selectedIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                                    else Color.Transparent
+                                )
                                     .combinedClickable(
                                         onClick = {
                                             if (isSelectionMode) {
@@ -470,88 +500,63 @@ fun VaultScreen(
                             }
                         }
                     }
-
-                    if (isSelectionMode) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 4.dp,
-                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "${selectedIds.size} selected",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Button(
-                                    onClick = { confirmBulkDelete = true },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                                ) {
-                                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Delete")
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
+
+    if (showAddFilePicker) {
+        InAppFilePickerDialog(
+            title = "Add files to Safe folder",
+            onDismiss = { showAddFilePicker = false },
+            onConfirmFiles = { files ->
+                showAddFilePicker = false
+                if (files.isNotEmpty()) {
+                    scope.launch {
+                        isBusy = true
+                        var added = 0
+                        files.forEach { file ->
+                            if (vaultRepository.importAndEncryptFile(file).isSuccess) added++
+                        }
+                        isBusy = false
+                        onShowMessage(if (added == 1) "Added 1 file" else "Added $added files")
+                    }
+                }
+            }
+        )
     }
 
     if (confirmBulkDelete) {
         val targets = entries.filter { it.id in selectedIds }
-        AlertDialog(
-            onDismissRequest = { confirmBulkDelete = false },
-            title = { Text("Securely delete ${targets.size} item(s)?") },
-            text = { Text("Overwrites selected vault files with random bytes and removes them permanently.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmBulkDelete = false
-                        selectedIds = emptySet()
-                        scope.launch {
-                            var removed = 0
-                            targets.forEach {
-                                vaultRepository.secureDeleteEntry(it)
-                                removed++
-                            }
-                            onShowMessage("Securely deleted $removed item(s)")
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") }
+        KrypticConfirmDeleteDialog(
+            title = if (targets.size == 1) "Delete \"${targets.first().originalName}\" permanently?" else "Delete ${targets.size} items permanently?",
+            confirmLabel = "Delete",
+            onDismiss = { confirmBulkDelete = false },
+            onConfirm = {
+                confirmBulkDelete = false
+                selectedIds = emptySet()
+                scope.launch {
+                    var removed = 0
+                    targets.forEach {
+                        vaultRepository.secureDeleteEntry(it)
+                        removed++
+                    }
+                    onShowMessage("Deleted $removed item(s)")
+                }
             }
         )
     }
 
     pendingDeleteEntry?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteEntry = null },
-            title = { Text("Securely delete?") },
-            text = { Text("Overwrites ${entry.originalName} with random bytes and removes it permanently.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingDeleteEntry = null
-                        scope.launch {
-                            vaultRepository.secureDeleteEntry(entry)
-                            onShowMessage("Securely deleted")
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteEntry = null }) { Text("Cancel") }
+        KrypticConfirmDeleteDialog(
+            title = "Delete \"${entry.originalName}\" permanently?",
+            confirmLabel = "Delete",
+            onDismiss = { pendingDeleteEntry = null },
+            onConfirm = {
+                pendingDeleteEntry = null
+                scope.launch {
+                    vaultRepository.secureDeleteEntry(entry)
+                    onShowMessage("Deleted permanently")
+                }
             }
         )
     }

@@ -2,11 +2,18 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Build
+import android.os.FileObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ExplorerRepository
 import com.example.explorer.core.AppContainer
+import java.io.File
 import com.example.explorer.search.CategoryTotals
 import com.example.explorer.storage.ClipboardMode
 import com.example.explorer.storage.ConflictResolution
@@ -27,6 +34,7 @@ import com.example.model.ExplorerViewMode
 import com.example.model.PinnedFolder
 import com.example.util.FileHelper
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -103,6 +111,17 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     private var appliedInitialViewPrefs = false
 
     private var folderLoadJob: Job? = null
+    private var reindexJob: Job? = null
+    private var folderWatchDebounceJob: Job? = null
+    private var activeFileObserver: FileObserver? = null
+    private var watchedFolderPath: String? = null
+    private var lastReindexMs: Long = 0L
+
+    private val mediaObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            scheduleBackgroundReindex(delayMs = 550L)
+        }
+    }
 
     val clipboard: StateFlow<FileClipboard?> = container.storageRepository.clipboard
 
@@ -141,16 +160,107 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+        registerMediaObservers()
         refreshHome()
         viewModelScope.launch {
             val s = container.settingsRepository.current()
+            container.storageRepository.purgeExpiredTrash()
             container.searchRepository.rebuildIndex()
+            lastReindexMs = System.currentTimeMillis()
             refreshCategoryTotals()
+            bumpRefreshSignal()
             container.analyzerRepository.checkAndNotifyLowStorage(
                 enabled = s.lowStorageAlertsEnabled,
                 thresholdGb = s.lowStorageThresholdGb
             )
         }
+    }
+
+    private fun registerMediaObservers() {
+        val resolver = getApplication<Application>().contentResolver
+        val uris = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Files.getContentUri("external")
+        )
+        uris.forEach { uri ->
+            runCatching { resolver.registerContentObserver(uri, true, mediaObserver) }
+        }
+    }
+
+    private fun updateFolderWatcher(path: String?) {
+        if (path == watchedFolderPath) return
+        runCatching { activeFileObserver?.stopWatching() }
+        activeFileObserver = null
+        watchedFolderPath = path
+        if (path.isNullOrBlank()) return
+        val dir = File(path)
+        if (!dir.exists() || !dir.isDirectory) return
+        val mask = FileObserver.CREATE or
+            FileObserver.DELETE or
+            FileObserver.MOVED_FROM or
+            FileObserver.MOVED_TO or
+            FileObserver.CLOSE_WRITE or
+            FileObserver.DELETE_SELF
+        val observer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            object : FileObserver(dir, mask) {
+                override fun onEvent(event: Int, childPath: String?) {
+                    onWatchedFolderChanged()
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            object : FileObserver(path, mask) {
+                override fun onEvent(event: Int, childPath: String?) {
+                    onWatchedFolderChanged()
+                }
+            }
+        }
+        runCatching { observer.startWatching() }
+        activeFileObserver = observer
+    }
+
+    private fun onWatchedFolderChanged() {
+        folderWatchDebounceJob?.cancel()
+        folderWatchDebounceJob = viewModelScope.launch {
+            delay(320L)
+            refreshCurrentLocation()
+            scheduleBackgroundReindex(delayMs = 500L)
+        }
+    }
+
+    fun scheduleBackgroundReindex(delayMs: Long = 450L) {
+        reindexJob?.cancel()
+        reindexJob = viewModelScope.launch {
+            delay(delayMs)
+            container.searchRepository.rebuildIndex()
+            lastReindexMs = System.currentTimeMillis()
+            refreshCategoryTotals()
+            bumpRefreshSignal()
+            if (_uiState.value.location !is ExplorerLocation.Home) {
+                refreshCurrentLocation()
+            }
+        }
+    }
+
+    fun triggerFullRefreshAfterWrite(savedFile: File? = null) {
+        viewModelScope.launch {
+            if (savedFile != null) {
+                container.searchRepository.upsertDirectFile(savedFile)
+            }
+            refreshCategoryTotals()
+            bumpRefreshSignal()
+            refreshCurrentLocation()
+            scheduleBackgroundReindex(delayMs = 600L)
+        }
+    }
+
+    override fun onCleared() {
+        runCatching { getApplication<Application>().contentResolver.unregisterContentObserver(mediaObserver) }
+        runCatching { activeFileObserver?.stopWatching() }
+        activeFileObserver = null
+        super.onCleared()
     }
 
     fun consumeEvent() {
@@ -192,11 +302,12 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         _hasFullStorageAccess.value = granted
         _directVolumes.value = DirectStorageHelper.listDirectVolumes(context)
         _volumes.value = StorageVolumesHelper.listVolumes(context)
-        if (granted && !wasGranted) {
-            viewModelScope.launch {
-                container.searchRepository.rebuildIndex()
-                refreshCategoryTotals()
-            }
+        viewModelScope.launch {
+            container.storageRepository.purgeExpiredTrash()
+        }
+        val stale = System.currentTimeMillis() - lastReindexMs > 2_500L
+        if ((granted && !wasGranted) || (granted && stale)) {
+            scheduleBackgroundReindex(delayMs = 150L)
             refreshCurrentLocation()
         }
     }
@@ -239,10 +350,22 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshCurrentLocation() {
         when (val loc = _uiState.value.location) {
-            ExplorerLocation.Home -> refreshHome()
-            ExplorerLocation.Cleaned -> loadCleaned()
-            is ExplorerLocation.SafFolder -> loadSafFolder(loc)
-            is ExplorerLocation.DirectFolder -> loadDirectFolder(loc)
+            ExplorerLocation.Home -> {
+                updateFolderWatcher(null)
+                refreshHome()
+            }
+            ExplorerLocation.Cleaned -> {
+                updateFolderWatcher(null)
+                loadCleaned()
+            }
+            is ExplorerLocation.SafFolder -> {
+                updateFolderWatcher(null)
+                loadSafFolder(loc)
+            }
+            is ExplorerLocation.DirectFolder -> {
+                updateFolderWatcher(loc.currentPath)
+                loadDirectFolder(loc)
+            }
         }
     }
 
@@ -557,6 +680,7 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun loadDirectFolder(location: ExplorerLocation.DirectFolder) {
+        updateFolderWatcher(location.currentPath)
         val context = getApplication<Application>()
         folderLoadJob?.cancel()
         folderLoadJob = viewModelScope.launch {

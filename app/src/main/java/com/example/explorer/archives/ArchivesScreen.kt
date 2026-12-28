@@ -521,7 +521,7 @@ private fun CreateArchiveDialog(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("AES-256 Password (optional)") },
+                        label = { Text("Password (optional)") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()

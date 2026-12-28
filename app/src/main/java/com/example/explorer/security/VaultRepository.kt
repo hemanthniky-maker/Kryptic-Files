@@ -61,17 +61,29 @@ class VaultRepository(
         deleteOriginalSaf: Boolean = false
     ): Result<VaultEntryEntity> = withContext(Dispatchers.IO) {
         runCatching {
-            val doc = DocumentFile.fromSingleUri(context, sourceUri)
-            val name = doc?.name?.takeIf { it.isNotBlank() } ?: "vault_${System.currentTimeMillis()}"
+            val isDirectFile = sourceUri.scheme == "file" && !sourceUri.path.isNullOrBlank()
+            val directFile = if (isDirectFile) File(sourceUri.path!!) else null
+            val doc = if (!isDirectFile) DocumentFile.fromSingleUri(context, sourceUri) else null
+            val name = directFile?.name?.takeIf { it.isNotBlank() }
+                ?: doc?.name?.takeIf { it.isNotBlank() }
+                ?: "vault_${System.currentTimeMillis()}"
             val mime = doc?.type ?: ExplorerFormatters.guessMimeType(name)
             val id = UUID.randomUUID().toString()
             val blobFile = File(vaultDir, "$id.enc")
 
-            val plainSize = context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                FileOutputStream(blobFile).use { out ->
-                    VaultCrypto.encryptStream(input, out)
+            val plainSize = if (directFile != null && directFile.exists()) {
+                FileInputStream(directFile).use { input ->
+                    FileOutputStream(blobFile).use { out ->
+                        VaultCrypto.encryptStream(input, out)
+                    }
                 }
-            } ?: error("Cannot read selected file.")
+            } else {
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    FileOutputStream(blobFile).use { out ->
+                        VaultCrypto.encryptStream(input, out)
+                    }
+                } ?: error("Cannot read selected file.")
+            }
 
             val entry = VaultEntryEntity(
                 id = id,
@@ -87,16 +99,23 @@ class VaultRepository(
             vaultDao.upsert(entry)
 
             if (deleteOriginalSaf) {
-                runCatching { DocumentsContract.deleteDocument(context.contentResolver, sourceUri) }
+                if (directFile != null) {
+                    runCatching { directFile.delete() }
+                } else {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, sourceUri) }
+                }
             }
             entry
         }
     }
 
+    suspend fun importAndEncryptFile(file: File): Result<VaultEntryEntity> =
+        importAndEncrypt(Uri.fromFile(file), deleteOriginalSaf = false)
+
     suspend fun decryptToTempPreview(entry: VaultEntryEntity): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val blob = File(entry.encryptedBlobPath)
-            require(blob.exists()) { "Encrypted blob missing." }
+            require(blob.exists()) { "Encrypted file not found." }
             val safeName = entry.originalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val outFile = File(tempPreviewDir, "${entry.id}_$safeName")
             FileInputStream(blob).use { input ->
@@ -112,7 +131,7 @@ class VaultRepository(
         withContext(Dispatchers.IO) {
             runCatching {
                 val blob = File(entry.encryptedBlobPath)
-                require(blob.exists()) { "Encrypted blob missing." }
+                require(blob.exists()) { "Encrypted file not found." }
                 FileInputStream(blob).use { input ->
                     context.contentResolver.openOutputStream(targetUri)?.use { out ->
                         VaultCrypto.decryptStream(input, out)

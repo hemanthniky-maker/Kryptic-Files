@@ -522,7 +522,7 @@ object MediaProcessor {
                             cancelled = false,
                             usedHardwareEncoder = useHardware,
                             elapsedMs = elapsed,
-                            errorMessage = tail.ifBlank { "FFmpeg exited with code ${rc?.value ?: -1}." }
+                            errorMessage = tail.ifBlank { "Processing failed (code ${rc?.value ?: -1})." }
                         )
                     }
                 }

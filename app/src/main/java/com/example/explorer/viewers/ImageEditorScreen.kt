@@ -98,6 +98,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.exifinterface.media.ExifInterface
+import com.example.explorer.storage.DirectSaveHelper
+import com.example.explorer.ui.InAppFolderPickerDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -188,7 +190,8 @@ fun ImageEditorScreen(
     uri: Uri,
     title: String,
     onBack: () -> Unit,
-    onSaved: (String) -> Unit
+    onSaved: (String) -> Unit,
+    onSavedFile: ((File) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -215,6 +218,53 @@ fun ImageEditorScreen(
     var showTextDialog by remember { mutableStateOf(false) }
     var pendingText by remember { mutableStateOf("") }
     var adjustSubTab by remember { mutableIntStateOf(0) } // 0=Bright, 1=Contrast, 2=Sat, 3=Warmth
+    var showFolderPicker by remember { mutableStateOf(false) }
+    val defaultSaveDir = remember(uri) {
+        val resolved = DirectSaveHelper.resolveTargetDir(context, uri)
+        if (resolved.exists() && resolved.isDirectory && resolved.canWrite()) resolved
+        else File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            "Kryptic Edits"
+        ).apply { mkdirs() }
+    }
+
+    fun performSave(targetDir: File) {
+        if (isSaving) return
+        isSaving = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fullSrc = decodeEditableBitmap(
+                        context.contentResolver,
+                        uri,
+                        maxSide = if (resolutionMaxPx > 0) resolutionMaxPx else 4096
+                    )
+                    val rendered = renderEditedBitmap(fullSrc, editState, maxOutputSide = resolutionMaxPx)
+                    targetDir.mkdirs()
+                    val baseName = title.substringBeforeLast('.').ifBlank { "photo" }
+                    val outFile = DirectSaveHelper.uniqueFile(targetDir, "${baseName}_edit.jpg")
+                    FileOutputStream(outFile).use { out ->
+                        rendered.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    }
+                    android.media.MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(outFile.absolutePath),
+                        arrayOf("image/jpeg"),
+                        null
+                    )
+                    outFile
+                }
+            }
+            isSaving = false
+            result.onSuccess { outFile ->
+                onSavedFile?.invoke(outFile)
+                val folderName = DirectSaveHelper.displayFolderName(targetDir)
+                onSaved("Saved ${outFile.name} to $folderName")
+            }.onFailure { err ->
+                onSaved(err.message ?: "Save failed.")
+            }
+        }
+    }
 
     fun commit(next: PhotoEditState) {
         if (next == editState) return
@@ -314,42 +364,7 @@ fun ImageEditorScreen(
             Spacer(Modifier.width(8.dp))
             Button(
                 onClick = {
-                    if (isSaving) return@Button
-                    isSaving = true
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val fullSrc = decodeEditableBitmap(
-                                    context.contentResolver,
-                                    uri,
-                                    maxSide = if (resolutionMaxPx > 0) resolutionMaxPx else 4096
-                                )
-                                val rendered = renderEditedBitmap(fullSrc, editState, maxOutputSide = resolutionMaxPx)
-                                val outDir = File(
-                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                                    "Kryptic Edits"
-                                ).apply { mkdirs() }
-                                val baseName = title.substringBeforeLast('.').ifBlank { "photo" }
-                                val outFile = File(outDir, "${baseName}_edit_${System.currentTimeMillis()}.jpg")
-                                FileOutputStream(outFile).use { out ->
-                                    rendered.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                                }
-                                android.media.MediaScannerConnection.scanFile(
-                                    context,
-                                    arrayOf(outFile.absolutePath),
-                                    arrayOf("image/jpeg"),
-                                    null
-                                )
-                                outFile.name to outFile.length()
-                            }
-                        }
-                        isSaving = false
-                        result.onSuccess { (name, bytes) ->
-                            onSaved("Saved $name (${Formatter.formatShortFileSize(context, bytes)})")
-                        }.onFailure { err ->
-                            onSaved(err.message ?: "Save failed.")
-                        }
-                    }
+                    if (!isSaving) showFolderPicker = true
                 },
                 enabled = hasChanges && !isSaving && sourceBitmap != null,
                 shape = CircleShape,
@@ -760,6 +775,19 @@ fun ImageEditorScreen(
                 }
             }
         }
+    }
+
+    if (showFolderPicker) {
+        InAppFolderPickerDialog(
+            title = "Save edited image",
+            initialDir = defaultSaveDir,
+            confirmLabel = "Save here",
+            onDismiss = { showFolderPicker = false },
+            onSelectFolder = { chosenDir ->
+                showFolderPicker = false
+                performSave(chosenDir)
+            }
+        )
     }
 
     if (showTextDialog) {
