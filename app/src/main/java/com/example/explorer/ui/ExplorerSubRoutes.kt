@@ -28,6 +28,7 @@ sealed interface ExplorerSubRoute {
     data object Utilities : ExplorerSubRoute
     data object Settings : ExplorerSubRoute
     data class ImageViewer(val items: List<ExplorerItem>, val initialIndex: Int) : ExplorerSubRoute
+    data class ImageEditor(val uri: Uri, val title: String) : ExplorerSubRoute
     data class VideoPlayer(val uri: Uri, val title: String) : ExplorerSubRoute
     data class AudioPlayer(val uri: Uri, val title: String) : ExplorerSubRoute
     data class DocumentViewer(val uri: Uri, val title: String, val mimeType: String) : ExplorerSubRoute

@@ -97,8 +97,11 @@ import com.example.explorer.security.VaultScreen
 import com.example.explorer.settings.SettingsScreen
 import com.example.explorer.storage.DirectStorageHelper
 import com.example.explorer.transfer.TransferScreen
+import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.ui.BookmarksListScreen
 import com.example.explorer.ui.CategoryItemsScreen
+import com.example.explorer.ui.ExplorerFilePropertiesDialog
+import com.example.explorer.ui.ExplorerQuickActionsDialog
 import com.example.explorer.ui.ExplorerSubRoute
 import com.example.explorer.ui.ExplorerToolsHubScreen
 import com.example.explorer.ui.RecentsScreen
@@ -108,10 +111,12 @@ import com.example.explorer.utilities.UtilitiesScreen
 import com.example.explorer.viewers.ApkPreviewScreen
 import com.example.explorer.viewers.AudioPlayerScreen
 import com.example.explorer.viewers.DocumentViewerScreen
+import com.example.explorer.viewers.ImageEditorScreen
 import com.example.explorer.viewers.ImageViewerScreen
 import com.example.explorer.viewers.VideoPlayerScreen
 import com.example.model.ExplorerFileType
 import com.example.model.ExplorerItem
+import com.example.model.ExplorerSourceKind
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
@@ -213,6 +218,9 @@ private fun KrypticApp(
     val explorerShowNewText by explorerViewModel.showNewTextFileDialog.collectAsStateWithLifecycle()
     val explorerShowHidden by explorerViewModel.showHidden.collectAsStateWithLifecycle()
     val explorerOpenInternally by explorerViewModel.openInternally.collectAsStateWithLifecycle()
+    val explorerGridColumns by explorerViewModel.gridColumns.collectAsStateWithLifecycle()
+    val explorerRefreshSignal by explorerViewModel.refreshSignal.collectAsStateWithLifecycle()
+    var overlayActionItem by remember { mutableStateOf<ExplorerItem?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -714,8 +722,40 @@ private fun KrypticApp(
                     }
                 }
 
-                fun openExplorerItem(item: ExplorerItem) {
+                fun buildItemForUri(uri: Uri, title: String, mime: String = "*/*"): ExplorerItem {
+                    displayedExplorerItems.firstOrNull { it.uri == uri }?.let { return it }
+                    val file = if (uri.scheme == "file" && uri.path != null) java.io.File(uri.path!!) else null
+                    val type = ExplorerFileType.resolve(false, title, mime)
+                    return ExplorerItem(
+                        uri = uri,
+                        documentId = uri.lastPathSegment ?: title,
+                        name = title,
+                        isDirectory = false,
+                        mimeType = mime,
+                        sizeBytes = file?.takeIf { it.exists() }?.length() ?: 0L,
+                        lastModifiedMs = file?.takeIf { it.exists() }?.lastModified() ?: 0L,
+                        fileType = type,
+                        extensionBadge = ExplorerFormatters.badgeOf(false, title, type.defaultBadge),
+                        sourceKind = when {
+                            uri.scheme == "file" -> ExplorerSourceKind.DIRECT
+                            uri.toString().contains("/tree/") -> ExplorerSourceKind.SAF
+                            else -> ExplorerSourceKind.MEDIASTORE
+                        }
+                    )
+                }
+
+                fun editExplorerItem(item: ExplorerItem) {
+                    if (item.isVideo) {
+                        editorViewModel.openOrAddClips(listOf(item.uri))
+                        navigateToRootTab(KrypticRoutes.EDITOR)
+                    } else if (item.isImage) {
+                        explorerViewModel.openSubRoute(ExplorerSubRoute.ImageEditor(item.uri, item.name))
+                    }
+                }
+
+                fun openExplorerItemFromList(item: ExplorerItem, contextList: List<ExplorerItem>) {
                     if (item.isDirectory) {
+                        explorerViewModel.openSubRoute(ExplorerSubRoute.None)
                         explorerViewModel.openSubfolder(item)
                         return
                     }
@@ -726,7 +766,7 @@ private fun KrypticApp(
                     }
                     when (item.fileType) {
                         ExplorerFileType.IMAGE -> {
-                            val imgs = displayedExplorerItems.filter { it.isImage }.ifEmpty { listOf(item) }
+                            val imgs = contextList.filter { it.isImage }.ifEmpty { listOf(item) }
                             val idx = imgs.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0)
                             explorerViewModel.openSubRoute(ExplorerSubRoute.ImageViewer(imgs, idx))
                         }
@@ -747,6 +787,10 @@ private fun KrypticApp(
                         }
                         else -> openExternally(item.uri, item.mimeType)
                     }
+                }
+
+                fun openExplorerItem(item: ExplorerItem) {
+                    openExplorerItemFromList(item, displayedExplorerItems)
                 }
 
                 val c = explorerViewModel.container
@@ -798,7 +842,7 @@ private fun KrypticApp(
                             counts = explorerCounts,
                             clipboard = explorerClipboard,
                             isPasting = explorerIsPasting,
-                            propertiesTarget = explorerProperties,
+                            propertiesTarget = null,
                             showNewTextFileDialog = explorerShowNewText,
                             onOpenSubRoute = explorerViewModel::openSubRoute,
                             onRequestFullStorageAccess = ::requestFullStorageAccess,
@@ -830,12 +874,30 @@ private fun KrypticApp(
 
                     ExplorerSubRoute.Search -> SearchScreen(
                         searchRepository = c.searchRepository,
+                        gridColumns = explorerGridColumns,
+                        onSetGridColumns = explorerViewModel::setGridColumns,
+                        refreshSignal = explorerRefreshSignal,
                         onBack = explorerViewModel::backFromSubRoute,
                         onOpenItem = ::openExplorerItem,
-                        onOpenItemActions = {
-                            explorerViewModel.backFromSubRoute()
-                            explorerViewModel.openItemActions(it)
+                        onOpenItemInList = ::openExplorerItemFromList,
+                        onOpenItemActions = { overlayActionItem = it },
+                        onEditItem = ::editExplorerItem,
+                        onCopyItems = { list ->
+                            explorerViewModel.copyItems(list)
+                            viewModel.notifyMessage("Copied ${list.size} item(s). Open a folder to paste.")
                         },
+                        onCutItems = { list ->
+                            explorerViewModel.cutItems(list)
+                            viewModel.notifyMessage("Selected ${list.size} item(s) to move. Open a folder to paste.")
+                        },
+                        onZipItems = { list ->
+                            explorerViewModel.openSubRoute(
+                                ExplorerSubRoute.Archives(createUris = list.map { it.uri to it.name })
+                            )
+                        },
+                        onShareUris = ::shareUrisHelper,
+                        onMoveToTrash = explorerViewModel::moveItemsToTrash,
+                        onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) },
                         onShowMessage = viewModel::notifyMessage
                     )
 
@@ -843,12 +905,30 @@ private fun KrypticApp(
                         category = sub.category,
                         searchRepository = c.searchRepository,
                         showHidden = explorerShowHidden,
+                        gridColumns = explorerGridColumns,
+                        onSetGridColumns = explorerViewModel::setGridColumns,
+                        refreshSignal = explorerRefreshSignal,
                         onBack = explorerViewModel::backFromSubRoute,
                         onOpenItem = ::openExplorerItem,
-                        onOpenItemActions = {
-                            explorerViewModel.backFromSubRoute()
-                            explorerViewModel.openItemActions(it)
-                        }
+                        onOpenItemInList = ::openExplorerItemFromList,
+                        onOpenItemActions = { overlayActionItem = it },
+                        onEditItem = ::editExplorerItem,
+                        onCopyItems = { list ->
+                            explorerViewModel.copyItems(list)
+                            viewModel.notifyMessage("Copied ${list.size} item(s). Open a folder to paste.")
+                        },
+                        onCutItems = { list ->
+                            explorerViewModel.cutItems(list)
+                            viewModel.notifyMessage("Selected ${list.size} item(s) to move. Open a folder to paste.")
+                        },
+                        onZipItems = { list ->
+                            explorerViewModel.openSubRoute(
+                                ExplorerSubRoute.Archives(createUris = list.map { it.uri to it.name })
+                            )
+                        },
+                        onShareUris = ::shareUrisHelper,
+                        onMoveToTrash = explorerViewModel::moveItemsToTrash,
+                        onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) }
                     )
 
                     ExplorerSubRoute.Favorites -> BookmarksListScreen(
@@ -869,8 +949,29 @@ private fun KrypticApp(
 
                     ExplorerSubRoute.Recents -> RecentsScreen(
                         storageRepository = c.storageRepository,
+                        gridColumns = explorerGridColumns,
+                        onSetGridColumns = explorerViewModel::setGridColumns,
                         onBack = explorerViewModel::backFromSubRoute,
-                        onOpenItem = ::openExplorerItem
+                        onOpenItem = ::openExplorerItem,
+                        onOpenItemInList = ::openExplorerItemFromList,
+                        onOpenItemActions = { overlayActionItem = it },
+                        onEditItem = ::editExplorerItem,
+                        onCopyItems = { list ->
+                            explorerViewModel.copyItems(list)
+                            viewModel.notifyMessage("Copied ${list.size} item(s). Open a folder to paste.")
+                        },
+                        onCutItems = { list ->
+                            explorerViewModel.cutItems(list)
+                            viewModel.notifyMessage("Selected ${list.size} item(s) to move. Open a folder to paste.")
+                        },
+                        onZipItems = { list ->
+                            explorerViewModel.openSubRoute(
+                                ExplorerSubRoute.Archives(createUris = list.map { it.uri to it.name })
+                            )
+                        },
+                        onShareUris = ::shareUrisHelper,
+                        onMoveToTrash = explorerViewModel::moveItemsToTrash,
+                        onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) }
                     )
 
                     ExplorerSubRoute.Trash -> TrashScreen(
@@ -966,21 +1067,66 @@ private fun KrypticApp(
                         initialIndex = sub.initialIndex,
                         onBack = explorerViewModel::backFromSubRoute,
                         onShare = { shareUrisHelper(listOf(it)) },
-                        onEditImage = {
-                            explorerViewModel.openSubRoute(ExplorerSubRoute.Utilities)
-                        }
+                        onEditImage = { img ->
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.ImageEditor(img.uri, img.name))
+                        },
+                        onInfo = explorerViewModel::showProperties,
+                        onDelete = { img -> explorerViewModel.deleteSingleItemNow(img) },
+                        onOpenExternally = { img -> openExternally(img.uri, img.mimeType) },
+                        onMoveToTrash = { img -> explorerViewModel.moveItemsToTrash(listOf(img)) }
                     )
 
-                    is ExplorerSubRoute.VideoPlayer -> VideoPlayerScreen(
+                    is ExplorerSubRoute.ImageEditor -> ImageEditorScreen(
                         uri = sub.uri,
                         title = sub.title,
                         onBack = explorerViewModel::backFromSubRoute,
-                        onEditInTab2 = { uri ->
+                        onSaved = { msg ->
+                            viewModel.notifyMessage(msg)
+                            explorerViewModel.bumpRefreshSignal()
+                            explorerViewModel.refreshHome()
                             explorerViewModel.backFromSubRoute()
-                            editorViewModel.openOrAddClips(listOf(uri))
-                            navigateToRootTab(KrypticRoutes.EDITOR)
                         }
                     )
+
+                    is ExplorerSubRoute.VideoPlayer -> {
+                        val videoItem = remember(sub.uri, sub.title, displayedExplorerItems) {
+                            buildItemForUri(sub.uri, sub.title, "video/*")
+                        }
+                        VideoPlayerScreen(
+                            uri = sub.uri,
+                            title = sub.title,
+                            onBack = explorerViewModel::backFromSubRoute,
+                            onEditInTab2 = { vUri ->
+                                editorViewModel.openOrAddClips(listOf(vUri))
+                                navigateToRootTab(KrypticRoutes.EDITOR)
+                            },
+                            onOpenWith = { openExternally(sub.uri, "video/*") },
+                            onMoveToTrash = {
+                                explorerViewModel.moveItemsToTrash(listOf(videoItem))
+                                explorerViewModel.backFromSubRoute()
+                            },
+                            onCopyTo = {
+                                explorerViewModel.copyItems(listOf(videoItem))
+                                viewModel.notifyMessage("Copied ${videoItem.name}. Open a folder to paste.")
+                                explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                            },
+                            onMoveTo = {
+                                explorerViewModel.cutItems(listOf(videoItem))
+                                viewModel.notifyMessage("Ready to move ${videoItem.name}. Open a folder to paste.")
+                                explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                            },
+                            onMoveToVault = {
+                                explorerViewModel.openSubRoute(ExplorerSubRoute.Vault)
+                                viewModel.notifyMessage("Select the file in Safe Folder to encrypt it.")
+                            },
+                            onDeletePermanently = {
+                                explorerViewModel.deleteSingleItemNow(videoItem) { deleted ->
+                                    if (deleted) explorerViewModel.backFromSubRoute()
+                                }
+                            },
+                            onFileInfo = { explorerViewModel.showProperties(videoItem) }
+                        )
+                    }
 
                     is ExplorerSubRoute.AudioPlayer -> AudioPlayerScreen(
                         uri = sub.uri,
@@ -989,20 +1135,68 @@ private fun KrypticApp(
                         onBack = explorerViewModel::backFromSubRoute
                     )
 
-                    is ExplorerSubRoute.DocumentViewer -> DocumentViewerScreen(
-                        uri = sub.uri,
-                        title = sub.title,
-                        mimeType = sub.mimeType,
-                        onBack = explorerViewModel::backFromSubRoute,
-                        onShare = { shareUrisHelper(listOf(it)) },
-                        onNotify = viewModel::notifyMessage
-                    )
+                    is ExplorerSubRoute.DocumentViewer -> {
+                        val docItem = remember(sub.uri, sub.title, sub.mimeType, displayedExplorerItems) {
+                            buildItemForUri(sub.uri, sub.title, sub.mimeType)
+                        }
+                        DocumentViewerScreen(
+                            uri = sub.uri,
+                            title = sub.title,
+                            mimeType = sub.mimeType,
+                            onBack = explorerViewModel::backFromSubRoute,
+                            onShare = { shareUrisHelper(listOf(it)) },
+                            onNotify = viewModel::notifyMessage,
+                            onInfo = { explorerViewModel.showProperties(docItem) },
+                            onDelete = {
+                                explorerViewModel.deleteSingleItemNow(docItem) { deleted ->
+                                    if (deleted) explorerViewModel.backFromSubRoute()
+                                }
+                            }
+                        )
+                    }
 
                     is ExplorerSubRoute.ApkPreview -> ApkPreviewScreen(
                         uri = sub.uri,
                         title = sub.title,
                         onBack = explorerViewModel::backFromSubRoute,
                         onShare = { shareUrisHelper(listOf(it)) }
+                    )
+                }
+
+                // Global File Info dialog usable inside viewers and all Explorer sub-routes
+                explorerProperties?.let { props ->
+                    ExplorerFilePropertiesDialog(
+                        props = props,
+                        onDismiss = explorerViewModel::dismissProperties
+                    )
+                }
+
+                // Quick actions menu for Category / Recents / Search without leaving screen
+                overlayActionItem?.let { target ->
+                    ExplorerQuickActionsDialog(
+                        item = target,
+                        onDismiss = { overlayActionItem = null },
+                        onOpen = { openExplorerItem(target) },
+                        onEdit = if (target.isImage || target.isVideo) {
+                            { editExplorerItem(target) }
+                        } else null,
+                        onShare = { shareUrisHelper(listOf(target.uri)) },
+                        onCopy = {
+                            explorerViewModel.copyItems(listOf(target))
+                            viewModel.notifyMessage("Copied ${target.name}. Open a folder to paste.")
+                        },
+                        onCut = {
+                            explorerViewModel.cutItems(listOf(target))
+                            viewModel.notifyMessage("Ready to move ${target.name}. Open a folder to paste.")
+                        },
+                        onZip = {
+                            explorerViewModel.openSubRoute(
+                                ExplorerSubRoute.Archives(createUris = listOf(target.uri to target.name))
+                            )
+                        },
+                        onInfo = { explorerViewModel.showProperties(target) },
+                        onTrash = { explorerViewModel.moveItemsToTrash(listOf(target)) },
+                        onDelete = { explorerViewModel.deleteSingleItemNow(target) }
                     )
                 }
             }

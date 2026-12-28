@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -250,31 +251,35 @@ fun ExplorerScreen(
                         onSelectAll = onSelectAll
                     )
                 } else if (uiState.location == ExplorerLocation.Home) {
-                    KrypticTabHeader(
-                        title = stringResource(id = R.string.nav_explorer),
-                        actions = {
-                            IconButton(
-                                onClick = { onOpenSubRoute(ExplorerSubRoute.Search) },
-                                modifier = Modifier.testTag("explorer_global_search_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = "Search all files",
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
+                    if (hasFullStorageAccess) {
+                        KrypticTabHeader(
+                            title = stringResource(id = R.string.nav_explorer),
+                            actions = {
+                                IconButton(
+                                    onClick = { onOpenSubRoute(ExplorerSubRoute.Search) },
+                                    modifier = Modifier.testTag("explorer_global_search_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = "Search all files",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onOpenSubRoute(ExplorerSubRoute.ToolsHub) },
+                                    modifier = Modifier.testTag("explorer_tools_hub_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = "Explorer tools",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
                             }
-                            IconButton(
-                                onClick = { onOpenSubRoute(ExplorerSubRoute.ToolsHub) },
-                                modifier = Modifier.testTag("explorer_tools_hub_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = "Explorer tools",
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                        }
-                    )
+                        )
+                    } else {
+                        KrypticTabHeader(title = stringResource(id = R.string.nav_explorer))
+                    }
                 } else {
                     Row(
                         modifier = Modifier
@@ -944,55 +949,68 @@ private fun ExplorerHomeContent(
         if (bytes > 0L) ExplorerFormatters.formatSize(context, bytes) else "0 B"
     }
 
+    if (!hasFullStorageAccess) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Storage,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Text(
+                        text = "Allow storage access",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Grant All files access to browse, search, edit, and manage device storage.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Button(
+                        onClick = onRequestFullStorageAccess,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("explorer_grant_full_access_cta")
+                    ) {
+                        Text("Allow Access", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        return
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (!hasFullStorageAccess) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Storage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Text(
-                            text = "Full storage access required",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = onRequestFullStorageAccess,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("explorer_grant_full_access_cta")
-                        ) {
-                            Text("Allow", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
 
         // Categories (2-column grid matching reference)
         item {
@@ -1041,10 +1059,10 @@ private fun ExplorerHomeContent(
                         modifier = Modifier.weight(1f).testTag("cat_documents")
                     )
                     HomeGridCard(
-                        icon = Icons.Rounded.Apps,
+                        icon = Icons.Rounded.Android,
                         title = "Apps",
                         subtitle = fmt(categoryTotals.appsBytes),
-                        onClick = { onOpenSubRoute(ExplorerSubRoute.Apps) },
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.APKS)) },
                         modifier = Modifier.weight(1f).testTag("cat_apps")
                     )
                 }
@@ -1113,8 +1131,8 @@ private fun ExplorerHomeContent(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HomeGridCard(
                         icon = Icons.Rounded.Shield,
-                        title = "Cleaned",
-                        subtitle = if (cleanedCount == 0) "0 files" else "$cleanedCount files",
+                        title = "Dismantled",
+                        subtitle = if (cleanedCount == 0) "Tab 3 output" else "$cleanedCount files",
                         onClick = onOpenCleaned,
                         modifier = Modifier.weight(1f).testTag("explorer_cleaned_folder")
                     )
@@ -1231,7 +1249,8 @@ private fun HomeGridCard(
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
     ) {
         Row(
             modifier = Modifier

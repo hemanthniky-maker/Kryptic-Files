@@ -367,6 +367,9 @@ class SearchRepository(
                 ExplorerCategory.VIDEOS -> indexedFileDao.getAll().filter {
                     it.category in setOf("VIDEOS", "SCREEN_REC")
                 }
+                ExplorerCategory.DOWNLOADS -> indexedFileDao.getAll().filter {
+                    !it.isDirectory && (it.category == "DOWNLOADS" || it.folderPath.contains("download", ignoreCase = true))
+                }
                 ExplorerCategory.DOCUMENTS -> indexedFileDao.getAll().filter {
                     it.category in setOf("DOCUMENTS", "PDF", "TEXT")
                 }

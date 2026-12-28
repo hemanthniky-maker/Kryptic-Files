@@ -57,8 +57,16 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(ExplorerUiState())
     val uiState: StateFlow<ExplorerUiState> = _uiState.asStateFlow()
 
-    private val _subRoute = MutableStateFlow<ExplorerSubRoute>(ExplorerSubRoute.None)
-    val subRoute: StateFlow<ExplorerSubRoute> = _subRoute.asStateFlow()
+    private val _subRouteStack = MutableStateFlow<List<ExplorerSubRoute>>(emptyList())
+    val subRoute: StateFlow<ExplorerSubRoute> = _subRouteStack
+        .combine(MutableStateFlow(Unit)) { stack, _ -> stack.lastOrNull() ?: ExplorerSubRoute.None }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ExplorerSubRoute.None)
+
+    private val _gridColumns = MutableStateFlow(3)
+    val gridColumns: StateFlow<Int> = _gridColumns.asStateFlow()
+
+    private val _refreshSignal = MutableStateFlow(0)
+    val refreshSignal: StateFlow<Int> = _refreshSignal.asStateFlow()
 
     private val _volumes = MutableStateFlow<List<StorageVolumeInfo>>(emptyList())
     val volumes: StateFlow<List<StorageVolumeInfo>> = _volumes.asStateFlow()
@@ -137,12 +145,31 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openSubRoute(route: ExplorerSubRoute) {
-        _subRoute.value = route
+        if (route == ExplorerSubRoute.None) {
+            _subRouteStack.value = emptyList()
+            return
+        }
+        _subRouteStack.update { stack ->
+            if (stack.lastOrNull() == route) stack else stack + route
+        }
     }
 
     fun backFromSubRoute() {
-        _subRoute.value = ExplorerSubRoute.None
-        refreshCurrentLocation()
+        val prev = _subRouteStack.value
+        if (prev.isNotEmpty()) {
+            _subRouteStack.value = prev.dropLast(1)
+        }
+        if (_subRouteStack.value.isEmpty()) {
+            refreshCurrentLocation()
+        }
+    }
+
+    fun setGridColumns(cols: Int) {
+        _gridColumns.value = cols.coerceIn(2, 4)
+    }
+
+    fun bumpRefreshSignal() {
+        _refreshSignal.update { it + 1 }
     }
 
     fun refreshStorageAccess() {
@@ -162,21 +189,8 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun refreshCategoryTotals() {
-        val context = getApplication<Application>()
         val base = container.searchRepository.loadCategoryTotals()
-        val installedApkBytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                val pm = context.packageManager
-                @Suppress("DEPRECATION")
-                pm.getInstalledApplications(0).sumOf { info ->
-                    val f = info.sourceDir?.let { java.io.File(it) }
-                    if (f != null && f.exists()) f.length() else 0L
-                }
-            }.getOrDefault(0L)
-        }
-        _categoryTotals.value = base.copy(
-            appsBytes = if (installedApkBytes > 0L) installedApkBytes else base.appsBytes
-        )
+        _categoryTotals.value = base
     }
 
     fun refreshHome() {
@@ -385,7 +399,7 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
                 rootName = item.name,
                 breadcrumbs = listOf(BreadcrumbNode(item.documentId, item.name))
             )
-            _subRoute.value = ExplorerSubRoute.None
+            _subRouteStack.value = emptyList()
             _uiState.update { it.copy(location = loc, isLoading = true, errorMessage = null) }
             loadDirectFolder(loc)
         } else if (item.parentTreeUri != null) {
@@ -395,7 +409,7 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
                 rootName = item.name,
                 breadcrumbs = listOf(BreadcrumbNode(item.documentId, item.name))
             )
-            _subRoute.value = ExplorerSubRoute.None
+            _subRouteStack.value = emptyList()
             _uiState.update { it.copy(location = loc, isLoading = true) }
             loadSafFolder(loc)
         }
@@ -444,7 +458,7 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun navigateUp(): Boolean {
-        if (_subRoute.value != ExplorerSubRoute.None) {
+        if (_subRouteStack.value.isNotEmpty()) {
             backFromSubRoute()
             return true
         }
@@ -621,6 +635,76 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         moveItemsToTrash(items)
     }
 
+    suspend fun deleteItemsSuspended(items: List<ExplorerItem>): Int {
+        if (items.isEmpty()) return 0
+        val context = getApplication<Application>()
+        val directTargets = items.filter { it.sourceKind == ExplorerSourceKind.DIRECT }
+        val safTargets = items.filter { it.sourceKind == ExplorerSourceKind.SAF }
+        var deleted = 0
+        if (directTargets.isNotEmpty()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                directTargets.forEach { item ->
+                    if (DirectStorageHelper.deleteRecursive(item)) deleted++
+                }
+            }
+        }
+        if (safTargets.isNotEmpty()) {
+            val (d, _) = ExplorerRepository.deleteSafItems(context, safTargets)
+            deleted += d
+        }
+        if (deleted > 0) {
+            container.searchRepository.rebuildIndex()
+            refreshCategoryTotals()
+        }
+        return deleted
+    }
+
+    fun deleteSingleItemNow(item: ExplorerItem, onDone: (Boolean) -> Unit = {}) {
+        deleteItemsNow(listOf(item)) { count -> onDone(count > 0) }
+    }
+
+    fun deleteItemsNow(items: List<ExplorerItem>, onDone: (Int) -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone(0)
+            return
+        }
+        viewModelScope.launch {
+            val mediaItems = items.filter { it.sourceKind == ExplorerSourceKind.MEDIASTORE }
+            val otherItems = items.filter { it.sourceKind != ExplorerSourceKind.MEDIASTORE }
+            var totalDeleted = 0
+            if (otherItems.isNotEmpty()) {
+                totalDeleted += deleteItemsSuspended(otherItems)
+            }
+            if (mediaItems.isNotEmpty()) {
+                val context = getApplication<Application>()
+                when (val outcome = ExplorerRepository.prepareMediaStoreDelete(context, mediaItems)) {
+                    is FileHelper.DeleteOutcome.DeletedDirectly -> {
+                        totalDeleted += outcome.count
+                        container.searchRepository.rebuildIndex()
+                        refreshCategoryTotals()
+                    }
+                    is FileHelper.DeleteOutcome.RequiresUserConsent -> {
+                        _events.value = ExplorerEvent.RequestMediaStoreDelete(
+                            outcome.intentSender,
+                            outcome.targetIds
+                        )
+                    }
+                    is FileHelper.DeleteOutcome.Failed -> {
+                        _events.value = ExplorerEvent.ShowMessage(outcome.reason)
+                    }
+                }
+            }
+            if (totalDeleted > 0) {
+                _events.value = ExplorerEvent.ShowMessage("Deleted $totalDeleted item(s)")
+                bumpRefreshSignal()
+                refreshCurrentLocation()
+            } else if (mediaItems.isEmpty()) {
+                _events.value = ExplorerEvent.ShowMessage("Could not delete item(s).")
+            }
+            onDone(totalDeleted)
+        }
+    }
+
     fun moveItemsToTrash(items: List<ExplorerItem>) {
         dismissItemActions()
         clearSelection()
@@ -652,6 +736,7 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
             }
             if (total > 0) {
                 _events.value = ExplorerEvent.ShowMessage("Moved $total item(s) to Trash.")
+                bumpRefreshSignal()
                 refreshCurrentLocation()
             } else {
                 _events.value = ExplorerEvent.ShowMessage(failure?.message ?: "Could not move to Trash.")

@@ -17,6 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,7 +27,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,6 +62,7 @@ import com.example.explorer.storage.StorageRepository
 import com.example.model.ExplorerFileType
 import com.example.model.ExplorerItem
 import com.example.model.ExplorerSourceKind
+import com.example.model.ExplorerViewMode
 import kotlinx.coroutines.launch
 
 @Composable
@@ -67,52 +70,177 @@ fun CategoryItemsScreen(
     category: ExplorerCategory,
     searchRepository: SearchRepository,
     showHidden: Boolean,
+    gridColumns: Int = 3,
+    onSetGridColumns: (Int) -> Unit = {},
+    refreshSignal: Int = 0,
     onBack: () -> Unit,
     onOpenItem: (ExplorerItem) -> Unit,
-    onOpenItemActions: (ExplorerItem) -> Unit
+    onOpenItemInList: ((ExplorerItem, List<ExplorerItem>) -> Unit)? = null,
+    onOpenItemActions: (ExplorerItem) -> Unit,
+    onEditItem: ((ExplorerItem) -> Unit)? = null,
+    onCopyItems: ((List<ExplorerItem>) -> Unit)? = null,
+    onCutItems: ((List<ExplorerItem>) -> Unit)? = null,
+    onZipItems: ((List<ExplorerItem>) -> Unit)? = null,
+    onShareUris: ((List<Uri>) -> Unit)? = null,
+    onMoveToTrash: ((List<ExplorerItem>) -> Unit)? = null,
+    onDeleteItems: ((List<ExplorerItem>) -> Unit)? = null
 ) {
-    BackHandler(onBack = onBack)
-    val context = LocalContext.current
     var items by remember { mutableStateOf<List<ExplorerItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var viewMode by remember(category) {
+        mutableStateOf(
+            if (category == ExplorerCategory.IMAGES || category == ExplorerCategory.VIDEOS) {
+                ExplorerViewMode.GRID
+            } else {
+                ExplorerViewMode.LIST
+            }
+        )
+    }
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isSelectionMode = selectedKeys.isNotEmpty()
+    val selectedItems = remember(items, selectedKeys) { items.filter { it.key in selectedKeys } }
 
-    LaunchedEffect(category, showHidden) {
+    BackHandler {
+        if (isSelectionMode) {
+            selectedKeys = emptySet()
+        } else {
+            onBack()
+        }
+    }
+
+    LaunchedEffect(category, showHidden, refreshSignal) {
         isLoading = true
-        items = searchRepository.loadCategoryItems(category, showHidden)
+        val loaded = searchRepository.loadCategoryItems(category, showHidden)
+        items = loaded
+        val validKeys = loaded.mapTo(HashSet()) { it.key }
+        selectedKeys = selectedKeys.intersect(validKeys)
         isLoading = false
     }
 
-    CollectionScaffold(title = "${category.label} (${items.size})", onBack = onBack) {
-        if (isLoading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        } else if (items.isEmpty()) {
-            EmptyState("No files indexed in ${category.label}.")
+    fun handleTap(item: ExplorerItem) {
+        if (isSelectionMode) {
+            selectedKeys = if (item.key in selectedKeys) selectedKeys - item.key else selectedKeys + item.key
+        } else if (onOpenItemInList != null) {
+            onOpenItemInList(item, items)
         } else {
-            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(items, key = { it.key }) { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .clickable { onOpenItem(item) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "${ExplorerFormatters.formatSize(context, item.sizeBytes)} · ${ExplorerFormatters.formatRelativeDate(item.lastModifiedMs)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (!item.isDirectory) MicroTypeBadge(item.extensionBadge)
-                        IconButton(onClick = { onOpenItemActions(item) }) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "Actions", modifier = Modifier.size(18.dp))
-                        }
+            onOpenItem(item)
+        }
+    }
+
+    fun handleLongPress(item: ExplorerItem) {
+        selectedKeys = if (item.key in selectedKeys) selectedKeys - item.key else selectedKeys + item.key
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        if (isSelectionMode) {
+            CollectionSelectionTopBar(
+                selectedCount = selectedKeys.size,
+                totalCount = items.size,
+                onClose = { selectedKeys = emptySet() },
+                onToggleSelectAll = {
+                    selectedKeys = if (selectedKeys.size >= items.size) {
+                        emptySet()
+                    } else {
+                        items.mapTo(HashSet()) { it.key }
                     }
                 }
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text(
+                    text = "${category.label} (${items.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                GridColumnsMenuButton(
+                    viewMode = viewMode,
+                    gridColumns = gridColumns,
+                    onSetViewMode = { viewMode = it },
+                    onSetGridColumns = onSetGridColumns
+                )
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            if (isLoading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (items.isEmpty()) {
+                EmptyState("No files indexed in ${category.label}.")
+            } else if (viewMode == ExplorerViewMode.LIST) {
+                LazyColumn(
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = if (isSelectionMode) 96.dp else 20.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(items, key = { it.key }) { item ->
+                        CollectionListRow(
+                            item = item,
+                            selected = item.key in selectedKeys,
+                            isSelectionMode = isSelectionMode,
+                            onClick = { handleTap(item) },
+                            onLongClick = { handleLongPress(item) },
+                            onMoreClick = { onOpenItemActions(item) }
+                        )
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 8.dp,
+                        bottom = if (isSelectionMode) 96.dp else 20.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(items, key = { it.key }) { item ->
+                        CollectionGridTile(
+                            item = item,
+                            selected = item.key in selectedKeys,
+                            isSelectionMode = isSelectionMode,
+                            onClick = { handleTap(item) },
+                            onLongClick = { handleLongPress(item) },
+                            onMoreClick = { onOpenItemActions(item) }
+                        )
+                    }
+                }
+            }
+
+            if (isSelectionMode) {
+                CollectionSelectionBar(
+                    selectedItems = selectedItems,
+                    onEdit = onEditItem?.let { cb -> { item -> selectedKeys = emptySet(); cb(item) } },
+                    onCopy = onCopyItems?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onCut = onCutItems?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onZip = onZipItems?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onShare = onShareUris?.let { cb -> { uris -> selectedKeys = emptySet(); cb(uris) } },
+                    onTrash = onMoveToTrash?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onDelete = onDeleteItems?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
         }
     }
@@ -165,53 +293,176 @@ fun BookmarksListScreen(
 @Composable
 fun RecentsScreen(
     storageRepository: StorageRepository,
+    gridColumns: Int = 3,
+    onSetGridColumns: (Int) -> Unit = {},
     onBack: () -> Unit,
-    onOpenItem: (ExplorerItem) -> Unit
+    onOpenItem: (ExplorerItem) -> Unit,
+    onOpenItemInList: ((ExplorerItem, List<ExplorerItem>) -> Unit)? = null,
+    onOpenItemActions: ((ExplorerItem) -> Unit)? = null,
+    onEditItem: ((ExplorerItem) -> Unit)? = null,
+    onCopyItems: ((List<ExplorerItem>) -> Unit)? = null,
+    onCutItems: ((List<ExplorerItem>) -> Unit)? = null,
+    onZipItems: ((List<ExplorerItem>) -> Unit)? = null,
+    onShareUris: ((List<Uri>) -> Unit)? = null,
+    onMoveToTrash: ((List<ExplorerItem>) -> Unit)? = null,
+    onDeleteItems: ((List<ExplorerItem>) -> Unit)? = null
 ) {
-    BackHandler(onBack = onBack)
-    val context = LocalContext.current
     val recents by storageRepository.recentsFlow.collectAsStateWithLifecycle(emptyList())
+    val items = remember(recents) {
+        recents.map { rec ->
+            val type = ExplorerFileType.resolve(false, rec.displayName, rec.mimeType)
+            val parsedUri = Uri.parse(rec.uri)
+            ExplorerItem(
+                uri = parsedUri,
+                documentId = rec.documentId,
+                name = rec.displayName,
+                isDirectory = false,
+                mimeType = rec.mimeType,
+                sizeBytes = rec.sizeBytes,
+                lastModifiedMs = rec.openedAtMs,
+                fileType = type,
+                extensionBadge = ExplorerFormatters.badgeOf(false, rec.displayName, type.defaultBadge),
+                sourceKind = when {
+                    parsedUri.scheme == "file" -> ExplorerSourceKind.DIRECT
+                    rec.parentTreeUri != null -> ExplorerSourceKind.SAF
+                    else -> ExplorerSourceKind.MEDIASTORE
+                },
+                parentTreeUri = rec.parentTreeUri?.let { Uri.parse(it) }
+            )
+        }
+    }
 
-    CollectionScaffold(title = "Recent (${recents.size})", onBack = onBack) {
-        if (recents.isEmpty()) {
-            EmptyState("No recently opened files.")
+    var viewMode by remember { mutableStateOf(ExplorerViewMode.LIST) }
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isSelectionMode = selectedKeys.isNotEmpty()
+    val selectedItems = remember(items, selectedKeys) { items.filter { it.key in selectedKeys } }
+
+    BackHandler {
+        if (isSelectionMode) {
+            selectedKeys = emptySet()
         } else {
-            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(recents, key = { it.uri }) { rec ->
-                    val type = ExplorerFileType.resolve(false, rec.displayName, rec.mimeType)
-                    val item = ExplorerItem(
-                        uri = Uri.parse(rec.uri),
-                        documentId = rec.documentId,
-                        name = rec.displayName,
-                        isDirectory = false,
-                        mimeType = rec.mimeType,
-                        sizeBytes = rec.sizeBytes,
-                        lastModifiedMs = rec.openedAtMs,
-                        fileType = type,
-                        extensionBadge = ExplorerFormatters.badgeOf(false, rec.displayName, type.defaultBadge),
-                        sourceKind = if (rec.parentTreeUri != null) ExplorerSourceKind.SAF else ExplorerSourceKind.MEDIASTORE,
-                        parentTreeUri = rec.parentTreeUri?.let { Uri.parse(it) }
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .clickable { onOpenItem(item) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(rec.displayName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "${ExplorerFormatters.formatSize(context, rec.sizeBytes)} · ${ExplorerFormatters.formatRelativeDate(rec.openedAtMs)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        MicroTypeBadge(item.extensionBadge)
+            onBack()
+        }
+    }
+
+    fun handleTap(item: ExplorerItem) {
+        if (isSelectionMode) {
+            selectedKeys = if (item.key in selectedKeys) selectedKeys - item.key else selectedKeys + item.key
+        } else if (onOpenItemInList != null) {
+            onOpenItemInList(item, items)
+        } else {
+            onOpenItem(item)
+        }
+    }
+
+    fun handleLongPress(item: ExplorerItem) {
+        selectedKeys = if (item.key in selectedKeys) selectedKeys - item.key else selectedKeys + item.key
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        if (isSelectionMode) {
+            CollectionSelectionTopBar(
+                selectedCount = selectedKeys.size,
+                totalCount = items.size,
+                onClose = { selectedKeys = emptySet() },
+                onToggleSelectAll = {
+                    selectedKeys = if (selectedKeys.size >= items.size) {
+                        emptySet()
+                    } else {
+                        items.mapTo(HashSet()) { it.key }
                     }
                 }
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text(
+                    text = "Recent (${items.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f)
+                )
+                GridColumnsMenuButton(
+                    viewMode = viewMode,
+                    gridColumns = gridColumns,
+                    onSetViewMode = { viewMode = it },
+                    onSetGridColumns = onSetGridColumns
+                )
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            if (items.isEmpty()) {
+                EmptyState("No recently opened files.")
+            } else if (viewMode == ExplorerViewMode.LIST) {
+                LazyColumn(
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = if (isSelectionMode) 96.dp else 20.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(items, key = { it.key }) { item ->
+                        CollectionListRow(
+                            item = item,
+                            selected = item.key in selectedKeys,
+                            isSelectionMode = isSelectionMode,
+                            onClick = { handleTap(item) },
+                            onLongClick = { handleLongPress(item) },
+                            onMoreClick = { onOpenItemActions?.invoke(item) }
+                        )
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 8.dp,
+                        bottom = if (isSelectionMode) 96.dp else 20.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(items, key = { it.key }) { item ->
+                        CollectionGridTile(
+                            item = item,
+                            selected = item.key in selectedKeys,
+                            isSelectionMode = isSelectionMode,
+                            onClick = { handleTap(item) },
+                            onLongClick = { handleLongPress(item) },
+                            onMoreClick = { onOpenItemActions?.invoke(item) }
+                        )
+                    }
+                }
+            }
+
+            if (isSelectionMode) {
+                CollectionSelectionBar(
+                    selectedItems = selectedItems,
+                    onEdit = onEditItem?.let { cb -> { item -> selectedKeys = emptySet(); cb(item) } },
+                    onCopy = onCopyItems?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onCut = onCutItems?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onZip = onZipItems?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onShare = onShareUris?.let { cb -> { uris -> selectedKeys = emptySet(); cb(uris) } },
+                    onTrash = onMoveToTrash?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onDelete = onDeleteItems?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
         }
     }
