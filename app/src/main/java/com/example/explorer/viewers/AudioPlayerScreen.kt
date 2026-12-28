@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -32,6 +34,10 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,8 +71,11 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.explorer.core.AudioPlaylistEntity
+import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.core.PlaylistDao
 import com.example.explorer.core.PlaylistItemEntity
+import com.example.explorer.storage.DirectSaveHelper
+import com.example.explorer.utilities.MediaUtilitiesRepository
 import com.example.ui.components.formatTimecode
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.Dispatchers
@@ -88,9 +97,14 @@ fun AudioPlayerScreen(
     uri: Uri,
     fallbackTitle: String,
     playlistDao: PlaylistDao,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    audioBackBehavior: String = "ASK",
+    onSaveAudioBackBehavior: ((String) -> Unit)? = null,
+    queue: List<Pair<Uri, String>> = emptyList(),
+    mediaUtilitiesRepository: MediaUtilitiesRepository? = null,
+    onFilesChanged: (() -> Unit)? = null,
+    onNotify: ((String) -> Unit)? = null
 ) {
-    BackHandler(onBack = onBack)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -99,21 +113,56 @@ fun AudioPlayerScreen(
     val playlistItems by (selectedPlaylistId?.let { playlistDao.observeItems(it) }
         ?: kotlinx.coroutines.flow.flowOf(emptyList())).collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var meta by remember(uri) {
-        mutableStateOf(AudioMetaInfo(fallbackTitle, "Unknown Artist", "", 0L, ""))
+    var activeUri by remember(uri) { mutableStateOf(uri) }
+    var activeFallbackTitle by remember(uri, fallbackTitle) { mutableStateOf(fallbackTitle) }
+    var meta by remember(activeUri) {
+        mutableStateOf(AudioMetaInfo(activeFallbackTitle, "Unknown Artist", "", 0L, ""))
     }
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var posMs by remember { mutableLongStateOf(0L) }
     var durMs by remember { mutableLongStateOf(1L) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
+    var showStopDialog by remember { mutableStateOf(false) }
+    var dontAskAgain by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
+    var showConvertDialog by remember { mutableStateOf(false) }
+    var processingLabel by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(uri) {
+    fun stopAndExit() {
+        controller?.let { mc ->
+            runCatching {
+                mc.stop()
+                mc.clearMediaItems()
+            }
+        }
+        onBack()
+    }
+
+    fun handleBack() {
+        val playingNow = controller?.isPlaying == true
+        if (!playingNow) {
+            onBack()
+            return
+        }
+        when (audioBackBehavior) {
+            "ALWAYS_STOP" -> stopAndExit()
+            "KEEP_PLAYING" -> onBack()
+            else -> {
+                dontAskAgain = false
+                showStopDialog = true
+            }
+        }
+    }
+
+    BackHandler(onBack = ::handleBack)
+
+    LaunchedEffect(activeUri) {
         meta = withContext(Dispatchers.IO) {
             val mmr = MediaMetadataRetriever()
             try {
-                mmr.setDataSource(context, uri)
-                val t = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() } ?: fallbackTitle
+                mmr.setDataSource(context, activeUri)
+                val t = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() } ?: activeFallbackTitle
                 val a = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
                 val al = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty()
                 val d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
@@ -121,7 +170,7 @@ fun AudioPlayerScreen(
                     ?.let { "${it / 1000L} kbps" }.orEmpty()
                 AudioMetaInfo(t, a, al, d, br)
             } catch (_: Throwable) {
-                AudioMetaInfo(fallbackTitle, "Unknown Artist", "", 0L, "")
+                AudioMetaInfo(activeFallbackTitle, "Unknown Artist", "", 0L, "")
             } finally {
                 runCatching { mmr.release() }
             }
@@ -135,18 +184,30 @@ fun AudioPlayerScreen(
             val mc = runCatching { future.get() }.getOrNull()
             controller = mc
             mc?.let { player ->
-                val mediaItem = MediaItem.Builder()
-                    .setUri(uri)
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle(meta.title)
-                            .setArtist(meta.artist)
-                            .build()
-                    )
-                    .build()
-                player.setMediaItem(mediaItem)
+                val effectiveQueue = if (queue.isNotEmpty()) queue else listOf(uri to fallbackTitle)
+                val mediaItems = effectiveQueue.map { (qUri, qTitle) ->
+                    MediaItem.Builder()
+                        .setMediaId(qUri.toString())
+                        .setUri(qUri)
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setTitle(qTitle)
+                                .build()
+                        )
+                        .build()
+                }
+                val startIdx = effectiveQueue.indexOfFirst { it.first == uri }.coerceAtLeast(0)
+                player.setMediaItems(mediaItems, startIdx, 0L)
                 player.prepare()
                 player.play()
+                player.addListener(object : Player.Listener {
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        val nextUri = mediaItem?.localConfiguration?.uri ?: return
+                        activeUri = nextUri
+                        activeFallbackTitle = mediaItem.mediaMetadata.title?.toString()
+                            ?.takeIf { it.isNotBlank() } ?: fallbackTitle
+                    }
+                })
             }
         }, ContextCompat.getMainExecutor(context))
 
@@ -177,7 +238,7 @@ fun AudioPlayerScreen(
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = ::handleBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onBackground)
             }
             Text(
@@ -187,6 +248,25 @@ fun AudioPlayerScreen(
             )
             IconButton(onClick = { showCreatePlaylist = true }) {
                 Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = "New playlist", tint = MaterialTheme.colorScheme.primary)
+            }
+            if (mediaUtilitiesRepository != null) {
+                Box {
+                    IconButton(onClick = { overflowOpen = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = MaterialTheme.colorScheme.onBackground)
+                    }
+                    DropdownMenu(
+                        expanded = overflowOpen,
+                        onDismissRequest = { overflowOpen = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Convert format") },
+                            onClick = {
+                                overflowOpen = false
+                                showConvertDialog = true
+                            }
+                        )
+                    }
+                }
             }
         }
 
@@ -293,7 +373,7 @@ fun AudioPlayerScreen(
                                 playlistDao.upsertItem(
                                     PlaylistItemEntity(
                                         playlistId = pid,
-                                        trackUri = uri.toString(),
+                                        trackUri = activeUri.toString(),
                                         title = meta.title,
                                         artist = meta.artist,
                                         durationMs = meta.durationMs,
@@ -323,8 +403,16 @@ fun AudioPlayerScreen(
             items(playlistItems, key = { it.trackUri }) { item ->
                 Surface(
                     onClick = {
+                        val target = Uri.parse(item.trackUri)
+                        activeUri = target
+                        activeFallbackTitle = item.title
                         controller?.let { mc ->
-                            mc.setMediaItem(MediaItem.fromUri(Uri.parse(item.trackUri)))
+                            mc.setMediaItem(
+                                MediaItem.Builder()
+                                    .setUri(target)
+                                    .setMediaMetadata(MediaMetadata.Builder().setTitle(item.title).setArtist(item.artist).build())
+                                    .build()
+                            )
                             mc.prepare()
                             mc.play()
                         }
@@ -352,6 +440,127 @@ fun AudioPlayerScreen(
         }
     }
 
+    if (showStopDialog) {
+        AlertDialog(
+            onDismissRequest = { showStopDialog = false },
+            title = { Text("Stop playing?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Audio is currently playing. Do you want to stop it when leaving?")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { dontAskAgain = !dontAskAgain }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Checkbox(
+                            checked = dontAskAgain,
+                            onCheckedChange = { dontAskAgain = it }
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Don't ask again", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (dontAskAgain) onSaveAudioBackBehavior?.invoke("ALWAYS_STOP")
+                    showStopDialog = false
+                    stopAndExit()
+                }) {
+                    Text("Stop & Exit")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    if (dontAskAgain) onSaveAudioBackBehavior?.invoke("KEEP_PLAYING")
+                    showStopDialog = false
+                    onBack()
+                }) {
+                    Text("Keep playing")
+                }
+            }
+        )
+    }
+
+    if (showConvertDialog && mediaUtilitiesRepository != null) {
+        var targetExt by remember { mutableStateOf("mp3") }
+        AlertDialog(
+            onDismissRequest = { showConvertDialog = false },
+            title = { Text("Convert audio") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Saves the converted track directly in the same folder.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("mp3", "m4a", "wav").forEach { fmt ->
+                            FilterChip(
+                                selected = targetExt == fmt,
+                                onClick = { targetExt = fmt },
+                                label = { Text(fmt.uppercase()) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val chosen = targetExt
+                    showConvertDialog = false
+                    processingLabel = "Converting to ${chosen.uppercase()}…"
+                    scope.launch {
+                        val srcExt = ExplorerFormatters.extensionOf(activeFallbackTitle).ifBlank { "mp3" }
+                        val res = mediaUtilitiesRepository.convertMedia(activeUri, srcExt, chosen)
+                        res.onSuccess { tmpFile ->
+                            val base = activeFallbackTitle.substringBeforeLast('.').ifBlank { "audio" }
+                            val dir = DirectSaveHelper.resolveTargetDir(context, listOf(activeUri))
+                            val savedRes = DirectSaveHelper.copyFileToLocalDir(
+                                context = context,
+                                sourceFile = tmpFile,
+                                targetDir = dir,
+                                desiredName = "${base}.$chosen"
+                            )
+                            tmpFile.delete()
+                            savedRes.onSuccess { saved ->
+                                onFilesChanged?.invoke()
+                                onNotify?.invoke("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
+                            }.onFailure { err ->
+                                onNotify?.invoke(err.message ?: "Save failed")
+                            }
+                        }.onFailure { err ->
+                            onNotify?.invoke(err.message ?: "Conversion failed")
+                        }
+                        processingLabel = null
+                    }
+                }) { Text("Convert") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConvertDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (processingLabel != null) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Working…") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                    Text(processingLabel.orEmpty())
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
     if (showCreatePlaylist) {
         var name by remember { mutableStateOf("") }
         AlertDialog(
@@ -373,7 +582,7 @@ fun AudioPlayerScreen(
                         scope.launch {
                             playlistDao.upsertPlaylist(AudioPlaylistEntity(id, clean))
                             playlistDao.upsertItem(
-                                PlaylistItemEntity(id, uri.toString(), meta.title, meta.artist, meta.durationMs, 0)
+                                PlaylistItemEntity(id, activeUri.toString(), meta.title, meta.artist, meta.durationMs, 0)
                             )
                             selectedPlaylistId = id
                         }

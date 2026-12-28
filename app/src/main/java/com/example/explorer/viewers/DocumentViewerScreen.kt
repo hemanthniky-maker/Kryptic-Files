@@ -7,13 +7,18 @@ import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,10 +26,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
@@ -32,11 +39,13 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,20 +60,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.explorer.core.ExplorerFormatters
+import com.example.explorer.storage.DirectSaveHelper
+import com.example.explorer.ui.DeleteChoiceDialog
+import com.example.explorer.utilities.PdfUtilitiesRepository
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,7 +96,10 @@ fun DocumentViewerScreen(
     onShare: (Uri) -> Unit,
     onNotify: (String) -> Unit,
     onInfo: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null
+    onMoveToTrash: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    pdfUtilitiesRepository: PdfUtilitiesRepository? = null,
+    onFilesChanged: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val ext = ExplorerFormatters.extensionOf(title)
@@ -91,8 +110,12 @@ fun DocumentViewerScreen(
             title = title,
             onBack = onBack,
             onShare = onShare,
+            onNotify = onNotify,
             onInfo = onInfo,
-            onDelete = onDelete
+            onMoveToTrash = onMoveToTrash,
+            onDelete = onDelete,
+            pdfUtilitiesRepository = pdfUtilitiesRepository,
+            onFilesChanged = onFilesChanged
         )
     } else {
         TextCodeViewerEditor(
@@ -103,6 +126,7 @@ fun DocumentViewerScreen(
             onShare = onShare,
             onNotify = onNotify,
             onInfo = onInfo,
+            onMoveToTrash = onMoveToTrash,
             onDelete = onDelete
         )
     }
@@ -114,10 +138,15 @@ private fun PdfViewerContent(
     title: String,
     onBack: () -> Unit,
     onShare: (Uri) -> Unit,
+    onNotify: (String) -> Unit,
     onInfo: (() -> Unit)?,
-    onDelete: (() -> Unit)?
+    onMoveToTrash: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+    pdfUtilitiesRepository: PdfUtilitiesRepository?,
+    onFilesChanged: (() -> Unit)?
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var pfd by remember { mutableStateOf<ParcelFileDescriptor?>(null) }
     var renderer by remember { mutableStateOf<PdfRenderer?>(null) }
     var pageCount by remember { mutableIntStateOf(0) }
@@ -125,8 +154,24 @@ private fun PdfViewerContent(
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pageAspect by remember { mutableFloatStateOf(0.707f) }
     var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showSplitDialog by remember { mutableStateOf(false) }
+    var isSplitting by remember { mutableStateOf(false) }
+
+    val scrollState = rememberScrollState()
+
+    fun clampOffset(raw: Offset, s: Float): Offset {
+        if (s <= 1f || containerSize.width == 0 || containerSize.height == 0) return Offset.Zero
+        val maxX = ((s - 1f) * containerSize.width) / 2f
+        val maxY = ((s - 1f) * containerSize.height) / 2f
+        return Offset(
+            raw.x.coerceIn(-maxX, maxX),
+            raw.y.coerceIn(-maxY, maxY)
+        )
+    }
 
     DisposableEffect(uri) {
         runCatching {
@@ -153,7 +198,6 @@ private fun PdfViewerContent(
                 val page = r.openPage(pageIndex.coerceIn(0, pageCount - 1))
                 val pw = page.width.coerceAtLeast(1)
                 val ph = page.height.coerceAtLeast(1)
-                // Uniform scale factor preserves exact aspect ratio (never squashes tall PDFs!)
                 val uniformScale = minOf(2.5f, 1800f / pw.toFloat(), 4096f / ph.toFloat())
                 val bmpW = (pw * uniformScale).roundToInt().coerceAtLeast(1)
                 val bmpH = (ph * uniformScale).roundToInt().coerceAtLeast(1)
@@ -185,6 +229,11 @@ private fun PdfViewerContent(
                     Text("Page ${pageIndex + 1} / $pageCount", style = KrypticMonoStyle.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (pdfUtilitiesRepository != null && pageCount > 1) {
+                IconButton(onClick = { showSplitDialog = true }) {
+                    Icon(Icons.Rounded.ContentCut, contentDescription = "Split PDF", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
             if (onInfo != null) {
                 IconButton(onClick = onInfo) {
                     Icon(Icons.Rounded.Info, contentDescription = "File info", tint = MaterialTheme.colorScheme.onBackground)
@@ -193,7 +242,7 @@ private fun PdfViewerContent(
             IconButton(onClick = { onShare(uri) }) {
                 Icon(Icons.Rounded.Share, contentDescription = "Share PDF", tint = MaterialTheme.colorScheme.onBackground)
             }
-            if (onDelete != null) {
+            if (onMoveToTrash != null || onDelete != null) {
                 IconButton(onClick = { confirmDelete = true }) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete PDF", tint = MaterialTheme.colorScheme.error)
                 }
@@ -205,9 +254,51 @@ private fun PdfViewerContent(
                 .weight(1f)
                 .fillMaxWidth()
                 .background(Color(0xFF1A1A1D))
+                .onSizeChanged { containerSize = it }
+                // Double-tap toggles 1x <-> 2.5x zoom cleanly around the tapped area
                 .pointerInput(pageIndex) {
-                    detectTransformGestures { _, _, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 4f)
+                    detectTapGestures(
+                        onDoubleTap = { tapOffset ->
+                            if (scale > 1.05f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                val target = 2.5f
+                                val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
+                                val delta = (center - tapOffset) * (target - 1f) * 0.5f
+                                scale = target
+                                offset = clampOffset(delta, target)
+                            }
+                        }
+                    )
+                }
+                // Any-angle pinch zoom + pan: consumes multi-touch BEFORE verticalScroll can hijack vertical pinch!
+                .pointerInput(pageIndex) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                val nextOffset = if (nextScale > 1.01f) {
+                                    clampOffset(offset + panChange, nextScale)
+                                } else {
+                                    Offset.Zero
+                                }
+                                scale = nextScale
+                                offset = nextOffset
+                                event.changes.forEach { it.consume() }
+                            } else if (scale > 1.02f && pressedCount == 1) {
+                                val panChange = event.calculatePan()
+                                if (panChange != Offset.Zero) {
+                                    offset = clampOffset(offset + panChange, scale)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 },
             contentAlignment = Alignment.TopCenter
@@ -220,12 +311,11 @@ private fun PdfViewerContent(
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
                 else -> {
-                    // Always fit to full width and scroll vertically so tall PDFs stay crisp and never squash!
                     val isTall = pageAspect < 0.68f
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(scrollState, enabled = scale <= 1.02f)
                             .padding(horizontal = 8.dp, vertical = 10.dp),
                         verticalArrangement = if (isTall) Arrangement.Top else Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -240,6 +330,8 @@ private fun PdfViewerContent(
                                 .graphicsLayer {
                                     scaleX = scale
                                     scaleY = scale
+                                    translationX = offset.x
+                                    translationY = offset.y
                                 }
                         )
                     }
@@ -256,7 +348,10 @@ private fun PdfViewerContent(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { if (pageIndex > 0) { pageIndex--; scale = 1f } }, enabled = pageIndex > 0) {
+                IconButton(
+                    onClick = { if (pageIndex > 0) { pageIndex--; scale = 1f; offset = Offset.Zero } },
+                    enabled = pageIndex > 0
+                ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Previous page")
                 }
                 Text(
@@ -264,25 +359,105 @@ private fun PdfViewerContent(
                     style = KrypticMonoStyle,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
-                IconButton(onClick = { if (pageIndex < pageCount - 1) { pageIndex++; scale = 1f } }, enabled = pageIndex < pageCount - 1) {
+                IconButton(
+                    onClick = { if (pageIndex < pageCount - 1) { pageIndex++; scale = 1f; offset = Offset.Zero } },
+                    enabled = pageIndex < pageCount - 1
+                ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Next page")
                 }
             }
         }
     }
 
-    if (confirmDelete && onDelete != null) {
+    if (showSplitDialog && pdfUtilitiesRepository != null) {
+        var fromText by remember { mutableStateOf("1") }
+        var toText by remember { mutableStateOf(pageCount.toString()) }
         AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete file?") },
-            text = { Text("\"$title\" will be permanently removed.") },
-            confirmButton = {
-                TextButton(
-                    onClick = { confirmDelete = false; onDelete() },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
+            onDismissRequest = { if (!isSplitting) showSplitDialog = false },
+            title = { Text("Split PDF") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Extract a page range (1 to $pageCount) into a new PDF in the same folder.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = fromText,
+                            onValueChange = { fromText = it.filter(Char::isDigit).take(4) },
+                            label = { Text("From") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = toText,
+                            onValueChange = { toText = it.filter(Char::isDigit).take(4) },
+                            label = { Text("To") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (isSplitting) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.height(18.dp), strokeWidth = 2.dp)
+                            Text("Splitting PDF…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+            confirmButton = {
+                Button(
+                    enabled = !isSplitting,
+                    onClick = {
+                        val from = fromText.toIntOrNull()?.coerceIn(1, pageCount) ?: 1
+                        val to = toText.toIntOrNull()?.coerceIn(from, pageCount) ?: pageCount
+                        isSplitting = true
+                        scope.launch {
+                            val res = pdfUtilitiesRepository.splitPdf(uri, from, to)
+                            res.onSuccess { tmpFile ->
+                                val base = title.substringBeforeLast('.').ifBlank { "document" }
+                                val targetDir = DirectSaveHelper.resolveTargetDir(context, listOf(uri))
+                                val savedRes = DirectSaveHelper.copyFileToLocalDir(
+                                    context = context,
+                                    sourceFile = tmpFile,
+                                    targetDir = targetDir,
+                                    desiredName = "${base}_p${from}-${to}.pdf"
+                                )
+                                tmpFile.delete()
+                                showSplitDialog = false
+                                savedRes.onSuccess { saved ->
+                                    onFilesChanged?.invoke()
+                                    onNotify("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(targetDir)}")
+                                }.onFailure { err ->
+                                    onNotify(err.message ?: "Save failed")
+                                }
+                            }.onFailure { err ->
+                                onNotify(err.message ?: "Split PDF failed")
+                            }
+                            isSplitting = false
+                        }
+                    }
+                ) { Text("Save Split PDF") }
+            },
+            dismissButton = {
+                TextButton(enabled = !isSplitting, onClick = { showSplitDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (confirmDelete && (onMoveToTrash != null || onDelete != null)) {
+        DeleteChoiceDialog(
+            title = "Delete \"$title\"?",
+            onDismiss = { confirmDelete = false },
+            onMoveToTrash = onMoveToTrash?.let { cb ->
+                { confirmDelete = false; cb() }
+            },
+            onDeletePermanently = onDelete?.let { cb ->
+                { confirmDelete = false; cb() }
+            }
         )
     }
 }
@@ -296,6 +471,7 @@ private fun TextCodeViewerEditor(
     onShare: (Uri) -> Unit,
     onNotify: (String) -> Unit,
     onInfo: (() -> Unit)?,
+    onMoveToTrash: (() -> Unit)?,
     onDelete: (() -> Unit)?
 ) {
     val context = LocalContext.current
@@ -303,6 +479,7 @@ private fun TextCodeViewerEditor(
     var content by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
     var editMode by remember { mutableStateOf(false) }
+    var fontScale by remember { mutableFloatStateOf(1f) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(uri) {
@@ -321,6 +498,9 @@ private fun TextCodeViewerEditor(
         highlightSyntax(content, ext)
     }
 
+    val effectiveFontSp = (12f * fontScale).coerceIn(9f, 30f).sp
+    val effectiveLineSp = (19f * fontScale).coerceIn(14f, 44f).sp
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
             modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
@@ -331,7 +511,15 @@ private fun TextCodeViewerEditor(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(ext.uppercase().ifBlank { "TXT" }, style = KrypticMonoStyle.copy(fontSize = 9.sp), color = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = if (kotlin.math.abs(fontScale - 1f) > 0.05f) {
+                        "${ext.uppercase().ifBlank { "TXT" }} · ${(fontScale * 100).roundToInt()}%"
+                    } else {
+                        ext.uppercase().ifBlank { "TXT" }
+                    },
+                    style = KrypticMonoStyle.copy(fontSize = 9.sp),
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
             if (onInfo != null) {
                 IconButton(onClick = onInfo) {
@@ -364,7 +552,7 @@ private fun TextCodeViewerEditor(
             IconButton(onClick = { onShare(uri) }) {
                 Icon(Icons.Rounded.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.onBackground)
             }
-            if (onDelete != null) {
+            if (onMoveToTrash != null || onDelete != null) {
                 IconButton(onClick = { confirmDelete = true }) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete file", tint = MaterialTheme.colorScheme.error)
                 }
@@ -380,8 +568,8 @@ private fun TextCodeViewerEditor(
                 value = content,
                 onValueChange = { content = it },
                 textStyle = KrypticMonoStyle.copy(
-                    fontSize = 12.sp,
-                    lineHeight = 19.sp,
+                    fontSize = effectiveFontSp,
+                    lineHeight = effectiveLineSp,
                     color = MaterialTheme.colorScheme.onBackground
                 ),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -396,30 +584,52 @@ private fun TextCodeViewerEditor(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    // Double-tap toggles 1x <-> 1.6x text size
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                fontScale = if (fontScale > 1.2f) 1f else 1.6f
+                            }
+                        )
+                    }
+                    // Any-angle pinch zoom scales text smoothly without scroll fighting
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.count { it.pressed } >= 2) {
+                                    val zoom = event.calculateZoom()
+                                    if (zoom != 1f) {
+                                        fontScale = (fontScale * zoom).coerceIn(0.75f, 2.5f)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    }
                     .verticalScroll(rememberScrollState())
                     .horizontalScroll(rememberScrollState())
                     .padding(14.dp)
             ) {
                 Text(
                     text = highlighted,
-                    style = KrypticMonoStyle.copy(fontSize = 12.sp, lineHeight = 19.sp)
+                    style = KrypticMonoStyle.copy(fontSize = effectiveFontSp, lineHeight = effectiveLineSp)
                 )
             }
         }
     }
 
-    if (confirmDelete && onDelete != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete file?") },
-            text = { Text("\"$title\" will be permanently removed.") },
-            confirmButton = {
-                TextButton(
-                    onClick = { confirmDelete = false; onDelete() },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
+    if (confirmDelete && (onMoveToTrash != null || onDelete != null)) {
+        DeleteChoiceDialog(
+            title = "Delete \"$title\"?",
+            onDismiss = { confirmDelete = false },
+            onMoveToTrash = onMoveToTrash?.let { cb ->
+                { confirmDelete = false; cb() }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+            onDeletePermanently = onDelete?.let { cb ->
+                { confirmDelete = false; cb() }
+            }
         )
     }
 }

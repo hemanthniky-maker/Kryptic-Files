@@ -2,8 +2,10 @@ package com.example.explorer.analyzer
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +70,8 @@ import androidx.compose.ui.unit.dp
 import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.core.MicroTypeBadge
 import com.example.explorer.search.SearchRepository
+import com.example.explorer.ui.DeleteChoiceDialog
+import com.example.explorer.ui.dragSelectOnLongPress
 import com.example.model.ExplorerItem
 import com.example.model.ExplorerSourceKind
 import com.example.ui.theme.KrypticMonoStyle
@@ -89,6 +95,8 @@ fun AnalyzerScreen(
     onBack: () -> Unit,
     onOpenItem: (ExplorerItem) -> Unit,
     onOpenFolderPath: (String) -> Unit = {},
+    onMoveToTrash: ((List<ExplorerItem>) -> Unit)? = null,
+    onDeleteItems: ((List<ExplorerItem>) -> Unit)? = null,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -213,6 +221,7 @@ fun AnalyzerScreen(
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
                         },
+                        onSelectionChange = { selectedKeys = it },
                         onSelectAllToggle = {
                             val allKeys = data.largeFiles.mapTo(HashSet()) { it.key }
                             selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
@@ -231,6 +240,7 @@ fun AnalyzerScreen(
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
                         },
+                        onSelectionChange = { selectedKeys = it },
                         onSelectAllToggle = {
                             val allKeys = data.oldFiles.mapTo(HashSet()) { it.key }
                             selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
@@ -249,6 +259,7 @@ fun AnalyzerScreen(
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
                         },
+                        onSelectionChange = { selectedKeys = it },
                         onSelectAllToggle = {
                             val allKeys = data.unusedApks.mapTo(HashSet()) { it.key }
                             selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
@@ -267,6 +278,7 @@ fun AnalyzerScreen(
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
                         },
+                        onSelectionChange = { selectedKeys = it },
                         onSelectAllToggle = {
                             val allKeys = data.unnecessaryDownloads.mapTo(HashSet()) { it.key }
                             selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
@@ -285,6 +297,7 @@ fun AnalyzerScreen(
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
                         },
+                        onSelectionChange = { selectedKeys = it },
                         onSelectAllToggle = {
                             val allKeys = data.emptyFolders.mapTo(HashSet()) { it.key }
                             selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
@@ -417,21 +430,39 @@ fun AnalyzerScreen(
                                     )
                                 }
                             } else {
+                                val dupListState = rememberLazyListState()
+                                val dupHaptics = LocalHapticFeedback.current
+                                val dupFlatKeys = remember(data.duplicateGroups) {
+                                    buildList {
+                                        data.duplicateGroups.forEachIndexed { gi, group ->
+                                            add(null) // group header
+                                            group.items.forEach { add(it.key) }
+                                            if (gi < data.duplicateGroups.lastIndex) add(null)
+                                        }
+                                    }
+                                }
                                 LazyColumn(
+                                    state = dupListState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .dragSelectOnLongPress(
+                                            listState = dupListState,
+                                            itemKeysByIndex = dupFlatKeys,
+                                            selectedKeys = selectedKeys,
+                                            onSelectionChange = { selectedKeys = it },
+                                            haptics = dupHaptics
+                                        ),
                                     contentPadding = PaddingValues(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    items(data.duplicateGroups) { group ->
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                                .padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
+                                    data.duplicateGroups.forEachIndexed { gIdx, group ->
+                                        item(key = "duphdr_$gIdx") {
                                             Row(
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
                                                 Text(
@@ -445,39 +476,48 @@ fun AnalyzerScreen(
                                                     color = MaterialTheme.colorScheme.tertiary
                                                 )
                                             }
-                                            group.items.forEach { item ->
-                                                val checked = item.key in selectedKeys
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable {
-                                                            selectedKeys = if (checked) selectedKeys - item.key else selectedKeys + item.key
-                                                        }
-                                                        .padding(vertical = 4.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Checkbox(
-                                                        checked = checked,
-                                                        onCheckedChange = {
-                                                            selectedKeys = if (checked) selectedKeys - item.key else selectedKeys + item.key
-                                                        }
+                                        }
+                                        items(group.items, key = { it.key }) { item ->
+                                            val checked = item.key in selectedKeys
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(
+                                                        if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                                                        else MaterialTheme.colorScheme.surfaceContainerLow
                                                     )
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = item.name,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = ExplorerFormatters.formatSize(context, item.sizeBytes),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
+                                                    .clickable {
+                                                        selectedKeys = if (checked) selectedKeys - item.key else selectedKeys + item.key
                                                     }
-                                                    MicroTypeBadge(item.extensionBadge)
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(
+                                                    checked = checked,
+                                                    onCheckedChange = {
+                                                        selectedKeys = if (checked) selectedKeys - item.key else selectedKeys + item.key
+                                                    }
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = item.name,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = ExplorerFormatters.formatSize(context, item.sizeBytes),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
                                                 }
+                                                MicroTypeBadge(item.extensionBadge)
+                                                Spacer(Modifier.width(4.dp))
                                             }
+                                        }
+                                        if (gIdx < data.duplicateGroups.lastIndex) {
+                                            item(key = "dupspc_$gIdx") { Spacer(Modifier.height(6.dp)) }
                                         }
                                     }
                                 }
@@ -538,42 +578,32 @@ fun AnalyzerScreen(
     }
 
     if (pendingDeleteItems.isNotEmpty()) {
-        val safCount = pendingDeleteItems.count {
-            it.sourceKind == ExplorerSourceKind.SAF || it.sourceKind == ExplorerSourceKind.DIRECT
-        }
-        AlertDialog(
-            onDismissRequest = { pendingDeleteItems = emptyList() },
-            title = { Text("Delete ${pendingDeleteItems.size} item(s)?") },
-            text = {
-                Text(
-                    if (safCount < pendingDeleteItems.size) {
-                        "Direct and connected folder items will be permanently removed. MediaStore items can be deleted from the main list."
-                    } else {
-                        "Selected items will be permanently removed from storage."
-                    }
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val targets = pendingDeleteItems
-                        pendingDeleteItems = emptyList()
-                        scope.launch {
-                            val deleted = analyzerRepository.deleteSafItems(targets)
-                            selectedKeys = emptySet()
-                            searchRepository.rebuildIndex()
-                            refreshTick++
-                            onShowMessage("Deleted $deleted item(s)")
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Delete")
+        val targets = pendingDeleteItems
+        DeleteChoiceDialog(
+            title = if (targets.size == 1) "Delete \"${targets.first().name}\"?" else "Delete ${targets.size} items?",
+            message = "Choose whether to move selected item(s) to Trash or permanently delete them from storage.",
+            onDismiss = { pendingDeleteItems = emptyList() },
+            onMoveToTrash = onMoveToTrash?.let { cb ->
+                {
+                    pendingDeleteItems = emptyList()
+                    selectedKeys = emptySet()
+                    cb(targets)
+                    refreshTick++
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteItems = emptyList() }) {
-                    Text("Cancel")
+            onDeletePermanently = {
+                pendingDeleteItems = emptyList()
+                selectedKeys = emptySet()
+                if (onDeleteItems != null) {
+                    onDeleteItems(targets)
+                    refreshTick++
+                } else {
+                    scope.launch {
+                        val deleted = analyzerRepository.deleteSafItems(targets)
+                        searchRepository.rebuildIndex()
+                        refreshTick++
+                        onShowMessage("Deleted $deleted item(s)")
+                    }
                 }
             }
         )
@@ -778,16 +808,20 @@ private fun CleanupSummaryRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CleanupItemsList(
     items: List<ExplorerItem>,
     emptyText: String,
     selectedKeys: Set<String>,
     onToggleSelect: (String) -> Unit,
+    onSelectionChange: (Set<String>) -> Unit,
     onSelectAllToggle: () -> Unit,
     onOpenItem: (ExplorerItem) -> Unit
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
     if (items.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
@@ -801,6 +835,8 @@ private fun CleanupItemsList(
     val allSelected = remember(items, selectedKeys) {
         items.isNotEmpty() && items.all { it.key in selectedKeys }
     }
+    val itemKeys = remember(items) { items.map { it.key } }
+    val isSelectionMode = selectedKeys.isNotEmpty()
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -824,7 +860,16 @@ private fun CleanupItemsList(
             }
         }
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .dragSelectOnLongPress(
+                    listState = listState,
+                    itemKeysByIndex = itemKeys,
+                    selectedKeys = selectedKeys,
+                    onSelectionChange = onSelectionChange,
+                    haptics = haptics
+                ),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -834,8 +879,16 @@ private fun CleanupItemsList(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .clickable { onOpenItem(item) }
+                        .background(
+                            if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow
+                        )
+                        .combinedClickable(
+                            onClick = {
+                                if (isSelectionMode) onToggleSelect(item.key) else onOpenItem(item)
+                            },
+                            onLongClick = { onToggleSelect(item.key) }
+                        )
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

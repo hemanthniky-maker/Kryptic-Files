@@ -34,7 +34,9 @@ data class ExplorerSettings(
     val vaultAutoLockMinutes: Int = 2,
     val vaultPinHash: String = "",
     val vaultPinSalt: String = "",
-    val languageCode: String = "system"
+    val languageCode: String = "system",
+    val hideSafeFolder: Boolean = false,
+    val audioBackBehavior: String = "ASK" // ASK, ALWAYS_STOP, KEEP_PLAYING
 )
 
 class SettingsRepository(private val context: Context) {
@@ -54,6 +56,8 @@ class SettingsRepository(private val context: Context) {
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt")
         val LANGUAGE = stringPreferencesKey("language_code")
+        val HIDE_SAFE_FOLDER = booleanPreferencesKey("hide_safe_folder")
+        val AUDIO_BACK_BEHAVIOR = stringPreferencesKey("audio_back_behavior")
     }
 
     val settingsFlow: Flow<ExplorerSettings> = context.explorerDataStore.data.map { p ->
@@ -75,7 +79,9 @@ class SettingsRepository(private val context: Context) {
             vaultAutoLockMinutes = p[Keys.VAULT_LOCK_MIN] ?: 2,
             vaultPinHash = p[Keys.VAULT_PIN_HASH] ?: "",
             vaultPinSalt = p[Keys.VAULT_PIN_SALT] ?: "",
-            languageCode = p[Keys.LANGUAGE] ?: "system"
+            languageCode = p[Keys.LANGUAGE] ?: "system",
+            hideSafeFolder = p[Keys.HIDE_SAFE_FOLDER] ?: false,
+            audioBackBehavior = p[Keys.AUDIO_BACK_BEHAVIOR] ?: "ASK"
         )
     }
 
@@ -99,6 +105,8 @@ class SettingsRepository(private val context: Context) {
         it[Keys.VAULT_PIN_SALT] = salt
     }
     suspend fun setLanguage(code: String) = context.explorerDataStore.edit { it[Keys.LANGUAGE] = code }
+    suspend fun setHideSafeFolder(hide: Boolean) = context.explorerDataStore.edit { it[Keys.HIDE_SAFE_FOLDER] = hide }
+    suspend fun setAudioBackBehavior(mode: String) = context.explorerDataStore.edit { it[Keys.AUDIO_BACK_BEHAVIOR] = mode }
 
     suspend fun exportSettingsJson(): String {
         val s = current()
@@ -115,6 +123,8 @@ class SettingsRepository(private val context: Context) {
             put("vaultBio", s.vaultBiometricEnabled)
             put("vaultLockMin", s.vaultAutoLockMinutes)
             put("language", s.languageCode)
+            put("hideSafeFolder", s.hideSafeFolder)
+            put("audioBackBehavior", s.audioBackBehavior)
         }.toString(2)
     }
 
@@ -133,6 +143,8 @@ class SettingsRepository(private val context: Context) {
             if (o.has("vaultBio")) p[Keys.VAULT_BIO] = o.optBoolean("vaultBio")
             if (o.has("vaultLockMin")) p[Keys.VAULT_LOCK_MIN] = o.optInt("vaultLockMin", 2).coerceIn(0, 60)
             o.optString("language").takeIf { it.isNotBlank() }?.let { p[Keys.LANGUAGE] = it }
+            if (o.has("hideSafeFolder")) p[Keys.HIDE_SAFE_FOLDER] = o.optBoolean("hideSafeFolder")
+            o.optString("audioBackBehavior").takeIf { it.isNotBlank() }?.let { p[Keys.AUDIO_BACK_BEHAVIOR] = it }
         }
     }
 

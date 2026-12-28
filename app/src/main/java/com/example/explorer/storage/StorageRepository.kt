@@ -514,7 +514,11 @@ class StorageRepository(
                 val src = File(item.documentId)
                 if (!src.exists()) return@forEach
                 val id = UUID.randomUUID().toString()
-                val blob = File(trashVaultDir, "$id.bin")
+                val blob = if (src.isDirectory) {
+                    File(trashVaultDir, id)
+                } else {
+                    File(trashVaultDir, "$id.bin")
+                }
                 val moved = if (!src.isDirectory) {
                     if (src.renameTo(blob)) true
                     else {
@@ -531,7 +535,13 @@ class StorageRepository(
                         src.delete()
                     }
                 } else {
-                    src.deleteRecursively()
+                    if (src.renameTo(blob)) true
+                    else {
+                        runCatching {
+                            src.copyRecursively(blob, overwrite = true)
+                            src.deleteRecursively()
+                        }.getOrDefault(false)
+                    }
                 }
                 if (moved) {
                     trashDao.upsert(
@@ -545,7 +555,7 @@ class StorageRepository(
                             isDirectory = item.isDirectory,
                             sizeBytes = item.sizeBytes,
                             storageKind = "DIRECT_TRASH",
-                            blobPath = if (item.isDirectory) null else blob.absolutePath
+                            blobPath = blob.absolutePath
                         )
                     )
                     count++
@@ -564,10 +574,15 @@ class StorageRepository(
                     val parentDir = File(entry.originalParentDocumentId).apply { mkdirs() }
                     val dest = File(parentDir, entry.originalName)
                     if (!blobFile.renameTo(dest)) {
-                        FileInputStream(blobFile).use { input ->
-                            FileOutputStream(dest).use { out -> input.copyTo(out, 64 * 1024) }
+                        if (blobFile.isDirectory) {
+                            blobFile.copyRecursively(dest, overwrite = true)
+                            blobFile.deleteRecursively()
+                        } else {
+                            FileInputStream(blobFile).use { input ->
+                                FileOutputStream(dest).use { out -> input.copyTo(out, 64 * 1024) }
+                            }
+                            blobFile.delete()
                         }
-                        blobFile.delete()
                     }
                     trashDao.deleteById(entry.id)
                     return@runCatching
@@ -604,14 +619,14 @@ class StorageRepository(
         }
 
     suspend fun permanentlyDeleteTrashEntry(entry: TrashEntryEntity) = withContext(Dispatchers.IO) {
-        entry.blobPath?.let { runCatching { File(it).delete() } }
+        entry.blobPath?.let { runCatching { File(it).deleteRecursively() } }
         trashDao.deleteById(entry.id)
     }
 
     suspend fun emptyTrash(): Int = withContext(Dispatchers.IO) {
         val entries = trashDao.getAll()
         entries.forEach { entry ->
-            entry.blobPath?.let { runCatching { File(it).delete() } }
+            entry.blobPath?.let { runCatching { File(it).deleteRecursively() } }
         }
         trashDao.clearAll()
         entries.size

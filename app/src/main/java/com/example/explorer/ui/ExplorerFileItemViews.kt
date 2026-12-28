@@ -54,10 +54,12 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -579,12 +581,19 @@ fun CollectionSelectionBar(
     onShare: ((List<Uri>) -> Unit)? = null,
     onTrash: ((List<ExplorerItem>) -> Unit)? = null,
     onDelete: ((List<ExplorerItem>) -> Unit)? = null,
+    onImagesToPdf: ((List<ExplorerItem>) -> Unit)? = null,
+    onMergePdfs: ((List<ExplorerItem>) -> Unit)? = null,
+    onBatchConvertImages: ((List<ExplorerItem>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (selectedItems.isEmpty()) return
     var confirmDelete by remember { mutableStateOf(false) }
 
     val singleEditable = selectedItems.singleOrNull()?.takeIf { it.isImage || it.isVideo }
+    val selectedImages = remember(selectedItems) { selectedItems.filter { it.isImage } }
+    val selectedPdfs = remember(selectedItems) {
+        selectedItems.filter { !it.isDirectory && (it.name.endsWith(".pdf", ignoreCase = true) || it.mimeType == "application/pdf") }
+    }
 
     Surface(
         modifier = modifier
@@ -632,6 +641,30 @@ fun CollectionSelectionBar(
                     onClick = { onZip(selectedItems) }
                 )
             }
+            if (selectedImages.isNotEmpty() && selectedImages.size == selectedItems.size && onImagesToPdf != null) {
+                SelectionActionPill(
+                    icon = Icons.Rounded.PictureAsPdf,
+                    label = "To PDF",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = { onImagesToPdf(selectedImages) }
+                )
+            }
+            if (selectedImages.size >= 2 && selectedImages.size == selectedItems.size && onBatchConvertImages != null) {
+                SelectionActionPill(
+                    icon = Icons.Rounded.Transform,
+                    label = "Convert",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = { onBatchConvertImages(selectedImages) }
+                )
+            }
+            if (selectedPdfs.size >= 2 && selectedPdfs.size == selectedItems.size && onMergePdfs != null) {
+                SelectionActionPill(
+                    icon = Icons.Rounded.PictureAsPdf,
+                    label = "Merge PDF",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = { onMergePdfs(selectedPdfs) }
+                )
+            }
             if (onShare != null) {
                 SelectionActionPill(
                     icon = Icons.Rounded.Share,
@@ -639,16 +672,9 @@ fun CollectionSelectionBar(
                     onClick = { onShare(selectedItems.map { it.uri }) }
                 )
             }
-            if (onTrash != null) {
+            if (onTrash != null || onDelete != null) {
                 SelectionActionPill(
                     icon = Icons.Rounded.DeleteOutline,
-                    label = "Trash",
-                    onClick = { onTrash(selectedItems) }
-                )
-            }
-            if (onDelete != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.DeleteForever,
                     label = "Delete",
                     tint = MaterialTheme.colorScheme.error,
                     onClick = { confirmDelete = true }
@@ -657,25 +683,120 @@ fun CollectionSelectionBar(
         }
     }
 
-    if (confirmDelete && onDelete != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete ${selectedItems.size} item(s)?") },
-            text = { Text("These files will be permanently deleted from storage.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmDelete = false
-                        onDelete(selectedItems)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
+    if (confirmDelete && (onTrash != null || onDelete != null)) {
+        DeleteChoiceDialog(
+            title = if (selectedItems.size == 1) "Delete \"${selectedItems.first().name}\"?" else "Delete ${selectedItems.size} items?",
+            message = "Choose whether to move selected item(s) to Trash or permanently delete them from storage.",
+            onDismiss = { confirmDelete = false },
+            onMoveToTrash = onTrash?.let { cb ->
+                {
+                    confirmDelete = false
+                    cb(selectedItems)
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            onDeletePermanently = onDelete?.let { cb ->
+                {
+                    confirmDelete = false
+                    cb(selectedItems)
+                }
             }
         )
     }
+}
+
+@Composable
+fun DeleteChoiceDialog(
+    title: String,
+    message: String = "You can recover items from Trash later, or delete them permanently from storage.",
+    onDismiss: () -> Unit,
+    onMoveToTrash: (() -> Unit)? = null,
+    onDeletePermanently: (() -> Unit)? = null
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (onMoveToTrash != null) {
+                    Surface(
+                        onClick = onMoveToTrash,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_choice_move_to_trash")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Move to Trash",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    "Recoverable from Trash",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (onDeletePermanently != null) {
+                    Surface(
+                        onClick = onDeletePermanently,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_choice_permanent")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteForever,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Delete permanently",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    "Cannot be undone",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.82f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -757,22 +878,18 @@ fun ExplorerQuickActionsDialog(
     var confirmDelete by remember { mutableStateOf(false) }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete permanently?") },
-            text = { Text("Delete \"${item.name}\" permanently from storage?") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmDelete = false
-                        onDismiss()
-                        onDelete()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
+        DeleteChoiceDialog(
+            title = "Delete \"${item.name}\"?",
+            onDismiss = { confirmDelete = false },
+            onMoveToTrash = {
+                confirmDelete = false
+                onDismiss()
+                onTrash()
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            onDeletePermanently = {
+                confirmDelete = false
+                onDismiss()
+                onDelete()
             }
         )
         return
@@ -796,10 +913,9 @@ fun ExplorerQuickActionsDialog(
                 QuickActionRow(icon = Icons.Rounded.ContentCut, label = "Move") { onDismiss(); onCut() }
                 QuickActionRow(icon = Icons.Rounded.FolderZip, label = "Compress to ZIP") { onDismiss(); onZip() }
                 QuickActionRow(icon = Icons.AutoMirrored.Rounded.DriveFileMove, label = "File info") { onDismiss(); onInfo() }
-                QuickActionRow(icon = Icons.Rounded.DeleteOutline, label = "Move to Trash") { onDismiss(); onTrash() }
                 QuickActionRow(
-                    icon = Icons.Rounded.DeleteForever,
-                    label = "Delete permanently",
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Delete",
                     tint = MaterialTheme.colorScheme.error
                 ) { confirmDelete = true }
             }

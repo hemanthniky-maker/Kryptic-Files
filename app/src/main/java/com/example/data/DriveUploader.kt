@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 object DriveUploader {
 
     const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
-    private const val DRIVE_FOLDER_NAME = "Kryptic Dysmantle"
+    private const val DRIVE_FOLDER_NAME = "Kryptic Files"
     private const val JSON_MEDIA_TYPE = "application/json; charset=utf-8"
 
     data class DriveUploadResult(

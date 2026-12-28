@@ -655,7 +655,7 @@ fun EditorExportBottomSheet(
                 EditorExportState.Idle -> {
                     Text("Export Video", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Renders on-device with FFmpeg and saves to Movies/Kryptic Dysmantle.",
+                        text = "Renders on-device with FFmpeg and saves to Movies/Kryptic Files.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

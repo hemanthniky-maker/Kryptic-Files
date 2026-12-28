@@ -131,7 +131,7 @@ object EditorExporter {
                 )
             }
 
-            onProgress(0.95f, "Saving to Movies/Kryptic Dysmantle…")
+            onProgress(0.95f, "Saving to Movies/Kryptic Files…")
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val safeTitle = project.title
                 .replace(Regex("[^A-Za-z0-9._-]"), "_")

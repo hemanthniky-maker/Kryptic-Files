@@ -190,6 +190,28 @@ fun SettingsScreen(
                         valueRange = 0f..15f,
                         steps = 14
                     )
+                    ToggleRow("Hide Safe folder from Explorer", settings.hideSafeFolder) {
+                        scope.launch { settingsRepository.setHideSafeFolder(it) }
+                    }
+                }
+            }
+
+            item {
+                SettingCard(title = "Audio Playback") {
+                    Text("When pressing Back while audio plays:", style = MaterialTheme.typography.labelSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "ASK" to "Ask",
+                            "ALWAYS_STOP" to "Stop",
+                            "KEEP_PLAYING" to "Keep playing"
+                        ).forEach { (code, label) ->
+                            FilterChip(
+                                selected = settings.audioBackBehavior == code,
+                                onClick = { scope.launch { settingsRepository.setAudioBackBehavior(code) } },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -264,7 +286,7 @@ fun SettingsScreen(
                             context.startActivity(
                                 Intent(Intent.ACTION_SENDTO).apply {
                                     data = Uri.parse("mailto:")
-                                    putExtra(Intent.EXTRA_SUBJECT, "Kryptic Dysmantle Explorer Feedback")
+                                    putExtra(Intent.EXTRA_SUBJECT, "Kryptic Files Feedback")
                                 }
                             )
                         }.onFailure { onShowMessage("No email app found") }
@@ -291,9 +313,9 @@ fun SettingsScreen(
         }
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("Kryptic Dysmantle") },
+            title = { Text("Kryptic Files") },
             text = {
-                Text("Version ${pkgInfo?.versionName ?: "1.0"}\nLocal-only Explorer with direct storage access.")
+                Text("Version ${pkgInfo?.versionName ?: "1.0"}\nFast local file manager with direct storage access.")
             },
             confirmButton = { TextButton(onClick = { showAboutDialog = false }) { Text("OK") } }
         )

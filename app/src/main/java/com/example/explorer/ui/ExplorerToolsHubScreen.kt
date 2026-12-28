@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun ExplorerToolsHubScreen(
+    hideSafeFolder: Boolean = false,
     onBack: () -> Unit,
     onOpenRoute: (ExplorerSubRoute) -> Unit
 ) {
@@ -112,25 +113,17 @@ fun ExplorerToolsHubScreen(
                     onClick = { onOpenRoute(ExplorerSubRoute.Apps) }
                 )
             }
-            item {
-                ToolHubRow(
-                    title = "Private Vault",
-                    subtitle = "AES-256-GCM, PIN & biometric",
-                    icon = Icons.Rounded.Lock,
-                    accent = MaterialTheme.colorScheme.error,
-                    tag = "hub_vault",
-                    onClick = { onOpenRoute(ExplorerSubRoute.Vault) }
-                )
-            }
-            item {
-                ToolHubRow(
-                    title = "Utilities",
-                    subtitle = "Image, EXIF, PDF & FFmpeg media",
-                    icon = Icons.Rounded.Build,
-                    accent = MaterialTheme.colorScheme.primary,
-                    tag = "hub_utilities",
-                    onClick = { onOpenRoute(ExplorerSubRoute.Utilities) }
-                )
+            if (!hideSafeFolder) {
+                item {
+                    ToolHubRow(
+                        title = "Safe folder",
+                        subtitle = "AES-256-GCM, PIN & biometric",
+                        icon = Icons.Rounded.Lock,
+                        accent = MaterialTheme.colorScheme.error,
+                        tag = "hub_vault",
+                        onClick = { onOpenRoute(ExplorerSubRoute.Vault) }
+                    )
+                }
             }
             item {
                 ToolHubRow(

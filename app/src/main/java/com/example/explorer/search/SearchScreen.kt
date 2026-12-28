@@ -20,7 +20,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +62,8 @@ import com.example.explorer.ui.CollectionListRow
 import com.example.explorer.ui.CollectionSelectionBar
 import com.example.explorer.ui.CollectionSelectionTopBar
 import com.example.explorer.ui.GridColumnsMenuButton
+import com.example.explorer.ui.dragSelectGridOnLongPress
+import com.example.explorer.ui.dragSelectOnLongPress
 import com.example.model.ExplorerFileType
 import com.example.model.ExplorerItem
 import com.example.model.ExplorerSortField
@@ -83,9 +88,15 @@ fun SearchScreen(
     onShareUris: ((List<Uri>) -> Unit)? = null,
     onMoveToTrash: ((List<ExplorerItem>) -> Unit)? = null,
     onDeleteItems: ((List<ExplorerItem>) -> Unit)? = null,
+    onImagesToPdf: ((List<ExplorerItem>) -> Unit)? = null,
+    onMergePdfs: ((List<ExplorerItem>) -> Unit)? = null,
+    onBatchConvertImages: ((List<ExplorerItem>) -> Unit)? = null,
     onShowMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
     val history by searchRepository.historyFlow.collectAsStateWithLifecycle(emptyList())
     val indexedCount by searchRepository.indexedCountFlow.collectAsStateWithLifecycle(0)
 
@@ -327,7 +338,18 @@ fun SearchScreen(
                     Text("No matches found.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else if (viewMode == ExplorerViewMode.LIST) {
+                val resultKeys = remember(results) { results.map { it.key } }
                 LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .dragSelectOnLongPress(
+                            listState = listState,
+                            itemKeysByIndex = resultKeys,
+                            selectedKeys = selectedKeys,
+                            onSelectionChange = { selectedKeys = it },
+                            haptics = haptics
+                        ),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
@@ -348,8 +370,19 @@ fun SearchScreen(
                     }
                 }
             } else {
+                val resultKeys = remember(results) { results.map { it.key } }
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .dragSelectGridOnLongPress(
+                            gridState = gridState,
+                            itemKeysByIndex = resultKeys,
+                            selectedKeys = selectedKeys,
+                            onSelectionChange = { selectedKeys = it },
+                            haptics = haptics
+                        ),
                     contentPadding = PaddingValues(
                         start = 12.dp,
                         end = 12.dp,
@@ -382,6 +415,9 @@ fun SearchScreen(
                     onShare = onShareUris?.let { cb -> { uris -> selectedKeys = emptySet(); cb(uris) } },
                     onTrash = onMoveToTrash?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
                     onDelete = onDeleteItems?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onImagesToPdf = onImagesToPdf?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onMergePdfs = onMergePdfs?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
+                    onBatchConvertImages = onBatchConvertImages?.let { cb -> { list -> selectedKeys = emptySet(); cb(list) } },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }

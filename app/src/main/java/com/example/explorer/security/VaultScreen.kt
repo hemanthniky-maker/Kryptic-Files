@@ -6,8 +6,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,17 +24,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,8 +73,12 @@ import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.core.MicroTypeBadge
 import com.example.explorer.core.VaultEntryEntity
 import com.example.explorer.settings.SettingsRepository
+import com.example.explorer.ui.CollectionSelectionTopBar
+import com.example.explorer.ui.dragSelectOnLongPress
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalFoundationApi::class)
 
 @Composable
 fun VaultScreen(
@@ -78,9 +88,8 @@ fun VaultScreen(
     onPreviewDecrypted: (Uri, String, String) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
-    BackHandler(onBack = onBack)
-
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val entries by vaultRepository.entriesFlow.collectAsStateWithLifecycle(emptyList())
     val settings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(null)
@@ -93,6 +102,13 @@ fun VaultScreen(
     var isBusy by remember { mutableStateOf(false) }
     var pendingRestoreEntry by remember { mutableStateOf<VaultEntryEntity?>(null) }
     var pendingDeleteEntry by remember { mutableStateOf<VaultEntryEntity?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
+    val isSelectionMode = selectedIds.isNotEmpty()
+
+    BackHandler {
+        if (isSelectionMode) selectedIds = emptySet() else onBack()
+    }
 
     LaunchedEffect(Unit) {
         hasPin = vaultRepository.hasPin()
@@ -213,30 +229,42 @@ fun VaultScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("vault_back_button")) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-            }
-            Text(
-                text = "Private Vault",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.weight(1f)
-            )
-            if (isUnlocked) {
-                IconButton(onClick = { isUnlocked = false; vaultRepository.lastUnlockedAtMs = 0L }) {
-                    Icon(Icons.Rounded.LockOpen, contentDescription = "Lock vault")
+        if (isUnlocked && isSelectionMode) {
+            CollectionSelectionTopBar(
+                selectedCount = selectedIds.size,
+                totalCount = entries.size,
+                onClose = { selectedIds = emptySet() },
+                onToggleSelectAll = {
+                    selectedIds = if (selectedIds.size >= entries.size) emptySet()
+                    else entries.mapTo(HashSet()) { it.id }
                 }
-                IconButton(
-                    onClick = { importFileLauncher.launch(arrayOf("*/*")) },
-                    modifier = Modifier.testTag("vault_import_button")
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Add to vault")
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("vault_back_button")) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text(
+                    text = "Private Vault",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f)
+                )
+                if (isUnlocked) {
+                    IconButton(onClick = { isUnlocked = false; vaultRepository.lastUnlockedAtMs = 0L }) {
+                        Icon(Icons.Rounded.LockOpen, contentDescription = "Lock vault")
+                    }
+                    IconButton(
+                        onClick = { importFileLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.testTag("vault_import_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Add to vault")
+                    }
                 }
             }
         }
@@ -348,60 +376,161 @@ fun VaultScreen(
                     }
                 }
             } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(entries, key = { it.id }) { entry ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .clickable {
-                                    scope.launch {
-                                        isBusy = true
-                                        vaultRepository.decryptToTempPreview(entry)
-                                            .onSuccess { file ->
-                                                val uri = FileProvider.getUriForFile(
-                                                    context,
-                                                    "${context.packageName}.fileprovider",
-                                                    file
-                                                )
-                                                onPreviewDecrypted(uri, entry.originalName, entry.mimeType)
+                val listState = rememberLazyListState()
+                val entryKeys = remember(entries) { entries.map { it.id } }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .dragSelectOnLongPress(
+                                listState = listState,
+                                itemKeysByIndex = entryKeys,
+                                selectedKeys = selectedIds,
+                                onSelectionChange = { selectedIds = it },
+                                haptics = haptics
+                            ),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 12.dp,
+                            bottom = if (isSelectionMode) 88.dp else 16.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(entries, key = { it.id }) { entry ->
+                            val selected = entry.id in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                        else MaterialTheme.colorScheme.surfaceContainerLow
+                                    )
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isSelectionMode) {
+                                                selectedIds = if (selected) selectedIds - entry.id else selectedIds + entry.id
+                                            } else {
+                                                scope.launch {
+                                                    isBusy = true
+                                                    vaultRepository.decryptToTempPreview(entry)
+                                                        .onSuccess { file ->
+                                                            val uri = FileProvider.getUriForFile(
+                                                                context,
+                                                                "${context.packageName}.fileprovider",
+                                                                file
+                                                            )
+                                                            onPreviewDecrypted(uri, entry.originalName, entry.mimeType)
+                                                        }
+                                                        .onFailure { onShowMessage(it.message ?: "Decrypt failed") }
+                                                    isBusy = false
+                                                }
                                             }
-                                            .onFailure { onShowMessage(it.message ?: "Decrypt failed") }
-                                        isBusy = false
+                                        },
+                                        onLongClick = {
+                                            selectedIds = if (selected) selectedIds - entry.id else selectedIds + entry.id
+                                        }
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isSelectionMode) {
+                                    Icon(
+                                        imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = if (selected) "Selected" else "Not selected",
+                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.originalName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        ExplorerFormatters.formatSize(context, entry.sizeBytes),
+                                        style = KrypticMonoStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                MicroTypeBadge(ExplorerFormatters.badgeOf(false, entry.originalName))
+                                if (!isSelectionMode) {
+                                    IconButton(onClick = {
+                                        pendingRestoreEntry = entry
+                                        exportRestoreLauncher.launch(entry.originalName)
+                                    }) {
+                                        Icon(Icons.Rounded.Download, contentDescription = "Restore copy", modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = { pendingDeleteEntry = entry }) {
+                                        Icon(Icons.Rounded.DeleteForever, contentDescription = "Secure delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                     }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            }
+                        }
+                    }
+
+                    if (isSelectionMode) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            tonalElevation = 4.dp,
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(entry.originalName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
                                 Text(
-                                    ExplorerFormatters.formatSize(context, entry.sizeBytes),
-                                    style = KrypticMonoStyle,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "${selectedIds.size} selected",
+                                    style = MaterialTheme.typography.titleSmall
                                 )
-                            }
-                            MicroTypeBadge(ExplorerFormatters.badgeOf(false, entry.originalName))
-                            IconButton(onClick = {
-                                pendingRestoreEntry = entry
-                                exportRestoreLauncher.launch(entry.originalName)
-                            }) {
-                                Icon(Icons.Rounded.Download, contentDescription = "Restore copy", modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { pendingDeleteEntry = entry }) {
-                                Icon(Icons.Rounded.DeleteForever, contentDescription = "Secure delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                Button(
+                                    onClick = { confirmBulkDelete = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                ) {
+                                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Delete")
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (confirmBulkDelete) {
+        val targets = entries.filter { it.id in selectedIds }
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = { Text("Securely delete ${targets.size} item(s)?") },
+            text = { Text("Overwrites selected vault files with random bytes and removes them permanently.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmBulkDelete = false
+                        selectedIds = emptySet()
+                        scope.launch {
+                            var removed = 0
+                            targets.forEach {
+                                vaultRepository.secureDeleteEntry(it)
+                                removed++
+                            }
+                            onShowMessage("Securely deleted $removed item(s)")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") }
+            }
+        )
     }
 
     pendingDeleteEntry?.let { entry ->

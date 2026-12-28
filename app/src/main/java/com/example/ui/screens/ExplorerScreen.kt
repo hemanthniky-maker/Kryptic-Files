@@ -34,12 +34,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -103,6 +107,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +116,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ExplorerRepository
+import com.example.explorer.ui.DeleteChoiceDialog
 import com.example.model.ExplorerFileType
 import com.example.model.ExplorerItem
 import com.example.model.ExplorerLocation
@@ -148,9 +154,13 @@ import com.example.explorer.storage.ConflictResolution
 import com.example.explorer.storage.DirectVolumeRoot
 import com.example.explorer.storage.FileClipboard
 import com.example.explorer.storage.FileProperties
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Transform
 import com.example.explorer.ui.ExplorerFileThumb
 import com.example.explorer.ui.ExplorerSubRoute
 import com.example.explorer.ui.SelectionOverflowTopBar
+import com.example.explorer.ui.dragSelectGridOnLongPress
+import com.example.explorer.ui.dragSelectOnLongPress
 import com.example.explorer.ui.subfolderTabLabel
 import com.example.ui.ExplorerDashboardCounts
 import com.example.ui.components.AmbientObsidianBackdrop
@@ -216,6 +226,7 @@ fun ExplorerScreen(
     onClearClipboard: () -> Unit = {},
     onDuplicateItem: (ExplorerItem) -> Unit = {},
     onMoveToTrash: (List<ExplorerItem>) -> Unit = {},
+    onConfirmMovePendingToTrash: () -> Unit = {},
     onCreateArchiveFromItems: (List<ExplorerItem>) -> Unit = {},
     onShowProperties: (ExplorerItem) -> Unit = {},
     onDismissProperties: () -> Unit = {},
@@ -225,9 +236,19 @@ fun ExplorerScreen(
     onConfirmNewTextFile: (String) -> Unit = {},
     recentCarouselItems: List<ExplorerItem> = emptyList(),
     onOpenRecentMenu: (ExplorerItem) -> Unit = {},
+    hideSafeFolder: Boolean = false,
+    onToggleHideSafeFolder: (Boolean) -> Unit = {},
+    homeListState: LazyListState = rememberLazyListState(),
+    folderListState: LazyListState = rememberLazyListState(),
+    folderGridState: LazyGridState = rememberLazyGridState(),
+    onSetSelectedKeys: (Set<String>) -> Unit = {},
+    onImagesToPdf: ((List<ExplorerItem>) -> Unit)? = null,
+    onMergePdfs: ((List<ExplorerItem>) -> Unit)? = null,
+    onBatchConvertImages: ((List<ExplorerItem>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     var sortMenuExpanded by remember { mutableStateOf(false) }
 
     BackHandler(enabled = uiState.location != ExplorerLocation.Home || uiState.isSelectionMode || uiState.isSearchOpen) {
@@ -325,7 +346,7 @@ fun ExplorerScreen(
                         }
                         Text(
                             text = when (val loc = uiState.location) {
-                                ExplorerLocation.Cleaned -> "Kryptic Dysmantle"
+                                ExplorerLocation.Cleaned -> "Kryptic Files"
                                 is ExplorerLocation.DirectFolder -> loc.breadcrumbs.lastOrNull()?.label ?: loc.rootName
                                 is ExplorerLocation.SafFolder -> loc.breadcrumbs.lastOrNull()?.label ?: loc.rootName
                                 ExplorerLocation.Home -> ""
@@ -508,7 +529,10 @@ fun ExplorerScreen(
                     when (uiState.location) {
                         ExplorerLocation.Home -> {
                             ExplorerHomeContent(
+                                listState = homeListState,
                                 hasFullStorageAccess = hasFullStorageAccess,
+                                hideSafeFolder = hideSafeFolder,
+                                onToggleHideSafeFolder = onToggleHideSafeFolder,
                                 cleanedCount = uiState.cleanedCount,
                                 directVolumes = directVolumes,
                                 categoryTotals = categoryTotals,
@@ -564,8 +588,18 @@ fun ExplorerScreen(
                                 }
 
                                 uiState.viewMode == ExplorerViewMode.LIST -> {
+                                    val visibleKeys = remember(displayedItems) { displayedItems.map { it.key } }
                                     LazyColumn(
-                                        modifier = Modifier.fillMaxSize(),
+                                        state = folderListState,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .dragSelectOnLongPress(
+                                                listState = folderListState,
+                                                itemKeysByIndex = visibleKeys,
+                                                selectedKeys = uiState.selectedKeys,
+                                                onSelectionChange = onSetSelectedKeys,
+                                                haptics = haptics
+                                            ),
                                         contentPadding = PaddingValues(
                                             start = 12.dp,
                                             end = 12.dp,
@@ -595,9 +629,19 @@ fun ExplorerScreen(
                                 }
 
                                 else -> {
+                                    val visibleKeys = remember(displayedItems) { displayedItems.map { it.key } }
                                     LazyVerticalGrid(
+                                        state = folderGridState,
                                         columns = GridCells.Adaptive(minSize = 108.dp),
-                                        modifier = Modifier.fillMaxSize(),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .dragSelectGridOnLongPress(
+                                                gridState = folderGridState,
+                                                itemKeysByIndex = visibleKeys,
+                                                selectedKeys = uiState.selectedKeys,
+                                                onSelectionChange = onSetSelectedKeys,
+                                                haptics = haptics
+                                            ),
                                         contentPadding = PaddingValues(
                                             start = 14.dp,
                                             end = 14.dp,
@@ -692,6 +736,43 @@ fun ExplorerScreen(
                                     onClick = { onCutItems(uiState.selectedItems) }
                                 )
                                 if (allFiles.isNotEmpty()) {
+                                    val selectedImages = allFiles.filter { it.isImage }
+                                    val selectedPdfs = allFiles.filter {
+                                        it.name.endsWith(".pdf", ignoreCase = true) || it.mimeType == "application/pdf"
+                                    }
+                                    if (selectedImages.isNotEmpty() && selectedImages.size == allFiles.size && onImagesToPdf != null) {
+                                        SelectionActionButton(
+                                            icon = Icons.Rounded.PictureAsPdf,
+                                            label = "To PDF",
+                                            accent = true,
+                                            onClick = {
+                                                onClearSelection()
+                                                onImagesToPdf(selectedImages)
+                                            }
+                                        )
+                                    }
+                                    if (selectedImages.size >= 2 && selectedImages.size == allFiles.size && onBatchConvertImages != null) {
+                                        SelectionActionButton(
+                                            icon = Icons.Rounded.Transform,
+                                            label = "Convert",
+                                            accent = true,
+                                            onClick = {
+                                                onClearSelection()
+                                                onBatchConvertImages(selectedImages)
+                                            }
+                                        )
+                                    }
+                                    if (selectedPdfs.size >= 2 && selectedPdfs.size == allFiles.size && onMergePdfs != null) {
+                                        SelectionActionButton(
+                                            icon = Icons.Rounded.PictureAsPdf,
+                                            label = "Merge PDF",
+                                            accent = true,
+                                            onClick = {
+                                                onClearSelection()
+                                                onMergePdfs(selectedPdfs)
+                                            }
+                                        )
+                                    }
                                     SelectionActionButton(
                                         icon = Icons.Rounded.Archive,
                                         label = "Zip",
@@ -720,11 +801,6 @@ fun ExplorerScreen(
                                 }
                                 SelectionActionButton(
                                     icon = Icons.Rounded.DeleteOutline,
-                                    label = "Trash",
-                                    onClick = { onMoveToTrash(uiState.selectedItems) }
-                                )
-                                SelectionActionButton(
-                                    icon = Icons.Rounded.Delete,
                                     label = "Delete",
                                     destructive = true,
                                     onClick = onRequestDeleteSelected
@@ -851,12 +927,9 @@ fun ExplorerScreen(
                 SheetActionRow(Icons.Rounded.Info, "Properties") {
                     onShowProperties(target)
                 }
-                SheetActionRow(Icons.Rounded.DeleteOutline, "Move to Trash") {
-                    onMoveToTrash(listOf(target))
-                }
                 SheetActionRow(
-                    icon = Icons.Rounded.Delete,
-                    label = "Delete permanently",
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Delete",
                     tint = MaterialTheme.colorScheme.error
                 ) {
                     onRequestDeleteSingle(target)
@@ -865,38 +938,15 @@ fun ExplorerScreen(
         }
     }
 
-    // SAF delete confirmation dialog
+    // Unified Delete choice dialog (Move to Trash or Delete permanently)
     if (uiState.showDeleteDialog && uiState.pendingDeleteItems.isNotEmpty()) {
         val count = uiState.pendingDeleteItems.size
-        AlertDialog(
-            onDismissRequest = onDismissDeleteDialog,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            title = {
-                Text(if (count == 1) "Delete item?" else "Delete $count items?")
-            },
-            text = {
-                Text(
-                    if (count == 1) {
-                        "\"${uiState.pendingDeleteItems.first().name}\" will be permanently removed."
-                    } else {
-                        "These $count items will be permanently removed from this folder."
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = onConfirmDeleteSaf,
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissDeleteDialog) {
-                    Text("Cancel")
-                }
-            }
+        DeleteChoiceDialog(
+            title = if (count == 1) "Delete \"${uiState.pendingDeleteItems.first().name}\"?" else "Delete $count items?",
+            message = "Choose whether to move selected item(s) to Trash or permanently delete them from storage.",
+            onDismiss = onDismissDeleteDialog,
+            onMoveToTrash = onConfirmMovePendingToTrash,
+            onDeletePermanently = onConfirmDeleteSaf
         )
     }
 
@@ -960,7 +1010,10 @@ fun ExplorerScreen(
 
 @Composable
 private fun ExplorerHomeContent(
+    listState: LazyListState,
     hasFullStorageAccess: Boolean,
+    hideSafeFolder: Boolean,
+    onToggleHideSafeFolder: (Boolean) -> Unit,
     cleanedCount: Int,
     directVolumes: List<DirectVolumeRoot>,
     categoryTotals: CategoryTotals,
@@ -1038,6 +1091,7 @@ private fun ExplorerHomeContent(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1224,70 +1278,68 @@ private fun ExplorerHomeContent(
                         onDismissRequest = { collectionsMenuOpen = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Storage Analyzer") },
+                            text = { Text(if (hideSafeFolder) "Show Safe folder" else "Hide Safe folder") },
                             onClick = {
                                 collectionsMenuOpen = false
-                                onOpenSubRoute(ExplorerSubRoute.Analyzer)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Archives") },
-                            onClick = {
-                                collectionsMenuOpen = false
-                                onOpenSubRoute(ExplorerSubRoute.Archives())
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Utilities") },
-                            onClick = {
-                                collectionsMenuOpen = false
-                                onOpenSubRoute(ExplorerSubRoute.Utilities)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Settings") },
-                            onClick = {
-                                collectionsMenuOpen = false
-                                onOpenSubRoute(ExplorerSubRoute.Settings)
-                            }
+                                onToggleHideSafeFolder(!hideSafeFolder)
+                            },
+                            modifier = Modifier.testTag("collections_toggle_safe_folder")
                         )
                     }
                 }
             }
         }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val collectionCards: List<@Composable (Modifier) -> Unit> = buildList {
+                add { mod ->
                     HomeGridCard(
                         icon = Icons.Rounded.Shield,
                         title = "Dismantled",
                         subtitle = if (cleanedCount == 0) "Tab 3 output" else "$cleanedCount files",
                         onClick = onOpenCleaned,
-                        modifier = Modifier.weight(1f).testTag("explorer_cleaned_folder")
-                    )
-                    HomeGridCard(
-                        icon = Icons.Rounded.Lock,
-                        title = "Safe folder",
-                        subtitle = if (counts.vault > 0) "${counts.vault} locked" else null,
-                        onClick = { onOpenSubRoute(ExplorerSubRoute.Vault) },
-                        modifier = Modifier.weight(1f).testTag("collection_vault")
+                        modifier = mod.testTag("explorer_cleaned_folder")
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!hideSafeFolder) {
+                    add { mod ->
+                        HomeGridCard(
+                            icon = Icons.Rounded.Lock,
+                            title = "Safe folder",
+                            subtitle = if (counts.vault > 0) "${counts.vault} locked" else null,
+                            onClick = { onOpenSubRoute(ExplorerSubRoute.Vault) },
+                            modifier = mod.testTag("collection_vault")
+                        )
+                    }
+                }
+                add { mod ->
                     HomeGridCard(
                         icon = Icons.Rounded.Schedule,
                         title = "Recent",
                         subtitle = if (counts.recents > 0) "${counts.recents} files" else null,
                         onClick = { onOpenSubRoute(ExplorerSubRoute.Recents) },
-                        modifier = Modifier.weight(1f).testTag("collection_recent")
+                        modifier = mod.testTag("collection_recent")
                     )
+                }
+                add { mod ->
                     HomeGridCard(
                         icon = Icons.Rounded.DeleteOutline,
                         title = "Trash",
                         subtitle = if (counts.trash > 0) "${counts.trash} items" else null,
                         onClick = { onOpenSubRoute(ExplorerSubRoute.Trash) },
-                        modifier = Modifier.weight(1f).testTag("collection_trash")
+                        modifier = mod.testTag("collection_trash")
                     )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                collectionCards.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        pair[0](Modifier.weight(1f))
+                        if (pair.size > 1) {
+                            pair[1](Modifier.weight(1f))
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -1558,7 +1610,7 @@ private fun BreadcrumbBar(
                 }
                 item {
                     Text(
-                        text = "Kryptic Dysmantle",
+                        text = "Kryptic Files",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)

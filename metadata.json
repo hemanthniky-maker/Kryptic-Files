@@ -1,6 +1,6 @@
 {
-  "name": "Kryptic Dysmantle",
-  "description": "On-device video AI/container metadata stripper with ffprobe inspection, Fast lossless and Balanced re-encode modes, and optional audio removal.",
+  "name": "Kryptic Files",
+  "description": "Fast dark file manager with direct storage access, built-in media/PDF viewers and editors, archives, storage analyzer, Safe folder vault, and metadata stripping.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

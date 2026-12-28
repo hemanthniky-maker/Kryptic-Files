@@ -126,15 +126,15 @@ class AnalyzerRepository(
 
         val nonEmptyFolderPaths = mutableSetOf<String>()
         all.forEach { entity ->
-            nonEmptyFolderPaths.add(entity.folderPath)
-            var parent = entity.folderPath
+            var parent = entity.folderPath.trimEnd('/')
+            nonEmptyFolderPaths.add(parent)
             while (parent.contains('/')) {
-                parent = parent.substringBeforeLast('/')
-                nonEmptyFolderPaths.add(parent)
+                parent = parent.substringBeforeLast('/').trimEnd('/')
+                if (parent.isNotEmpty()) nonEmptyFolderPaths.add(parent)
             }
         }
         val emptyFolders = dirs.filter { dir ->
-            val fullPath = "${dir.folderPath}/${dir.name}"
+            val fullPath = "${dir.folderPath.trimEnd('/')}/${dir.name}"
             fullPath !in nonEmptyFolderPaths
         }.take(150).map { it.toExplorerItem() }
 
@@ -192,12 +192,12 @@ class AnalyzerRepository(
             onProgress?.invoke(idx + 1, total)
         }
 
-        hashGroups.values
-            .filter { it.size >= 2 }
-            .map { list ->
+        hashGroups.entries
+            .filter { it.value.size >= 2 }
+            .map { (key, list) ->
                 val sample = list.first()
                 DuplicateGroup(
-                    sha256 = sha256OfUri(Uri.parse(sample.uri)) ?: "",
+                    sha256 = key.substringBefore(':'),
                     sizeBytes = sample.sizeBytes,
                     items = list.map { it.toExplorerItem() }
                 )

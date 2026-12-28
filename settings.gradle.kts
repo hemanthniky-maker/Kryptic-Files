@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "KrypticDysmantle"
+rootProject.name = "KrypticFiles"
 
 include(":app")

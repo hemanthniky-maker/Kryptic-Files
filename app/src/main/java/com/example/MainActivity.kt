@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MovieCreation
@@ -38,6 +40,9 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -47,12 +52,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -94,7 +101,9 @@ import com.example.explorer.applications.AppsScreen
 import com.example.explorer.archives.ArchivesScreen
 import com.example.explorer.search.SearchScreen
 import com.example.explorer.security.VaultScreen
+import com.example.explorer.settings.ExplorerSettings
 import com.example.explorer.settings.SettingsScreen
+import com.example.explorer.storage.DirectSaveHelper
 import com.example.explorer.storage.DirectStorageHelper
 import com.example.explorer.transfer.TransferScreen
 import com.example.explorer.core.ExplorerFormatters
@@ -107,8 +116,10 @@ import com.example.explorer.ui.ExplorerToolsHubScreen
 import com.example.explorer.ui.RecentsScreen
 import com.example.explorer.ui.TrashScreen
 import com.example.explorer.ui.isFullScreen
-import com.example.explorer.utilities.UtilitiesScreen
+import com.example.explorer.utilities.ImageOutputFormat
+import com.example.explorer.utilities.ImageProcessOptions
 import com.example.explorer.viewers.ApkPreviewScreen
+import kotlinx.coroutines.launch
 import com.example.explorer.viewers.AudioPlayerScreen
 import com.example.explorer.viewers.DocumentViewerScreen
 import com.example.explorer.viewers.ImageEditorScreen
@@ -725,11 +736,25 @@ private fun KrypticApp(
 
                 fun buildItemForUri(uri: Uri, title: String, mime: String = "*/*"): ExplorerItem {
                     displayedExplorerItems.firstOrNull { it.uri == uri }?.let { return it }
-                    val file = if (uri.scheme == "file" && uri.path != null) java.io.File(uri.path!!) else null
+                    val isDirect = uri.scheme == "file" && uri.path != null
+                    val file = if (isDirect) java.io.File(uri.path!!) else null
+                    val isSaf = uri.toString().contains("/tree/")
+                    val safTreeUri = if (isSaf) {
+                        runCatching {
+                            val treeId = android.provider.DocumentsContract.getTreeDocumentId(uri)
+                            android.provider.DocumentsContract.buildTreeDocumentUri(uri.authority, treeId)
+                        }.getOrNull()
+                    } else null
+                    val resolvedDocId = when {
+                        isDirect -> file?.absolutePath ?: uri.path.orEmpty()
+                        isSaf -> runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull()
+                            ?: uri.lastPathSegment ?: title
+                        else -> uri.lastPathSegment ?: title
+                    }
                     val type = ExplorerFileType.resolve(false, title, mime)
                     return ExplorerItem(
                         uri = uri,
-                        documentId = uri.lastPathSegment ?: title,
+                        documentId = resolvedDocId,
                         name = title,
                         isDirectory = false,
                         mimeType = mime,
@@ -738,10 +763,11 @@ private fun KrypticApp(
                         fileType = type,
                         extensionBadge = ExplorerFormatters.badgeOf(false, title, type.defaultBadge),
                         sourceKind = when {
-                            uri.scheme == "file" -> ExplorerSourceKind.DIRECT
-                            uri.toString().contains("/tree/") -> ExplorerSourceKind.SAF
+                            isDirect -> ExplorerSourceKind.DIRECT
+                            isSaf -> ExplorerSourceKind.SAF
                             else -> ExplorerSourceKind.MEDIASTORE
-                        }
+                        },
+                        parentTreeUri = safTreeUri
                     )
                 }
 
@@ -775,7 +801,10 @@ private fun KrypticApp(
                             explorerViewModel.openSubRoute(ExplorerSubRoute.VideoPlayer(item.uri, item.name))
                         }
                         ExplorerFileType.AUDIO -> {
-                            explorerViewModel.openSubRoute(ExplorerSubRoute.AudioPlayer(item.uri, item.name))
+                            val audioQueue = contextList.filter { it.fileType == ExplorerFileType.AUDIO }
+                                .map { it.uri to it.name }
+                                .ifEmpty { listOf(item.uri to item.name) }
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.AudioPlayer(item.uri, item.name, audioQueue))
                         }
                         ExplorerFileType.DOCUMENT -> {
                             explorerViewModel.openSubRoute(ExplorerSubRoute.DocumentViewer(item.uri, item.name, item.mimeType))
@@ -795,6 +824,80 @@ private fun KrypticApp(
                 }
 
                 val c = explorerViewModel.container
+                val explorerScope = rememberCoroutineScope()
+                val explorerSettings by c.settingsRepository.settingsFlow
+                    .collectAsStateWithLifecycle(initialValue = ExplorerSettings())
+                // Hoisted above sub-route switch so Explorer scroll position survives opening Trash, Recents, viewers, etc.
+                val explorerHomeListState = rememberLazyListState()
+                val explorerFolderListState = rememberLazyListState()
+                val explorerFolderGridState = rememberLazyGridState()
+                var batchConvertTargets by remember { mutableStateOf<List<ExplorerItem>?>(null) }
+                var batchWorkLabel by remember { mutableStateOf<String?>(null) }
+
+                fun refreshExplorerFiles() {
+                    explorerViewModel.bumpRefreshSignal()
+                    explorerViewModel.refreshHome()
+                }
+
+                fun runImagesToPdf(images: List<ExplorerItem>) {
+                    if (images.isEmpty()) return
+                    batchWorkLabel = "Creating PDF from ${images.size} image(s)…"
+                    explorerScope.launch {
+                        val uris = images.map { it.uri }
+                        val res = c.pdfUtilitiesRepository.imagesToPdf(
+                            uris,
+                            images.first().name.substringBeforeLast('.').ifBlank { "images" } + ".pdf"
+                        )
+                        res.onSuccess { tmpFile ->
+                            val dir = DirectSaveHelper.resolveTargetDir(context, uris)
+                            val savedRes = DirectSaveHelper.copyFileToLocalDir(
+                                context = context,
+                                sourceFile = tmpFile,
+                                targetDir = dir,
+                                desiredName = tmpFile.name
+                            )
+                            tmpFile.delete()
+                            savedRes.onSuccess { saved ->
+                                refreshExplorerFiles()
+                                viewModel.notifyMessage("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
+                            }.onFailure { err ->
+                                viewModel.notifyMessage(err.message ?: "Save failed")
+                            }
+                        }.onFailure { err ->
+                            viewModel.notifyMessage(err.message ?: "Images to PDF failed")
+                        }
+                        batchWorkLabel = null
+                    }
+                }
+
+                fun runMergePdfs(pdfs: List<ExplorerItem>) {
+                    if (pdfs.size < 2) return
+                    batchWorkLabel = "Merging ${pdfs.size} PDFs…"
+                    explorerScope.launch {
+                        val uris = pdfs.map { it.uri }
+                        val res = c.pdfUtilitiesRepository.mergePdfs(uris, "merged.pdf")
+                        res.onSuccess { tmpFile ->
+                            val dir = DirectSaveHelper.resolveTargetDir(context, uris)
+                            val savedRes = DirectSaveHelper.copyFileToLocalDir(
+                                context = context,
+                                sourceFile = tmpFile,
+                                targetDir = dir,
+                                desiredName = "merged.pdf"
+                            )
+                            tmpFile.delete()
+                            savedRes.onSuccess { saved ->
+                                refreshExplorerFiles()
+                                viewModel.notifyMessage("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
+                            }.onFailure { err ->
+                                viewModel.notifyMessage(err.message ?: "Save failed")
+                            }
+                        }.onFailure { err ->
+                            viewModel.notifyMessage(err.message ?: "Merge PDF failed")
+                        }
+                        batchWorkLabel = null
+                    }
+                }
+
                 when (val sub = explorerSubRoute) {
                     ExplorerSubRoute.None -> {
                         ExplorerScreen(
@@ -856,6 +959,7 @@ private fun KrypticApp(
                             onClearClipboard = explorerViewModel::clearClipboard,
                             onDuplicateItem = explorerViewModel::duplicateItem,
                             onMoveToTrash = explorerViewModel::moveItemsToTrash,
+                            onConfirmMovePendingToTrash = explorerViewModel::confirmMovePendingToTrash,
                             onCreateArchiveFromItems = { items ->
                                 explorerViewModel.openSubRoute(
                                     ExplorerSubRoute.Archives(createUris = items.map { it.uri to it.name })
@@ -866,11 +970,23 @@ private fun KrypticApp(
                             onOpenExternally = { openExternally(it.uri, it.mimeType) },
                             onOpenNewTextFile = explorerViewModel::openNewTextFileDialog,
                             onDismissNewTextFile = explorerViewModel::dismissNewTextFileDialog,
-                            onConfirmNewTextFile = explorerViewModel::confirmCreateTextFile
+                            onConfirmNewTextFile = explorerViewModel::confirmCreateTextFile,
+                            hideSafeFolder = explorerSettings.hideSafeFolder,
+                            onToggleHideSafeFolder = { hidden ->
+                                explorerScope.launch { c.settingsRepository.setHideSafeFolder(hidden) }
+                            },
+                            homeListState = explorerHomeListState,
+                            folderListState = explorerFolderListState,
+                            folderGridState = explorerFolderGridState,
+                            onSetSelectedKeys = explorerViewModel::setSelectedKeys,
+                            onImagesToPdf = ::runImagesToPdf,
+                            onMergePdfs = ::runMergePdfs,
+                            onBatchConvertImages = { batchConvertTargets = it }
                         )
                     }
 
                     ExplorerSubRoute.ToolsHub -> ExplorerToolsHubScreen(
+                        hideSafeFolder = explorerSettings.hideSafeFolder,
                         onBack = explorerViewModel::backFromSubRoute,
                         onOpenRoute = explorerViewModel::openSubRoute
                     )
@@ -901,6 +1017,9 @@ private fun KrypticApp(
                         onShareUris = ::shareUrisHelper,
                         onMoveToTrash = explorerViewModel::moveItemsToTrash,
                         onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) },
+                        onImagesToPdf = ::runImagesToPdf,
+                        onMergePdfs = ::runMergePdfs,
+                        onBatchConvertImages = { batchConvertTargets = it },
                         onShowMessage = viewModel::notifyMessage
                     )
 
@@ -934,7 +1053,10 @@ private fun KrypticApp(
                         onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) },
                         onOpenSearch = { explorerViewModel.openSubRoute(ExplorerSubRoute.Search) },
                         onShowProperties = explorerViewModel::showProperties,
-                        onInstallApk = { apk -> openExternally(apk.uri, "application/vnd.android.package-archive") }
+                        onInstallApk = { apk -> openExternally(apk.uri, "application/vnd.android.package-archive") },
+                        onImagesToPdf = ::runImagesToPdf,
+                        onMergePdfs = ::runMergePdfs,
+                        onBatchConvertImages = { batchConvertTargets = it }
                     )
 
                     ExplorerSubRoute.Favorites -> BookmarksListScreen(
@@ -955,6 +1077,9 @@ private fun KrypticApp(
 
                     ExplorerSubRoute.Recents -> RecentsScreen(
                         storageRepository = c.storageRepository,
+                        searchRepository = c.searchRepository,
+                        showHidden = explorerShowHidden,
+                        refreshSignal = explorerRefreshSignal,
                         gridColumns = explorerGridColumns,
                         onSetGridColumns = explorerViewModel::setGridColumns,
                         onBack = explorerViewModel::backFromSubRoute,
@@ -977,7 +1102,10 @@ private fun KrypticApp(
                         },
                         onShareUris = ::shareUrisHelper,
                         onMoveToTrash = explorerViewModel::moveItemsToTrash,
-                        onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) }
+                        onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) },
+                        onImagesToPdf = ::runImagesToPdf,
+                        onMergePdfs = ::runMergePdfs,
+                        onBatchConvertImages = { batchConvertTargets = it }
                     )
 
                     ExplorerSubRoute.Trash -> TrashScreen(
@@ -992,6 +1120,8 @@ private fun KrypticApp(
                         onBack = explorerViewModel::backFromSubRoute,
                         onOpenItem = ::openExplorerItem,
                         onOpenFolderPath = explorerViewModel::openDirectPath,
+                        onMoveToTrash = explorerViewModel::moveItemsToTrash,
+                        onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) },
                         onShowMessage = viewModel::notifyMessage
                     )
 
@@ -1001,6 +1131,7 @@ private fun KrypticApp(
                         initialArchiveName = sub.initialName,
                         initialCreateUris = sub.createUris,
                         onBack = explorerViewModel::backFromSubRoute,
+                        onFilesChanged = ::refreshExplorerFiles,
                         onShowMessage = viewModel::notifyMessage
                     )
 
@@ -1055,14 +1186,6 @@ private fun KrypticApp(
                         onShowMessage = viewModel::notifyMessage
                     )
 
-                    ExplorerSubRoute.Utilities -> UtilitiesScreen(
-                        imageRepo = c.imageUtilitiesRepository,
-                        pdfRepo = c.pdfUtilitiesRepository,
-                        mediaRepo = c.mediaUtilitiesRepository,
-                        onBack = explorerViewModel::backFromSubRoute,
-                        onShowMessage = viewModel::notifyMessage
-                    )
-
                     ExplorerSubRoute.Settings -> SettingsScreen(
                         settingsRepository = c.settingsRepository,
                         onBack = explorerViewModel::backFromSubRoute,
@@ -1080,7 +1203,10 @@ private fun KrypticApp(
                         onInfo = explorerViewModel::showProperties,
                         onDelete = { img -> explorerViewModel.deleteSingleItemNow(img) },
                         onOpenExternally = { img -> openExternally(img.uri, img.mimeType) },
-                        onMoveToTrash = { img -> explorerViewModel.moveItemsToTrash(listOf(img)) }
+                        onMoveToTrash = { img -> explorerViewModel.moveItemsToTrash(listOf(img)) },
+                        imageUtilitiesRepository = c.imageUtilitiesRepository,
+                        onFilesChanged = ::refreshExplorerFiles,
+                        onNotify = viewModel::notifyMessage
                     )
 
                     is ExplorerSubRoute.ImageEditor -> ImageEditorScreen(
@@ -1131,7 +1257,10 @@ private fun KrypticApp(
                                     if (deleted) explorerViewModel.backFromSubRoute()
                                 }
                             },
-                            onFileInfo = { explorerViewModel.showProperties(videoItem) }
+                            onFileInfo = { explorerViewModel.showProperties(videoItem) },
+                            mediaUtilitiesRepository = c.mediaUtilitiesRepository,
+                            onFilesChanged = ::refreshExplorerFiles,
+                            onNotify = viewModel::notifyMessage
                         )
                     }
 
@@ -1139,7 +1268,15 @@ private fun KrypticApp(
                         uri = sub.uri,
                         fallbackTitle = sub.title,
                         playlistDao = c.database.playlistDao(),
-                        onBack = explorerViewModel::backFromSubRoute
+                        onBack = explorerViewModel::backFromSubRoute,
+                        audioBackBehavior = explorerSettings.audioBackBehavior,
+                        onSaveAudioBackBehavior = { mode ->
+                            explorerScope.launch { c.settingsRepository.setAudioBackBehavior(mode) }
+                        },
+                        queue = sub.queue,
+                        mediaUtilitiesRepository = c.mediaUtilitiesRepository,
+                        onFilesChanged = ::refreshExplorerFiles,
+                        onNotify = viewModel::notifyMessage
                     )
 
                     is ExplorerSubRoute.DocumentViewer -> {
@@ -1154,11 +1291,17 @@ private fun KrypticApp(
                             onShare = { shareUrisHelper(listOf(it)) },
                             onNotify = viewModel::notifyMessage,
                             onInfo = { explorerViewModel.showProperties(docItem) },
+                            onMoveToTrash = {
+                                explorerViewModel.moveItemsToTrash(listOf(docItem))
+                                explorerViewModel.backFromSubRoute()
+                            },
                             onDelete = {
                                 explorerViewModel.deleteSingleItemNow(docItem) { deleted ->
                                     if (deleted) explorerViewModel.backFromSubRoute()
                                 }
-                            }
+                            },
+                            pdfUtilitiesRepository = c.pdfUtilitiesRepository,
+                            onFilesChanged = ::refreshExplorerFiles
                         )
                     }
 
@@ -1204,6 +1347,94 @@ private fun KrypticApp(
                         onInfo = { explorerViewModel.showProperties(target) },
                         onTrash = { explorerViewModel.moveItemsToTrash(listOf(target)) },
                         onDelete = { explorerViewModel.deleteSingleItemNow(target) }
+                    )
+                }
+
+                // Batch convert images dialog saving directly into source folder
+                batchConvertTargets?.let { images ->
+                    var format by remember { mutableStateOf(ImageOutputFormat.JPEG) }
+                    AlertDialog(
+                        onDismissRequest = { batchConvertTargets = null },
+                        title = { Text("Convert ${images.size} images") },
+                        text = {
+                            androidx.compose.foundation.layout.Column(
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Converted images are saved directly into the same folder.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                androidx.compose.foundation.layout.Row(
+                                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ImageOutputFormat.entries.forEach { fmt ->
+                                        FilterChip(
+                                            selected = format == fmt,
+                                            onClick = { format = fmt },
+                                            label = { Text(fmt.label) }
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                val chosen = format
+                                batchConvertTargets = null
+                                batchWorkLabel = "Converting ${images.size} image(s)…"
+                                explorerScope.launch {
+                                    val pairs = images.map { it.uri to it.name }
+                                    val uris = images.map { it.uri }
+                                    val files = c.imageUtilitiesRepository.batchProcess(
+                                        pairs,
+                                        ImageProcessOptions(format = chosen, quality = 85)
+                                    )
+                                    if (files.isEmpty()) {
+                                        viewModel.notifyMessage("Batch convert failed")
+                                    } else {
+                                        val dir = DirectSaveHelper.resolveTargetDir(context, uris)
+                                        var savedCount = 0
+                                        files.forEach { tmpFile ->
+                                            val savedRes = DirectSaveHelper.copyFileToLocalDir(
+                                                context = context,
+                                                sourceFile = tmpFile,
+                                                targetDir = dir,
+                                                desiredName = tmpFile.name
+                                            )
+                                            if (savedRes.isSuccess) savedCount++
+                                            tmpFile.delete()
+                                        }
+                                        refreshExplorerFiles()
+                                        viewModel.notifyMessage("Converted $savedCount image(s) to ${DirectSaveHelper.displayFolderName(dir)}")
+                                    }
+                                    batchWorkLabel = null
+                                }
+                            }) { Text("Convert") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { batchConvertTargets = null }) { Text("Cancel") }
+                        }
+                    )
+                }
+
+                if (batchWorkLabel != null) {
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text("Working…") },
+                        text = {
+                            androidx.compose.foundation.layout.Row(
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = androidx.compose.ui.Modifier.padding(2.dp),
+                                    strokeWidth = 2.5.dp
+                                )
+                                Text(batchWorkLabel.orEmpty())
+                            }
+                        },
+                        confirmButton = {}
                     )
                 }
             }

@@ -124,7 +124,7 @@ object ExplorerRepository {
             MediaStore.Video.Media.RELATIVE_PATH
         )
         val selection = "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
-        val args = arrayOf("%Kryptic Dysmantle%")
+        val args = arrayOf("%Kryptic%")
 
         runCatching {
             buildList {

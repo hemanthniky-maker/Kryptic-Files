@@ -279,7 +279,7 @@ class VideoCleanWorker(
                         totalCount = total,
                         currentFileName = spec.displayName,
                         percent = ((index + 0.98f) / total.toFloat()).coerceIn(0f, 0.99f),
-                        stageMessage = "Saving to Movies/Kryptic Dysmantle...",
+                        stageMessage = "Saving to Movies/Kryptic Files...",
                         totalDurationMs = spec.beforeInfo.durationMs
                     )
                 )

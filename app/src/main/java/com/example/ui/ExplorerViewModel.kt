@@ -99,18 +99,22 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     private val _recentCarouselItems = MutableStateFlow<List<ExplorerItem>>(emptyList())
     val recentCarouselItems: StateFlow<List<ExplorerItem>> = _recentCarouselItems.asStateFlow()
 
+    private val _recentModifiedCount = MutableStateFlow(0)
+    private var appliedInitialViewPrefs = false
+
     private var folderLoadJob: Job? = null
 
     val clipboard: StateFlow<FileClipboard?> = container.storageRepository.clipboard
 
     val counts: StateFlow<ExplorerDashboardCounts> = combine(
         container.storageRepository.recentsFlow,
+        _recentModifiedCount,
         container.storageRepository.trashFlow,
         container.vaultRepository.entriesFlow,
         container.searchRepository.indexedCountFlow
-    ) { recents, trash, vault, indexed ->
+    ) { recents, modCount, trash, vault, indexed ->
         ExplorerDashboardCounts(
-            recents = recents.size,
+            recents = maxOf(recents.size, modCount),
             trash = trash.size,
             vault = vault.size,
             indexed = indexed
@@ -125,12 +129,15 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
             container.settingsRepository.settingsFlow.collect { s ->
                 _showHidden.value = s.showHiddenFiles
                 _openInternally.value = s.openFilesInternally
-                _uiState.update {
-                    it.copy(
-                        viewMode = s.defaultViewMode,
-                        sortField = s.defaultSortField,
-                        sortAscending = s.defaultSortAscending
-                    )
+                if (!appliedInitialViewPrefs) {
+                    appliedInitialViewPrefs = true
+                    _uiState.update {
+                        it.copy(
+                            viewMode = s.defaultViewMode,
+                            sortField = s.defaultSortField,
+                            sortAscending = s.defaultSortAscending
+                        )
+                    }
                 }
             }
         }
@@ -198,10 +205,13 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         val base = container.searchRepository.loadCategoryTotals()
         _categoryTotals.value = base
         val showH = _showHidden.value
-        val latest = container.searchRepository.loadCategoryItems(
+        val allRecent = container.searchRepository.loadCategoryItems(
             com.example.explorer.search.ExplorerCategory.RECENT_MOD,
             showHidden = showH
-        ).filter { !it.isDirectory && (it.isImage || it.isVideo || it.fileType == com.example.model.ExplorerFileType.DOCUMENT) }
+        ).filter { !it.isDirectory }
+        _recentModifiedCount.value = allRecent.size
+        val latest = allRecent
+            .filter { it.isImage || it.isVideo || it.fileType == com.example.model.ExplorerFileType.DOCUMENT }
             .sortedByDescending { it.lastModifiedMs }
             .take(15)
         _recentCarouselItems.value = latest
@@ -779,20 +789,12 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     fun moveItemsToTrash(items: List<ExplorerItem>) {
         dismissItemActions()
         clearSelection()
-        val hasMediaStore = items.any { it.sourceKind == ExplorerSourceKind.MEDIASTORE }
-        if (hasMediaStore) {
-            val uris = items.filter { it.sourceKind == ExplorerSourceKind.MEDIASTORE }.map { it.uri }
-            val sender = container.storageRepository.prepareMediaStoreTrashOrDelete(uris, permanentlyDelete = false)
-            if (sender != null) {
-                _events.value = ExplorerEvent.RequestMediaStoreDelete(sender, items.map { it.key })
-            } else {
-                initiateDelete(items)
-            }
-            return
-        }
+        if (items.isEmpty()) return
+        val mediaItems = items.filter { it.sourceKind == ExplorerSourceKind.MEDIASTORE }
+        val directItems = items.filter { it.sourceKind == ExplorerSourceKind.DIRECT }
+        val safItems = items.filter { it.sourceKind == ExplorerSourceKind.SAF }
+
         viewModelScope.launch {
-            val directItems = items.filter { it.sourceKind == ExplorerSourceKind.DIRECT }
-            val safItems = items.filter { it.sourceKind == ExplorerSourceKind.SAF }
             var total = 0
             var failure: Throwable? = null
             if (directItems.isNotEmpty()) {
@@ -806,9 +808,24 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
                     .onFailure { failure = it }
             }
             if (total > 0) {
-                _events.value = ExplorerEvent.ShowMessage("Moved $total item(s) to Trash.")
+                container.searchRepository.rebuildIndex()
+                refreshCategoryTotals()
                 bumpRefreshSignal()
                 refreshCurrentLocation()
+            }
+            if (mediaItems.isNotEmpty()) {
+                val uris = mediaItems.map { it.uri }
+                val sender = container.storageRepository.prepareMediaStoreTrashOrDelete(uris, permanentlyDelete = false)
+                if (sender != null) {
+                    _events.value = ExplorerEvent.RequestMediaStoreDelete(sender, mediaItems.map { it.key })
+                    return@launch
+                } else {
+                    deleteItemsNow(mediaItems)
+                    return@launch
+                }
+            }
+            if (total > 0) {
+                _events.value = ExplorerEvent.ShowMessage("Moved $total item(s) to Trash.")
             } else {
                 _events.value = ExplorerEvent.ShowMessage(failure?.message ?: "Could not move to Trash.")
             }
@@ -926,6 +943,10 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(selectedKeys = emptySet()) }
     }
 
+    fun setSelectedKeys(keys: Set<String>) {
+        _uiState.update { it.copy(selectedKeys = keys) }
+    }
+
     fun openItemActions(item: ExplorerItem) {
         _uiState.update { it.copy(actionTarget = item) }
     }
@@ -946,37 +967,28 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun initiateDelete(targets: List<ExplorerItem>) {
-        val hasMediaStore = targets.any { it.sourceKind == ExplorerSourceKind.MEDIASTORE }
-        if (hasMediaStore) {
-            val context = getApplication<Application>()
-            when (val outcome = ExplorerRepository.prepareMediaStoreDelete(context, targets)) {
-                is FileHelper.DeleteOutcome.DeletedDirectly -> {
-                    _uiState.update { it.copy(selectedKeys = emptySet()) }
-                    _events.value = ExplorerEvent.ShowMessage("Deleted ${outcome.count} item(s).")
-                    refreshCurrentLocation()
-                }
-                is FileHelper.DeleteOutcome.RequiresUserConsent -> {
-                    _events.value = ExplorerEvent.RequestMediaStoreDelete(
-                        outcome.intentSender,
-                        outcome.targetIds
-                    )
-                }
-                is FileHelper.DeleteOutcome.Failed -> {
-                    _events.value = ExplorerEvent.ShowMessage(outcome.reason)
-                }
-            }
-        } else {
-            _uiState.update {
-                it.copy(
-                    showDeleteDialog = true,
-                    pendingDeleteItems = targets
-                )
-            }
+        _uiState.update {
+            it.copy(
+                showDeleteDialog = true,
+                pendingDeleteItems = targets
+            )
         }
     }
 
     fun dismissDeleteDialog() {
         _uiState.update { it.copy(showDeleteDialog = false, pendingDeleteItems = emptyList()) }
+    }
+
+    fun confirmMovePendingToTrash() {
+        val targets = _uiState.value.pendingDeleteItems
+        _uiState.update {
+            it.copy(
+                showDeleteDialog = false,
+                pendingDeleteItems = emptyList(),
+                selectedKeys = emptySet()
+            )
+        }
+        moveItemsToTrash(targets)
     }
 
     fun confirmDeleteSaf() {
@@ -989,41 +1001,19 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
             )
         }
         if (targets.isEmpty()) return
-        val context = getApplication<Application>()
-        viewModelScope.launch {
-            val directTargets = targets.filter { it.sourceKind == ExplorerSourceKind.DIRECT }
-            val safTargets = targets.filter { it.sourceKind == ExplorerSourceKind.SAF }
-            var deleted = 0
-            var failed = 0
-            if (directTargets.isNotEmpty()) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    directTargets.forEach { item ->
-                        if (DirectStorageHelper.deleteRecursive(item)) deleted++ else failed++
-                    }
-                }
-            }
-            if (safTargets.isNotEmpty()) {
-                val (d, f) = ExplorerRepository.deleteSafItems(context, safTargets)
-                deleted += d
-                failed += f
-            }
-            val msg = when {
-                deleted > 0 && failed == 0 ->
-                    if (deleted == 1) "Deleted item." else "Deleted $deleted items."
-                deleted > 0 && failed > 0 ->
-                    "Deleted $deleted item(s), $failed could not be deleted."
-                else -> "Could not delete selected item(s)."
-            }
-            _events.value = ExplorerEvent.ShowMessage(msg)
-            refreshCurrentLocation()
-        }
+        deleteItemsNow(targets)
     }
 
     fun onMediaStoreDeleteCompleted(succeeded: Boolean) {
         _uiState.update { it.copy(selectedKeys = emptySet()) }
         if (succeeded) {
             _events.value = ExplorerEvent.ShowMessage("Completed.")
-            refreshCurrentLocation()
+            viewModelScope.launch {
+                container.searchRepository.rebuildIndex()
+                refreshCategoryTotals()
+                bumpRefreshSignal()
+                refreshCurrentLocation()
+            }
         }
     }
 

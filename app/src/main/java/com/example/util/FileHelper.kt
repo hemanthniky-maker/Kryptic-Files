@@ -24,7 +24,7 @@ import java.util.UUID
 
 object FileHelper {
 
-    const val EXPORT_RELATIVE_DIR = "Movies/Kryptic Dysmantle"
+    const val EXPORT_RELATIVE_DIR = "Movies/Kryptic Files"
     private const val CACHE_INPUT_DIR = "kryptic"
     private const val CACHE_OUTPUT_DIR = "kryptic_out"
     private const val CACHE_THUMB_DIR = "kryptic/thumbs"
@@ -146,7 +146,7 @@ object FileHelper {
             @Suppress("DEPRECATION")
             val moviesDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                "Kryptic Dysmantle"
+                "Kryptic Files"
             ).apply { mkdirs() }
             val destFile = File(moviesDir, exportDisplayName)
             FileInputStream(sourceFile).use { input ->

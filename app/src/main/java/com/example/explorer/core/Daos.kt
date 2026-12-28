@@ -65,7 +65,7 @@ interface IndexedFileDao {
     @Query("SELECT * FROM indexed_files WHERE sizeBytes >= :minBytes AND isDirectory = 0 ORDER BY sizeBytes DESC")
     suspend fun getLargeFiles(minBytes: Long): List<IndexedFileEntity>
 
-    @Query("SELECT * FROM indexed_files WHERE lastModifiedMs >= :sinceMs AND isDirectory = 0 ORDER BY lastModifiedMs DESC LIMIT 120")
+    @Query("SELECT * FROM indexed_files WHERE lastModifiedMs >= :sinceMs AND isDirectory = 0 ORDER BY lastModifiedMs DESC LIMIT 500")
     suspend fun getRecentModified(sinceMs: Long): List<IndexedFileEntity>
 
     @Query("SELECT * FROM indexed_files WHERE isDirectory = 0 AND extension = '' ORDER BY lastModifiedMs DESC")

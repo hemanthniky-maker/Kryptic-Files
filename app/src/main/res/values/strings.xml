@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Kryptic Dysmantle</string>
+    <string name="app_name">Kryptic Files</string>
     <string name="brand_tagline">FORENSIC CONTAINER CLEANER</string>
     <string name="home_headline">Strip hidden\nvideo tags.</string>
     <string name="home_subtitle">Remove AIGC, Kling, C2PA, and container metadata on-device.</string>
@@ -26,12 +26,12 @@
     <string name="notification_channel_desc">Shows live progress while stripping video metadata on-device.</string>
     <string name="notification_title_processing">Cleaning video metadata</string>
     <string name="notification_title_batch">Cleaning %1$d of %2$d videos</string>
-    <string name="saved_location_label">Saved to Movies/Kryptic Dysmantle</string>
+    <string name="saved_location_label">Saved to Movies/Kryptic Files</string>
     <string name="status_clean_verified">Verified Clean</string>
     <string name="status_tags_detected">%1$d Metadata Tags Found</string>
     <string name="status_no_tags">No Container Tags Found</string>
     <string name="status_ai_tags_detected">AI / Provenance Tags Detected</string>
-    <string name="cd_app_logo">Kryptic Dysmantle logo</string>
+    <string name="cd_app_logo">Kryptic Files logo</string>
     <string name="cd_back">Go back</string>
     <string name="cd_remove_video">Remove video from queue</string>
     <string name="cd_pick_videos">Open video picker</string>

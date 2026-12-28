@@ -427,7 +427,7 @@ private fun DeleteOriginalVideoDialog(
                 )
 
                 Text(
-                    text = "Your cleaned copy is already verified and saved in Movies/Kryptic Dysmantle. You can remove the original file to keep only the clean version.",
+                    text = "Your cleaned copy is already verified and saved in Movies/Kryptic Files. You can remove the original file to keep only the clean version.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center

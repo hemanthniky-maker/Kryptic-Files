@@ -13,13 +13,17 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.krypticdismamtle.kxvrqm"
+    applicationId = "com.aistudio.krypticfiles.kxvrqm"
     minSdk = 26
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  base {
+    archivesName.set("KrypticFiles")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

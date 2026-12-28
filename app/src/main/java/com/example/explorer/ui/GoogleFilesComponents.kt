@@ -6,6 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,12 +16,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,17 +49,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +75,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.explorer.core.ExplorerFormatters
 import com.example.model.ExplorerItem
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -281,6 +299,17 @@ fun MediaThumbTile(
     }
 }
 
+data class DatePeriodTick(
+    val label: String,
+    val shortLabel: String,
+    val targetIndex: Int,
+    val fraction: Float
+)
+
+/**
+ * Compact edge-attached circular scroll handle matching Google Files with tiny month/year
+ * ticks derived strictly from periods that actually contain files in the list.
+ */
 @Composable
 fun FastScrollDatePill(
     label: String,
@@ -288,56 +317,344 @@ fun FastScrollDatePill(
     onJumpBottom: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Kept for backwards compatibility if referenced anywhere else
     if (label.isBlank()) return
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-        tonalElevation = 4.dp
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
     ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .clickable(onClick = onJumpTop)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+fun EdgeDateSlider(
+    ticks: List<DatePeriodTick>,
+    activeLabel: String,
+    scrollFraction: Float,
+    onScrubToIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (ticks.isEmpty()) return
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(scrollFraction.coerceIn(0f, 1f)) }
+    var trackHeightPx by remember { mutableFloatStateOf(1f) }
+    var previewLabel by remember { mutableStateOf(activeLabel) }
+
+    val displayFraction = if (isDragging) dragFraction else scrollFraction.coerceIn(0f, 1f)
+    val visibleTicks = remember(ticks) {
+        if (ticks.size <= 7) ticks
+        else {
+            val step = (ticks.size - 1).toFloat() / 6f
+            (0..6).map { i -> ticks[(i * step).toInt().coerceIn(0, ticks.lastIndex)] }
+                .distinctBy { it.label }
+        }
+    }
+
+    fun scrubAt(yPx: Float) {
+        val frac = (yPx / trackHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        dragFraction = frac
+        val nearest = ticks.minByOrNull { kotlin.math.abs(it.fraction - frac) } ?: ticks.first()
+        previewLabel = nearest.label
+        onScrubToIndex(nearest.targetIndex)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(68.dp)
+            .padding(vertical = 24.dp)
+            .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+            .pointerInput(ticks) {
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        isDragging = true
+                        scrubAt(offset.y)
+                    },
+                    onDragEnd = { isDragging = false },
+                    onDragCancel = { isDragging = false },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        scrubAt(change.position.y)
+                    }
+                )
+            }
+    ) {
+        // Subtle vertical timeline ticks showing ONLY periods with actual files
+        visibleTicks.forEach { tick ->
+            val yDp = with(LocalDensity.current) { (tick.fraction * trackHeightPx).toDp() }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(y = (yDp - 7.dp).coerceAtLeast(0.dp))
+                    .padding(end = 18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = tick.shortLabel,
+                    fontSize = 8.sp,
+                    lineHeight = 9.sp,
+                    fontWeight = if (isDragging && previewLabel == tick.label) FontWeight.Bold else FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                        alpha = if (isDragging) 0.9f else 0.55f
+                    ),
+                    maxLines = 1
+                )
+                Spacer(Modifier.width(3.dp))
+                Box(
+                    modifier = Modifier
+                        .size(width = 4.dp, height = 1.dp)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
+                )
+            }
+        }
+
+        // Sleek Google Files-style edge thumb + floating date pill beside it when dragging
+        val thumbYDp = with(LocalDensity.current) {
+            (displayFraction * (trackHeightPx - 36.dp.toPx()).coerceAtLeast(0f)).toDp()
+        }
         Row(
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(y = thumbYDp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onJumpTop),
-                    contentAlignment = Alignment.Center
+            if (isDragging && previewLabel.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    tonalElevation = 4.dp,
+                    modifier = Modifier.padding(end = 6.dp)
                 ) {
-                    Icon(
-                        Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = "Jump to newest",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+                    Text(
+                        text = previewLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onJumpBottom),
-                    contentAlignment = Alignment.Center
+            }
+            Surface(
+                shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+                color = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                tonalElevation = 3.dp,
+                modifier = Modifier
+                    .width(26.dp)
+                    .height(36.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
+                    val iconTint = if (isDragging) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                    Icon(
+                        Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = "Scroll dates",
+                        tint = iconTint,
+                        modifier = Modifier.size(13.dp)
+                    )
                     Icon(
                         Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Jump to oldest",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(13.dp)
                     )
                 }
             }
         }
+    }
+}
+
+/**
+ * Long-press any row in a LazyColumn and slide up/down to continuously select or deselect
+ * all items in that range, with haptic feedback and automatic edge scrolling.
+ */
+fun Modifier.dragSelectOnLongPress(
+    listState: LazyListState,
+    itemKeysByIndex: List<String?>,
+    selectedKeys: Set<String>,
+    onSelectionChange: (Set<String>) -> Unit,
+    haptics: HapticFeedback
+): Modifier = composed {
+    val currentKeys by rememberUpdatedState(itemKeysByIndex)
+    val currentSelected by rememberUpdatedState(selectedKeys)
+    val currentOnChange by rememberUpdatedState(onSelectionChange)
+    val scope = rememberCoroutineScope()
+
+    this.pointerInput(listState) {
+        var initialSelected = emptySet<String>()
+        var anchorIndex = -1
+        var addMode = true
+        var lastPointerY = 0f
+        var autoScrollJob: Job? = null
+
+        fun applyRange(targetIdx: Int) {
+            if (anchorIndex < 0 || targetIdx < 0) return
+            val lo = minOf(anchorIndex, targetIdx).coerceAtLeast(0)
+            val hi = maxOf(anchorIndex, targetIdx).coerceAtMost(currentKeys.lastIndex)
+            val next = initialSelected.toMutableSet()
+            for (i in lo..hi) {
+                val k = currentKeys.getOrNull(i) ?: continue
+                if (addMode) next.add(k) else next.remove(k)
+            }
+            currentOnChange(next)
+        }
+
+        fun indexAt(y: Float): Int? {
+            return listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { info -> y >= info.offset && y <= info.offset + info.size }
+                ?.index
+        }
+
+        detectDragGesturesAfterLongPress(
+            onDragStart = { startOffset ->
+                val hitIdx = indexAt(startOffset.y) ?: return@detectDragGesturesAfterLongPress
+                val hitKey = currentKeys.getOrNull(hitIdx) ?: return@detectDragGesturesAfterLongPress
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                initialSelected = currentSelected
+                anchorIndex = hitIdx
+                addMode = hitKey !in currentSelected
+                lastPointerY = startOffset.y
+                applyRange(hitIdx)
+
+                autoScrollJob?.cancel()
+                autoScrollJob = scope.launch {
+                    val threshold = 72.dp.toPx()
+                    while (true) {
+                        val height = listState.layoutInfo.viewportSize.height.toFloat()
+                        val delta = when {
+                            lastPointerY < threshold -> -((threshold - lastPointerY) / 3f).coerceIn(4f, 22f)
+                            lastPointerY > height - threshold -> ((lastPointerY - (height - threshold)) / 3f).coerceIn(4f, 22f)
+                            else -> 0f
+                        }
+                        if (delta != 0f) {
+                            listState.scrollBy(delta)
+                            indexAt(lastPointerY)?.let(::applyRange)
+                        }
+                        delay(16L)
+                    }
+                }
+            },
+            onDragEnd = {
+                autoScrollJob?.cancel()
+                autoScrollJob = null
+                anchorIndex = -1
+            },
+            onDragCancel = {
+                autoScrollJob?.cancel()
+                autoScrollJob = null
+                anchorIndex = -1
+            },
+            onDrag = { change, _ ->
+                if (anchorIndex < 0) return@detectDragGesturesAfterLongPress
+                change.consume()
+                lastPointerY = change.position.y
+                indexAt(change.position.y)?.let(::applyRange)
+            }
+        )
+    }
+}
+
+/**
+ * Long-press any tile in a LazyVerticalGrid and slide up/down/across to select or deselect
+ * an entire range continuously, with haptic feedback and automatic edge scrolling.
+ */
+fun Modifier.dragSelectGridOnLongPress(
+    gridState: LazyGridState,
+    itemKeysByIndex: List<String?>,
+    selectedKeys: Set<String>,
+    onSelectionChange: (Set<String>) -> Unit,
+    haptics: HapticFeedback
+): Modifier = composed {
+    val currentKeys by rememberUpdatedState(itemKeysByIndex)
+    val currentSelected by rememberUpdatedState(selectedKeys)
+    val currentOnChange by rememberUpdatedState(onSelectionChange)
+    val scope = rememberCoroutineScope()
+
+    this.pointerInput(gridState) {
+        var initialSelected = emptySet<String>()
+        var anchorIndex = -1
+        var addMode = true
+        var lastPointerY = 0f
+        var autoScrollJob: Job? = null
+
+        fun applyRange(targetIdx: Int) {
+            if (anchorIndex < 0 || targetIdx < 0) return
+            val lo = minOf(anchorIndex, targetIdx).coerceAtLeast(0)
+            val hi = maxOf(anchorIndex, targetIdx).coerceAtMost(currentKeys.lastIndex)
+            val next = initialSelected.toMutableSet()
+            for (i in lo..hi) {
+                val k = currentKeys.getOrNull(i) ?: continue
+                if (addMode) next.add(k) else next.remove(k)
+            }
+            currentOnChange(next)
+        }
+
+        fun indexAt(x: Float, y: Float): Int? {
+            return gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                x >= info.offset.x && x <= info.offset.x + info.size.width &&
+                    y >= info.offset.y && y <= info.offset.y + info.size.height
+            }?.index
+        }
+
+        detectDragGesturesAfterLongPress(
+            onDragStart = { startOffset ->
+                val hitIdx = indexAt(startOffset.x, startOffset.y) ?: return@detectDragGesturesAfterLongPress
+                val hitKey = currentKeys.getOrNull(hitIdx) ?: return@detectDragGesturesAfterLongPress
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                initialSelected = currentSelected
+                anchorIndex = hitIdx
+                addMode = hitKey !in currentSelected
+                lastPointerY = startOffset.y
+                applyRange(hitIdx)
+
+                autoScrollJob?.cancel()
+                autoScrollJob = scope.launch {
+                    val threshold = 72.dp.toPx()
+                    while (true) {
+                        val height = gridState.layoutInfo.viewportSize.height.toFloat()
+                        val delta = when {
+                            lastPointerY < threshold -> -((threshold - lastPointerY) / 3f).coerceIn(4f, 22f)
+                            lastPointerY > height - threshold -> ((lastPointerY - (height - threshold)) / 3f).coerceIn(4f, 22f)
+                            else -> 0f
+                        }
+                        if (delta != 0f) {
+                            gridState.scrollBy(delta)
+                            indexAt(gridState.layoutInfo.viewportSize.width / 2f, lastPointerY)?.let(::applyRange)
+                        }
+                        delay(16L)
+                    }
+                }
+            },
+            onDragEnd = {
+                autoScrollJob?.cancel()
+                autoScrollJob = null
+                anchorIndex = -1
+            },
+            onDragCancel = {
+                autoScrollJob?.cancel()
+                autoScrollJob = null
+                anchorIndex = -1
+            },
+            onDrag = { change, _ ->
+                if (anchorIndex < 0) return@detectDragGesturesAfterLongPress
+                change.consume()
+                lastPointerY = change.position.y
+                indexAt(change.position.x, change.position.y)?.let(::applyRange)
+            }
+        )
     }
 }
 
@@ -405,7 +722,7 @@ fun SelectionOverflowTopBar(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                     onClick = { menuOpen = false; onDeletePermanently() }
                 )
                 if (singleSelectedItem != null && onInfo != null) {
@@ -498,9 +815,8 @@ fun ApkItemRow(
                     DropdownMenuItem(text = { Text("Select") }, onClick = { menuOpen = false; onSelect() })
                     DropdownMenuItem(text = { Text("Install") }, onClick = { menuOpen = false; onInstall() })
                     DropdownMenuItem(text = { Text("Compress") }, onClick = { menuOpen = false; onCompress() })
-                    DropdownMenuItem(text = { Text("Move to Trash") }, onClick = { menuOpen = false; onTrash() })
                     DropdownMenuItem(
-                        text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                         onClick = { menuOpen = false; confirmDelete = true }
                     )
                     DropdownMenuItem(text = { Text("File info") }, onClick = { menuOpen = false; onInfo() })
@@ -510,19 +826,11 @@ fun ApkItemRow(
     }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete APK permanently?") },
-            text = { Text("Delete \"${item.name}\" permanently from storage?") },
-            confirmButton = {
-                Button(
-                    onClick = { confirmDelete = false; onDeletePermanently() },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
-            }
+        DeleteChoiceDialog(
+            title = "Delete \"${item.name}\"?",
+            onDismiss = { confirmDelete = false },
+            onMoveToTrash = { confirmDelete = false; onTrash() },
+            onDeletePermanently = { confirmDelete = false; onDeletePermanently() }
         )
     }
 }

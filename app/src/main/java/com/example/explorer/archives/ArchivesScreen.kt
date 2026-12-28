@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.core.MicroTypeBadge
+import com.example.explorer.storage.DirectSaveHelper
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,6 +83,7 @@ fun ArchivesScreen(
     initialArchiveName: String = "",
     initialCreateUris: List<Pair<Uri, String>> = emptyList(),
     onBack: () -> Unit,
+    onFilesChanged: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -159,50 +161,32 @@ fun ArchivesScreen(
         }
     }
 
-    val saveCreatedArchiveLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        val created = pendingCreatedFile
-        pendingCreatedFile = null
-        if (uri != null && created != null) {
-            scope.launch {
-                isBusy = true
-                archiveRepository.copyFileToSafUri(created, uri)
-                    .onSuccess { onShowMessage("Archive saved") }
-                    .onFailure { onShowMessage(it.message ?: "Save failed") }
-                isBusy = false
+    suspend fun extractDirectlyToLocalFolder() {
+        val archiveFile = currentFile ?: return
+        isBusy = true
+        val parentDir = DirectSaveHelper.resolveTargetDir(context, initialArchiveUri)
+        val folderStem = currentName.ifBlank { archiveFile.name }
+            .replace(Regex("""\.(tar\.gz|tgz|zip|7z|rar|tar)$""", RegexOption.IGNORE_CASE), "")
+            .ifBlank { "extracted" }
+        val destDir = DirectSaveHelper.uniqueDir(parentDir, folderStem)
+        val res = archiveRepository.extractArchive(
+            file = archiveFile,
+            destDir = destDir,
+            selectedPaths = selectedPaths,
+            password = password
+        )
+        res.onSuccess { extractedCount ->
+            val created = withContext(Dispatchers.IO) {
+                destDir.walkTopDown().filter { it.isFile }.toList()
             }
+            DirectSaveHelper.scanFiles(context, created)
+            onFilesChanged()
+            onShowMessage("Extracted $extractedCount file(s) to ${DirectSaveHelper.displayFolderName(parentDir)}/${destDir.name}")
+        }.onFailure {
+            runCatching { destDir.deleteRecursively() }
+            onShowMessage(it.message ?: "Extraction failed")
         }
-    }
-
-    val extractToFolderLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { treeUri ->
-        val archiveFile = currentFile ?: return@rememberLauncherForActivityResult
-        if (treeUri != null) {
-            scope.launch {
-                isBusy = true
-                val tempOut = File(context.cacheDir, "extract_${System.currentTimeMillis()}")
-                val res = archiveRepository.extractArchive(
-                    file = archiveFile,
-                    destDir = tempOut,
-                    selectedPaths = selectedPaths,
-                    password = password
-                )
-                res.onSuccess { extractedCount ->
-                    withContext(Dispatchers.IO) {
-                        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                        copyDirToSaf(context, tempOut, treeUri, rootDocId)
-                        tempOut.deleteRecursively()
-                    }
-                    onShowMessage("Extracted $extractedCount file(s)")
-                }.onFailure {
-                    tempOut.deleteRecursively()
-                    onShowMessage(it.message ?: "Extraction failed")
-                }
-                isBusy = false
-            }
-        }
+        isBusy = false
     }
 
     Column(
@@ -403,7 +387,7 @@ fun ArchivesScreen(
                             }
                         }
                         Button(
-                            onClick = { extractToFolderLauncher.launch(null) },
+                            onClick = { scope.launch { extractDirectlyToLocalFolder() } },
                             modifier = Modifier.testTag("archives_extract_button")
                         ) {
                             Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -480,10 +464,17 @@ fun ArchivesScreen(
                 showCreateDialog = false
                 scope.launch {
                     isBusy = true
+                    val targetDir = DirectSaveHelper.resolveTargetDir(context, createSourceUris.map { it.first })
                     archiveRepository.createArchiveFromUris(createSourceUris, options)
                         .onSuccess { outFile ->
-                            pendingCreatedFile = outFile
-                            saveCreatedArchiveLauncher.launch(outFile.name)
+                            DirectSaveHelper.copyFileToLocalDir(context, outFile, targetDir, outFile.name)
+                                .onSuccess { saved ->
+                                    runCatching { outFile.delete() }
+                                    onFilesChanged()
+                                    onShowMessage("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(targetDir)}")
+                                    if (initialCreateUris.isNotEmpty()) onBack()
+                                }
+                                .onFailure { onShowMessage(it.message ?: "Save failed") }
                         }
                         .onFailure { onShowMessage(it.message ?: "Archive creation failed") }
                     isBusy = false

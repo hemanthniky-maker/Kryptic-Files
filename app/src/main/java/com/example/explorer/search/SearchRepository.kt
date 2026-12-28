@@ -387,8 +387,8 @@ class SearchRepository(
             val raw = when (category) {
                 ExplorerCategory.LARGE -> indexedFileDao.getLargeFiles(50L * 1024L * 1024L)
                 ExplorerCategory.RECENT_MOD -> {
-                    val weekAgo = System.currentTimeMillis() - (7L * 24L * 3600L * 1000L)
-                    indexedFileDao.getRecentModified(weekAgo)
+                    val monthAgo = System.currentTimeMillis() - (30L * 24L * 3600L * 1000L)
+                    indexedFileDao.getRecentModified(monthAgo)
                 }
                 ExplorerCategory.UNKNOWN -> indexedFileDao.getUnknownFormats()
                 ExplorerCategory.IMAGES -> indexedFileDao.getAll().filter {

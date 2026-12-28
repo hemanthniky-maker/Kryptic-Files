@@ -183,7 +183,7 @@ class LanHttpServer(
         val html = """
             <!doctype html>
             <html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>
-            <title>Kryptic Dysmantle Transfer</title>
+            <title>Kryptic Files Transfer</title>
             <style>
               body{background:#080809;color:#f3f3f5;font-family:system-ui,sans-serif;max-width:640px;margin:28px auto;padding:0 16px}
               h2{color:#fda811;margin-bottom:4px}.card{background:#121316;border-radius:14px;padding:16px;margin:16px 0}
@@ -192,7 +192,7 @@ class LanHttpServer(
               .muted{color:#888;font-size:13px}
               input[type=file]{color:#ccc;margin-bottom:10px;display:block}
             </style></head><body>
-            <h2>Kryptic Dysmantle</h2>
+            <h2>Kryptic Files</h2>
             <p class='muted'>Local Wi-Fi Transfer</p>
             <div class='card'><h3>Phone &rarr; PC</h3>$rows</div>
             <div class='card'><h3>PC &rarr; Phone</h3>
