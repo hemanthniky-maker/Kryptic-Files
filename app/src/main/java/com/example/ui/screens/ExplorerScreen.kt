@@ -118,6 +118,37 @@ import com.example.model.ExplorerSourceKind
 import com.example.model.ExplorerUiState
 import com.example.model.ExplorerViewMode
 import com.example.model.PinnedFolder
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.example.explorer.core.ExplorerFormatters
+import com.example.explorer.search.CategoryTotals
+import com.example.explorer.search.ExplorerCategory
+import com.example.explorer.storage.ConflictResolution
+import com.example.explorer.storage.DirectVolumeRoot
+import com.example.explorer.storage.FileClipboard
+import com.example.explorer.storage.FileProperties
+import com.example.explorer.ui.ExplorerSubRoute
+import com.example.ui.ExplorerDashboardCounts
 import com.example.ui.components.AmbientObsidianBackdrop
 import com.example.ui.components.KrypticTabHeader
 import com.example.ui.theme.KrypticMonoStyle
@@ -163,6 +194,30 @@ fun ExplorerScreen(
     onOpenNewFolder: () -> Unit,
     onDismissNewFolder: () -> Unit,
     onConfirmNewFolder: (String) -> Unit,
+    hasFullStorageAccess: Boolean = false,
+    directVolumes: List<DirectVolumeRoot> = emptyList(),
+    categoryTotals: CategoryTotals = CategoryTotals(),
+    counts: ExplorerDashboardCounts = ExplorerDashboardCounts(),
+    clipboard: FileClipboard? = null,
+    isPasting: Boolean = false,
+    propertiesTarget: FileProperties? = null,
+    showNewTextFileDialog: Boolean = false,
+    onOpenSubRoute: (ExplorerSubRoute) -> Unit = {},
+    onRequestFullStorageAccess: () -> Unit = {},
+    onOpenDirectRoot: (DirectVolumeRoot) -> Unit = {},
+    onCopyItems: (List<ExplorerItem>) -> Unit = {},
+    onCutItems: (List<ExplorerItem>) -> Unit = {},
+    onPasteClipboard: (ConflictResolution) -> Unit = {},
+    onClearClipboard: () -> Unit = {},
+    onDuplicateItem: (ExplorerItem) -> Unit = {},
+    onMoveToTrash: (List<ExplorerItem>) -> Unit = {},
+    onCreateArchiveFromItems: (List<ExplorerItem>) -> Unit = {},
+    onShowProperties: (ExplorerItem) -> Unit = {},
+    onDismissProperties: () -> Unit = {},
+    onOpenExternally: (ExplorerItem) -> Unit = {},
+    onOpenNewTextFile: () -> Unit = {},
+    onDismissNewTextFile: () -> Unit = {},
+    onConfirmNewTextFile: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -199,13 +254,23 @@ fun ExplorerScreen(
                         title = stringResource(id = R.string.nav_explorer),
                         actions = {
                             IconButton(
-                                onClick = onConnectFolder,
-                                modifier = Modifier.testTag("explorer_header_add_folder")
+                                onClick = { onOpenSubRoute(ExplorerSubRoute.Search) },
+                                modifier = Modifier.testTag("explorer_global_search_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CreateNewFolder,
-                                    contentDescription = "Add folder",
-                                    tint = MaterialTheme.colorScheme.primary
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search all files",
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            IconButton(
+                                onClick = { onOpenSubRoute(ExplorerSubRoute.ToolsHub) },
+                                modifier = Modifier.testTag("explorer_tools_hub_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "Explorer tools",
+                                    tint = MaterialTheme.colorScheme.onBackground
                                 )
                             }
                         }
@@ -231,6 +296,7 @@ fun ExplorerScreen(
                         Text(
                             text = when (val loc = uiState.location) {
                                 ExplorerLocation.Cleaned -> "Kryptic Dysmantle"
+                                is ExplorerLocation.DirectFolder -> loc.breadcrumbs.lastOrNull()?.label ?: loc.rootName
                                 is ExplorerLocation.SafFolder -> loc.breadcrumbs.lastOrNull()?.label ?: loc.rootName
                                 ExplorerLocation.Home -> ""
                             },
@@ -308,6 +374,16 @@ fun ExplorerScreen(
 
                         if (uiState.canCreateFolderHere) {
                             IconButton(
+                                onClick = onOpenNewTextFile,
+                                modifier = Modifier.testTag("explorer_new_text_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NoteAdd,
+                                    contentDescription = "New text file",
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            IconButton(
                                 onClick = onOpenNewFolder,
                                 modifier = Modifier.testTag("explorer_new_folder_button")
                             ) {
@@ -361,17 +437,56 @@ fun ExplorerScreen(
                     )
                 }
 
+                // Persistent Clipboard Paste Bar when Copy/Cut is active inside a SAF folder
+                if (clipboard != null && uiState.canCreateFolderHere) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text(
+                                text = "${clipboard.items.size} ${clipboard.mode.name.lowercase()}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(enabled = !isPasting, onClick = { onPasteClipboard(ConflictResolution.KEEP_BOTH) }) {
+                                Text("Paste")
+                            }
+                            TextButton(enabled = !isPasting, onClick = { onPasteClipboard(ConflictResolution.REPLACE) }) {
+                                Text("Replace")
+                            }
+                            IconButton(onClick = onClearClipboard) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel clipboard", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
                 // Main Content
                 Box(modifier = Modifier.weight(1f)) {
                     when (uiState.location) {
                         ExplorerLocation.Home -> {
                             ExplorerHomeContent(
+                                hasFullStorageAccess = hasFullStorageAccess,
                                 cleanedCount = uiState.cleanedCount,
-                                pinnedFolders = uiState.pinnedFolders,
+                                directVolumes = directVolumes,
+                                categoryTotals = categoryTotals,
+                                counts = counts,
+                                onRequestFullStorageAccess = onRequestFullStorageAccess,
+                                onOpenDirectRoot = onOpenDirectRoot,
                                 onOpenCleaned = onOpenCleaned,
-                                onOpenSafRoot = onOpenSafRoot,
-                                onUnpinFolder = onUnpinFolder,
-                                onConnectFolder = onConnectFolder
+                                onOpenSubRoute = onOpenSubRoute
                             )
                         }
 
@@ -394,8 +509,8 @@ fun ExplorerScreen(
                                         icon = Icons.Rounded.FolderOpen,
                                         title = "Couldn't open folder",
                                         subtitle = uiState.errorMessage,
-                                        actionLabel = "Reconnect folder",
-                                        onAction = onConnectFolder
+                                        actionLabel = if (!hasFullStorageAccess) "Allow access" else null,
+                                        onAction = if (!hasFullStorageAccess) onRequestFullStorageAccess else null
                                     )
                                 }
 
@@ -492,8 +607,10 @@ fun ExplorerScreen(
                     ) {
                         val videoTargets = uiState.selectedVideoItems
                         val allFiles = uiState.selectedItems.filterNot { it.isDirectory }
-                        val singleSaf = uiState.selectedItems.singleOrNull()
-                            ?.takeIf { it.sourceKind == ExplorerSourceKind.SAF }
+                        val singleWritable = uiState.selectedItems.singleOrNull()
+                            ?.takeIf {
+                                it.sourceKind == ExplorerSourceKind.SAF || it.sourceKind == ExplorerSourceKind.DIRECT
+                            }
 
                         Surface(
                             shape = RoundedCornerShape(24.dp),
@@ -503,8 +620,9 @@ fun ExplorerScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
                                     .padding(horizontal = 6.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (videoTargets.size == 1) {
@@ -530,7 +648,26 @@ fun ExplorerScreen(
                                         }
                                     )
                                 }
+                                SelectionActionButton(
+                                    icon = Icons.Rounded.ContentCopy,
+                                    label = "Copy",
+                                    onClick = { onCopyItems(uiState.selectedItems) }
+                                )
+                                SelectionActionButton(
+                                    icon = Icons.Rounded.ContentCut,
+                                    label = "Cut",
+                                    onClick = { onCutItems(uiState.selectedItems) }
+                                )
                                 if (allFiles.isNotEmpty()) {
+                                    SelectionActionButton(
+                                        icon = Icons.Rounded.Archive,
+                                        label = "Zip",
+                                        onClick = {
+                                            val targets = allFiles
+                                            onClearSelection()
+                                            onCreateArchiveFromItems(targets)
+                                        }
+                                    )
                                     SelectionActionButton(
                                         icon = Icons.Rounded.Share,
                                         label = "Share",
@@ -541,15 +678,20 @@ fun ExplorerScreen(
                                         }
                                     )
                                 }
-                                if (singleSaf != null) {
+                                if (singleWritable != null) {
                                     SelectionActionButton(
                                         icon = Icons.Rounded.DriveFileRenameOutline,
                                         label = "Rename",
-                                        onClick = { onRequestRename(singleSaf) }
+                                        onClick = { onRequestRename(singleWritable) }
                                     )
                                 }
                                 SelectionActionButton(
                                     icon = Icons.Rounded.DeleteOutline,
+                                    label = "Trash",
+                                    onClick = { onMoveToTrash(uiState.selectedItems) }
+                                )
+                                SelectionActionButton(
+                                    icon = Icons.Rounded.Delete,
                                     label = "Delete",
                                     destructive = true,
                                     onClick = onRequestDeleteSelected
@@ -645,16 +787,43 @@ fun ExplorerScreen(
                         onDismissItemActions()
                         onShareUris(listOf(target.uri))
                     }
+                    SheetActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "Open with external app") {
+                        onDismissItemActions()
+                        onOpenExternally(target)
+                    }
+                    SheetActionRow(Icons.Rounded.Archive, "Compress to archive") {
+                        onDismissItemActions()
+                        onCreateArchiveFromItems(listOf(target))
+                    }
                 }
 
-                if (target.sourceKind == ExplorerSourceKind.SAF) {
+                SheetActionRow(Icons.Rounded.ContentCopy, "Copy") {
+                    onCopyItems(listOf(target))
+                }
+                SheetActionRow(Icons.Rounded.ContentCut, "Cut / Move") {
+                    onCutItems(listOf(target))
+                }
+                val isWritable = target.sourceKind == ExplorerSourceKind.SAF ||
+                    target.sourceKind == ExplorerSourceKind.DIRECT
+                if (isWritable && !target.isDirectory) {
+                    SheetActionRow(Icons.Rounded.FileCopy, "Duplicate") {
+                        onDuplicateItem(target)
+                    }
+                }
+                if (isWritable) {
                     SheetActionRow(Icons.Rounded.DriveFileRenameOutline, "Rename") {
                         onRequestRename(target)
                     }
                 }
+                SheetActionRow(Icons.Rounded.Info, "Properties") {
+                    onShowProperties(target)
+                }
+                SheetActionRow(Icons.Rounded.DeleteOutline, "Move to Trash") {
+                    onMoveToTrash(listOf(target))
+                }
                 SheetActionRow(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = "Delete",
+                    icon = Icons.Rounded.Delete,
+                    label = "Delete permanently",
                     tint = MaterialTheme.colorScheme.error
                 ) {
                     onRequestDeleteSingle(target)
@@ -721,157 +890,385 @@ fun ExplorerScreen(
             onConfirm = onConfirmNewFolder
         )
     }
+
+    // New text file dialog
+    if (showNewTextFileDialog) {
+        TextInputDialog(
+            title = "New text file",
+            initialValue = "notes.txt",
+            placeholder = "filename.txt",
+            confirmLabel = "Create",
+            onDismiss = onDismissNewTextFile,
+            onConfirm = onConfirmNewTextFile
+        )
+    }
+
+    // File properties dialog
+    propertiesTarget?.let { props ->
+        AlertDialog(
+            onDismissRequest = onDismissProperties,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text(props.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Type: ${if (props.isDirectory) "Folder (${props.childCount} items)" else props.mimeType}", style = MaterialTheme.typography.bodySmall)
+                    Text("Size: ${ExplorerFormatters.formatSize(context, props.sizeBytes)}", style = KrypticMonoStyle)
+                    Text("Modified: ${ExplorerFormatters.formatFullDate(props.lastModifiedMs)}", style = MaterialTheme.typography.bodySmall)
+                    Text("Source: ${props.sourceKind.name} (${if (props.isWritable) "writable" else "read-only"})", style = MaterialTheme.typography.bodySmall)
+                    Text("Path: ${props.path}", style = KrypticMonoStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissProperties) { Text("Close") }
+            }
+        )
+    }
 }
 
 @Composable
 private fun ExplorerHomeContent(
+    hasFullStorageAccess: Boolean,
     cleanedCount: Int,
-    pinnedFolders: List<PinnedFolder>,
+    directVolumes: List<DirectVolumeRoot>,
+    categoryTotals: CategoryTotals,
+    counts: ExplorerDashboardCounts,
+    onRequestFullStorageAccess: () -> Unit,
+    onOpenDirectRoot: (DirectVolumeRoot) -> Unit,
     onOpenCleaned: () -> Unit,
-    onOpenSafRoot: (PinnedFolder) -> Unit,
-    onUnpinFolder: (PinnedFolder) -> Unit,
-    onConnectFolder: () -> Unit
+    onOpenSubRoute: (ExplorerSubRoute) -> Unit
 ) {
+    val context = LocalContext.current
+    var collectionsMenuOpen by remember { mutableStateOf(false) }
+
+    val fmt: (Long) -> String = { bytes ->
+        if (bytes > 0L) ExplorerFormatters.formatSize(context, bytes) else "0 B"
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Text(
-                text = "Quick Access",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp)
-            )
-        }
-
-        item {
-            QuickFolderRow(
-                icon = Icons.Rounded.Movie,
-                iconTint = MaterialTheme.colorScheme.primary,
-                title = "Kryptic Dysmantle",
-                subtitle = if (cleanedCount == 0) {
-                    "Movies/Kryptic Dysmantle"
-                } else {
-                    "$cleanedCount file${if (cleanedCount == 1) "" else "s"} • Movies/Kryptic Dysmantle"
-                },
-                onClick = onOpenCleaned,
-                trailing = {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                modifier = Modifier.testTag("explorer_cleaned_folder")
-            )
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Folders",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(
-                    onClick = onConnectFolder,
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.testTag("explorer_add_folder_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CreateNewFolder,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Add folder")
-                }
-            }
-        }
-
-        if (pinnedFolders.isEmpty()) {
+        if (!hasFullStorageAccess) {
             item {
                 Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.FolderOpen,
+                            imageVector = Icons.Rounded.Storage,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                            modifier = Modifier.size(34.dp)
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
                         )
                         Text(
-                            text = "No folders added",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = "Full storage access required",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
                         )
                         Button(
-                            onClick = onConnectFolder,
+                            onClick = onRequestFullStorageAccess,
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .height(48.dp)
-                                .testTag("explorer_connect_cta")
+                                .testTag("explorer_grant_full_access_cta")
                         ) {
-                            Text("Choose Folder", fontWeight = FontWeight.Bold)
+                            Text("Allow", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
-        } else {
-            items(pinnedFolders, key = { it.treeUri.toString() }) { folder ->
-                var menuOpen by remember { mutableStateOf(false) }
-                QuickFolderRow(
-                    icon = Icons.Rounded.Folder,
-                    iconTint = MaterialTheme.colorScheme.secondary,
-                    title = folder.displayName,
-                    subtitle = "Connected folder",
-                    onClick = { onOpenSafRoot(folder) },
-                    trailing = {
-                        Box {
-                            IconButton(onClick = { menuOpen = true }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Folder options",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+        }
+
+        // Categories (2-column grid matching reference)
+        item {
+            SectionTitle("Categories")
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeGridCard(
+                        icon = Icons.Rounded.Download,
+                        title = "Downloads",
+                        subtitle = fmt(categoryTotals.downloadsBytes),
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.DOWNLOADS)) },
+                        modifier = Modifier.weight(1f).testTag("cat_downloads")
+                    )
+                    HomeGridCard(
+                        icon = Icons.Rounded.Image,
+                        title = "Images",
+                        subtitle = fmt(categoryTotals.imagesBytes),
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.IMAGES)) },
+                        modifier = Modifier.weight(1f).testTag("cat_images")
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeGridCard(
+                        icon = Icons.Rounded.Movie,
+                        title = "Videos",
+                        subtitle = fmt(categoryTotals.videosBytes),
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.VIDEOS)) },
+                        modifier = Modifier.weight(1f).testTag("cat_videos")
+                    )
+                    HomeGridCard(
+                        icon = Icons.Rounded.MusicNote,
+                        title = "Audio",
+                        subtitle = fmt(categoryTotals.audioBytes),
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.AUDIO)) },
+                        modifier = Modifier.weight(1f).testTag("cat_audio")
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeGridCard(
+                        icon = Icons.Rounded.Description,
+                        title = "Documents",
+                        subtitle = fmt(categoryTotals.documentsBytes),
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Category(ExplorerCategory.DOCUMENTS)) },
+                        modifier = Modifier.weight(1f).testTag("cat_documents")
+                    )
+                    HomeGridCard(
+                        icon = Icons.Rounded.Apps,
+                        title = "Apps",
+                        subtitle = fmt(categoryTotals.appsBytes),
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Apps) },
+                        modifier = Modifier.weight(1f).testTag("cat_apps")
+                    )
+                }
+            }
+        }
+
+        // Collections (zero favorites / bookmarks)
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SectionTitle("Collections")
+                Box {
+                    IconButton(
+                        onClick = { collectionsMenuOpen = true },
+                        modifier = Modifier.testTag("explorer_collections_menu")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "More tools",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = collectionsMenuOpen,
+                        onDismissRequest = { collectionsMenuOpen = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Storage Analyzer") },
+                            onClick = {
+                                collectionsMenuOpen = false
+                                onOpenSubRoute(ExplorerSubRoute.Analyzer)
                             }
-                            DropdownMenu(
-                                expanded = menuOpen,
-                                onDismissRequest = { menuOpen = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Remove shortcut") },
-                                    onClick = {
-                                        menuOpen = false
-                                        onUnpinFolder(folder)
-                                    }
-                                )
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Archives") },
+                            onClick = {
+                                collectionsMenuOpen = false
+                                onOpenSubRoute(ExplorerSubRoute.Archives())
                             }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Utilities") },
+                            onClick = {
+                                collectionsMenuOpen = false
+                                onOpenSubRoute(ExplorerSubRoute.Utilities)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Settings") },
+                            onClick = {
+                                collectionsMenuOpen = false
+                                onOpenSubRoute(ExplorerSubRoute.Settings)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeGridCard(
+                        icon = Icons.Rounded.Shield,
+                        title = "Cleaned",
+                        subtitle = if (cleanedCount == 0) "0 files" else "$cleanedCount files",
+                        onClick = onOpenCleaned,
+                        modifier = Modifier.weight(1f).testTag("explorer_cleaned_folder")
+                    )
+                    HomeGridCard(
+                        icon = Icons.Rounded.Lock,
+                        title = "Safe folder",
+                        subtitle = if (counts.vault > 0) "${counts.vault} locked" else null,
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Vault) },
+                        modifier = Modifier.weight(1f).testTag("collection_vault")
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeGridCard(
+                        icon = Icons.Rounded.Schedule,
+                        title = "Recent",
+                        subtitle = if (counts.recents > 0) "${counts.recents} files" else null,
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Recents) },
+                        modifier = Modifier.weight(1f).testTag("collection_recent")
+                    )
+                    HomeGridCard(
+                        icon = Icons.Rounded.DeleteOutline,
+                        title = "Trash",
+                        subtitle = if (counts.trash > 0) "${counts.trash} items" else null,
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Trash) },
+                        modifier = Modifier.weight(1f).testTag("collection_trash")
+                    )
+                }
+            }
+        }
+
+        // All storage (2-column grid matching reference)
+        item {
+            Box(modifier = Modifier.padding(top = 6.dp)) {
+                SectionTitle("All storage")
+            }
+        }
+        item {
+            val storageCards: List<@Composable (Modifier) -> Unit> = buildList {
+                directVolumes.forEach { vol ->
+                    add { mod ->
+                        val icon = when (vol.type) {
+                            "USB_OTG" -> Icons.Rounded.Usb
+                            "SD_CARD" -> Icons.Rounded.SdStorage
+                            else -> Icons.Rounded.Smartphone
+                        }
+                        val sub = if (vol.totalBytes > 0L) {
+                            "${ExplorerFormatters.formatSize(context, vol.availableBytes)} free"
+                        } else null
+                        HomeGridCard(
+                            icon = icon,
+                            title = if (vol.type == "INTERNAL") "Internal storage" else vol.label,
+                            subtitle = sub,
+                            onClick = {
+                                if (hasFullStorageAccess) {
+                                    onOpenDirectRoot(vol)
+                                } else {
+                                    onRequestFullStorageAccess()
+                                }
+                            },
+                            modifier = mod.testTag("storage_${vol.id}")
+                        )
+                    }
+                }
+                add { mod ->
+                    HomeGridCard(
+                        icon = Icons.Rounded.Storage,
+                        title = "Other storage",
+                        subtitle = "Wi-Fi · FTP · SMB",
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Transfer) },
+                        modifier = mod.testTag("storage_other")
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                storageCards.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        pair[0](Modifier.weight(1f))
+                        if (pair.size > 1) {
+                            pair[1](Modifier.weight(1f))
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.padding(start = 2.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun HomeGridCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .height(78.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -1017,6 +1414,31 @@ private fun BreadcrumbBar(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            is ExplorerLocation.DirectFolder -> {
+                itemsIndexed(location.breadcrumbs) { idx, node ->
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    val isLast = idx == location.breadcrumbs.lastIndex
+                    Text(
+                        text = node.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isLast) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !isLast) { onNavigateToBreadcrumb(idx) }
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
                     )
                 }
             }

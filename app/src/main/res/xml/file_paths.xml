@@ -6,4 +6,10 @@
     <cache-path
         name="kryptic_outputs"
         path="kryptic_out/" />
+    <external-path
+        name="external_files"
+        path="." />
+    <root-path
+        name="root_files"
+        path="." />
 </paths>

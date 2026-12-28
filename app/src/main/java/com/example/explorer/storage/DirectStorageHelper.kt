@@ -1,0 +1,290 @@
+package com.example.explorer.storage
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.os.storage.StorageManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.example.explorer.core.ExplorerFormatters
+import com.example.model.ExplorerFileType
+import com.example.model.ExplorerItem
+import com.example.model.ExplorerSourceKind
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+
+data class DirectVolumeRoot(
+    val id: String,
+    val label: String,
+    val type: String, // INTERNAL, SD_CARD, USB_OTG
+    val rootPath: String,
+    val totalBytes: Long,
+    val availableBytes: Long
+) {
+    val usedBytes: Long get() = (totalBytes - availableBytes).coerceAtLeast(0L)
+    val usedFraction: Float
+        get() = if (totalBytes > 0L) (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+object DirectStorageHelper {
+
+    fun hasFullStorageAccess(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            val read = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            val write = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            read && write
+        }
+    }
+
+    fun buildAllFilesAccessIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+        }
+    }
+
+    fun buildFallbackAllFilesAccessIntent(): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        } else {
+            Intent(Settings.ACTION_SETTINGS)
+        }
+    }
+
+    fun listDirectVolumes(context: Context): List<DirectVolumeRoot> {
+        val result = mutableListOf<DirectVolumeRoot>()
+        val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && sm != null) {
+            runCatching {
+                sm.storageVolumes.forEachIndexed { idx, vol ->
+                    val dir = vol.directory ?: return@forEachIndexed
+                    if (!dir.exists()) return@forEachIndexed
+                    val desc = vol.getDescription(context).orEmpty().ifBlank {
+                        if (vol.isPrimary) "Internal Storage" else "External ${idx + 1}"
+                    }
+                    val lower = desc.lowercase()
+                    val type = when {
+                        vol.isPrimary -> "INTERNAL"
+                        lower.contains("usb") || lower.contains("otg") -> "USB_OTG"
+                        else -> "SD_CARD"
+                    }
+                    val (total, avail) = statPath(dir.absolutePath)
+                    result += DirectVolumeRoot(
+                        id = vol.uuid ?: if (vol.isPrimary) "primary" else "vol_$idx",
+                        label = desc,
+                        type = type,
+                        rootPath = dir.absolutePath,
+                        totalBytes = total,
+                        availableBytes = avail
+                    )
+                }
+            }
+        }
+        if (result.isEmpty()) {
+            @Suppress("DEPRECATION")
+            val primary = Environment.getExternalStorageDirectory()
+            val (total, avail) = statPath(primary.absolutePath)
+            result += DirectVolumeRoot(
+                id = "primary",
+                label = "Internal Storage",
+                type = "INTERNAL",
+                rootPath = primary.absolutePath,
+                totalBytes = total,
+                availableBytes = avail
+            )
+        }
+        return result
+    }
+
+    fun listDirectory(path: String): Result<List<ExplorerItem>> = runCatching {
+        val dir = File(path)
+        require(dir.exists() && dir.isDirectory) { "Folder not found." }
+        val children = dir.listFiles() ?: throw SecurityException("Android restricts direct access to this system folder.")
+        children.map { f -> f.toExplorerItem() }
+    }
+
+    fun File.toExplorerItem(): ExplorerItem {
+        val isDir = isDirectory
+        val mime = if (isDir) "vnd.android.document/directory" else ExplorerFormatters.guessMimeType(name)
+        val type = ExplorerFileType.resolve(isDir, name, mime)
+        val badge = ExplorerFormatters.badgeOf(isDir, name, type.defaultBadge)
+        return ExplorerItem(
+            uri = Uri.fromFile(this),
+            documentId = absolutePath,
+            name = name,
+            isDirectory = isDir,
+            mimeType = mime,
+            sizeBytes = if (isDir) 0L else length(),
+            lastModifiedMs = lastModified(),
+            fileType = type,
+            extensionBadge = badge,
+            sourceKind = ExplorerSourceKind.DIRECT,
+            parentTreeUri = null
+        )
+    }
+
+    fun toShareableUri(context: Context, item: ExplorerItem): Uri {
+        return if (item.sourceKind == ExplorerSourceKind.DIRECT) {
+            runCatching {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    File(item.documentId)
+                )
+            }.getOrDefault(item.uri)
+        } else item.uri
+    }
+
+    fun createFolder(parentPath: String, name: String): Result<File> = runCatching {
+        val safe = name.trim().replace('/', '_')
+        require(safe.isNotBlank()) { "Folder name cannot be empty." }
+        val target = File(parentPath, safe)
+        require(!target.exists()) { "A file or folder with that name already exists." }
+        require(target.mkdirs()) { "Unable to create folder here." }
+        target
+    }
+
+    fun createTextFile(parentPath: String, name: String, content: String = ""): Result<File> = runCatching {
+        val safe = name.trim().replace('/', '_')
+        require(safe.isNotBlank()) { "File name cannot be empty." }
+        val target = File(parentPath, safe)
+        require(!target.exists()) { "File already exists." }
+        target.writeText(content, Charsets.UTF_8)
+        target
+    }
+
+    fun rename(item: ExplorerItem, newName: String): Result<File> = runCatching {
+        val safe = newName.trim().replace('/', '_')
+        require(safe.isNotBlank()) { "Name cannot be empty." }
+        val src = File(item.documentId)
+        val dst = File(src.parentFile, safe)
+        require(!dst.exists()) { "An item named \"$safe\" already exists." }
+        require(src.renameTo(dst)) { "Rename failed." }
+        dst
+    }
+
+    fun duplicate(item: ExplorerItem): Result<File> = runCatching {
+        val src = File(item.documentId)
+        require(src.exists() && src.isFile) { "Select a file to duplicate." }
+        val dst = uniqueFile(src.parentFile!!, src.name)
+        copyFileChunked(src, dst)
+        dst
+    }
+
+    fun copyOrMoveInto(
+        src: File,
+        destDir: File,
+        move: Boolean,
+        conflict: ConflictResolution
+    ): File {
+        require(src.exists()) { "Source missing: ${src.name}" }
+        destDir.mkdirs()
+        val candidate = File(destDir, src.name)
+        val finalTarget = when {
+            !candidate.exists() -> candidate
+            conflict == ConflictResolution.SKIP -> return candidate
+            conflict == ConflictResolution.REPLACE -> {
+                if (candidate.canonicalPath != src.canonicalPath) {
+                    candidate.deleteRecursively()
+                }
+                candidate
+            }
+            else -> uniqueFile(destDir, src.name)
+        }
+        if (move && src.renameTo(finalTarget)) return finalTarget
+        if (src.isDirectory) {
+            finalTarget.mkdirs()
+            src.listFiles()?.forEach { child ->
+                copyOrMoveInto(child, finalTarget, move = false, conflict = conflict)
+            }
+            if (move) src.deleteRecursively()
+        } else {
+            copyFileChunked(src, finalTarget)
+            if (move) src.delete()
+        }
+        return finalTarget
+    }
+
+    fun copyFromUriToDirect(
+        context: Context,
+        srcUri: Uri,
+        desiredName: String,
+        destDir: File,
+        conflict: ConflictResolution
+    ): File {
+        destDir.mkdirs()
+        val candidate = File(destDir, desiredName)
+        val finalTarget = when {
+            !candidate.exists() -> candidate
+            conflict == ConflictResolution.SKIP -> return candidate
+            conflict == ConflictResolution.REPLACE -> {
+                candidate.deleteRecursively()
+                candidate
+            }
+            else -> uniqueFile(destDir, desiredName)
+        }
+        val buf = ByteArray(64 * 1024)
+        context.contentResolver.openInputStream(srcUri)?.use { input ->
+            FileOutputStream(finalTarget).use { out ->
+                while (true) {
+                    val r = input.read(buf)
+                    if (r <= 0) break
+                    out.write(buf, 0, r)
+                }
+                out.flush()
+            }
+        } ?: error("Cannot read $desiredName")
+        return finalTarget
+    }
+
+    fun deleteRecursive(item: ExplorerItem): Boolean = runCatching {
+        val f = File(item.documentId)
+        if (!f.exists()) false else f.deleteRecursively()
+    }.getOrDefault(false)
+
+    private fun copyFileChunked(src: File, dst: File) {
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(src).use { input ->
+            FileOutputStream(dst).use { out ->
+                while (true) {
+                    val r = input.read(buf)
+                    if (r <= 0) break
+                    out.write(buf, 0, r)
+                }
+                out.flush()
+            }
+        }
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+        val base = name.substringBeforeLast('.')
+        val ext = ExplorerFormatters.extensionOf(name)
+        var counter = 1
+        while (counter < 999) {
+            val candidateName = if (ext.isNotBlank()) "$base ($counter).$ext" else "$name ($counter)"
+            val f = File(dir, candidateName)
+            if (!f.exists()) return f
+            counter++
+        }
+        return File(dir, "${System.currentTimeMillis()}_$name")
+    }
+
+    private fun statPath(path: String): Pair<Long, Long> = runCatching {
+        val stat = StatFs(path)
+        stat.totalBytes to stat.availableBytes
+    }.getOrDefault(0L to 0L)
+}

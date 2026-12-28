@@ -1,0 +1,509 @@
+package com.example.explorer.search
+
+import android.content.ContentUris
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import com.example.explorer.core.ExplorerFormatters
+import com.example.explorer.core.IndexedFileDao
+import com.example.explorer.core.IndexedFileEntity
+import com.example.explorer.core.PinnedRootDao
+import com.example.explorer.core.SearchHistoryDao
+import com.example.explorer.core.SearchHistoryEntity
+import com.example.model.ExplorerFileType
+import com.example.model.ExplorerItem
+import com.example.model.ExplorerSortField
+import com.example.model.ExplorerSourceKind
+import com.example.explorer.storage.DirectStorageHelper
+import com.example.util.FileHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+enum class SearchHiddenFilter { EXCLUDE, INCLUDE, ONLY_HIDDEN }
+
+data class SearchFilter(
+    val fileType: ExplorerFileType? = null,
+    val extension: String = "",
+    val locationPrefix: String = "",
+    val minSizeBytes: Long? = null,
+    val maxSizeBytes: Long? = null,
+    val modifiedAfterMs: Long? = null,
+    val modifiedBeforeMs: Long? = null,
+    val createdAfterMs: Long? = null,
+    val hiddenFilter: SearchHiddenFilter = SearchHiddenFilter.EXCLUDE,
+    val searchInsideText: Boolean = false,
+    val sortField: ExplorerSortField = ExplorerSortField.DATE,
+    val sortAscending: Boolean = false
+) {
+    val activeCount: Int
+        get() = listOfNotNull(
+            fileType,
+            extension.takeIf { it.isNotBlank() },
+            locationPrefix.takeIf { it.isNotBlank() },
+            minSizeBytes,
+            maxSizeBytes,
+            modifiedAfterMs,
+            modifiedBeforeMs,
+            createdAfterMs,
+            if (hiddenFilter != SearchHiddenFilter.EXCLUDE) hiddenFilter else null,
+            if (searchInsideText) true else null
+        ).size
+
+    fun summary(): String = buildList {
+        fileType?.let { add(it.name.lowercase().replaceFirstChar { c -> c.uppercase() }) }
+        if (extension.isNotBlank()) add(".$extension")
+        if (locationPrefix.isNotBlank()) add(locationPrefix)
+        minSizeBytes?.let { add(">=${it / (1024 * 1024)}MB") }
+        if (searchInsideText) add("Content")
+    }.joinToString(" · ")
+}
+
+enum class ExplorerCategory(val key: String, val label: String) {
+    IMAGES("IMAGES", "Images"),
+    VIDEOS("VIDEOS", "Videos"),
+    AUDIO("AUDIO", "Audio"),
+    DOCUMENTS("DOCUMENTS", "Docs"),
+    DOWNLOADS("DOWNLOADS", "Downloads"),
+    APKS("APKS", "APKs"),
+    ARCHIVES("ARCHIVES", "Archives"),
+    PDF("PDF", "PDF"),
+    TEXT("TEXT", "Text"),
+    SCREENSHOTS("SCREENSHOTS", "Shots"),
+    CAMERA("CAMERA", "Camera"),
+    SCREEN_REC("SCREEN_REC", "Recs"),
+    WHATSAPP("WHATSAPP", "WhatsApp"),
+    TELEGRAM("TELEGRAM", "Telegram"),
+    BLUETOOTH("BLUETOOTH", "BT"),
+    LARGE("LARGE", "Large"),
+    RECENT_MOD("RECENT_MOD", "Recent"),
+    UNKNOWN("UNKNOWN", "Unknown")
+}
+
+data class CategoryTotals(
+    val downloadsBytes: Long = 0L,
+    val imagesBytes: Long = 0L,
+    val videosBytes: Long = 0L,
+    val audioBytes: Long = 0L,
+    val documentsBytes: Long = 0L,
+    val appsBytes: Long = 0L
+)
+
+class SearchRepository(
+    private val context: Context,
+    private val indexedFileDao: IndexedFileDao,
+    private val searchHistoryDao: SearchHistoryDao,
+    private val pinnedRootDao: PinnedRootDao
+) {
+    val historyFlow: Flow<List<SearchHistoryEntity>> = searchHistoryDao.observeAll()
+    val indexedCountFlow: Flow<Int> = indexedFileDao.observeCount()
+
+    suspend fun recordSearch(query: String, filter: SearchFilter) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return
+        searchHistoryDao.upsert(
+            SearchHistoryEntity(
+                query = trimmed,
+                filterSummary = filter.summary()
+            )
+        )
+    }
+
+    suspend fun deleteHistoryItem(query: String) = searchHistoryDao.delete(query)
+    suspend fun clearHistory() = searchHistoryDao.clearAll()
+
+    suspend fun getSuggestions(prefix: String): List<String> = withContext(Dispatchers.IO) {
+        val clean = prefix.trim()
+        if (clean.length < 2) return@withContext emptyList()
+        indexedFileDao.suggestNames(clean)
+    }
+
+    /**
+     * Incrementally indexes app-owned MediaStore videos + all user-granted SAF roots
+     * without requesting any broad storage permission.
+     */
+    suspend fun rebuildIndex(maxFilesPerRoot: Int = 1500): Int = withContext(Dispatchers.IO) {
+        var total = 0
+        val batch = mutableListOf<IndexedFileEntity>()
+
+        // 1. App-owned MediaStore (Movies/Kryptic Dysmantle)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val projection = arrayOf(
+                    MediaStore.Video.Media._ID,
+                    MediaStore.Video.Media.DISPLAY_NAME,
+                    MediaStore.Video.Media.MIME_TYPE,
+                    MediaStore.Video.Media.SIZE,
+                    MediaStore.Video.Media.DATE_ADDED,
+                    MediaStore.Video.Media.DATE_MODIFIED,
+                    MediaStore.Video.Media.RELATIVE_PATH
+                )
+                context.contentResolver.query(
+                    collection, projection,
+                    "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?",
+                    arrayOf("${FileHelper.EXPORT_RELATIVE_DIR}%"),
+                    "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                    val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                    val mimeIdx = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
+                    val sizeIdx = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
+                    val addIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+                    val modIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+                    val relIdx = cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idIdx)
+                        val name = cursor.getString(nameIdx) ?: continue
+                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "video/mp4" else "video/mp4"
+                        val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                        val addedMs = if (addIdx >= 0) cursor.getLong(addIdx) * 1000L else 0L
+                        val modMs = if (modIdx >= 0) cursor.getLong(modIdx) * 1000L else addedMs
+                        val rel = if (relIdx >= 0) cursor.getString(relIdx).orEmpty() else FileHelper.EXPORT_RELATIVE_DIR
+                        val uri = ContentUris.withAppendedId(collection, id).toString()
+                        batch += IndexedFileEntity(
+                            uri = uri,
+                            documentId = id.toString(),
+                            rootTreeUri = "MEDIASTORE",
+                            folderPath = rel,
+                            name = name,
+                            extension = ExplorerFormatters.extensionOf(name),
+                            mimeType = mime,
+                            isDirectory = false,
+                            isHidden = ExplorerFormatters.isHiddenName(name),
+                            sizeBytes = size,
+                            createdAtMs = addedMs,
+                            lastModifiedMs = modMs,
+                            category = ExplorerFormatters.categorizeFile(name, mime, rel, false),
+                            sourceKind = "MEDIASTORE"
+                        )
+                    }
+                }
+            }
+        }
+        indexedFileDao.deleteByRoot("MEDIASTORE")
+        if (batch.isNotEmpty()) {
+            indexedFileDao.upsertAll(batch)
+            total += batch.size
+            batch.clear()
+        }
+
+        // 2. Direct full-storage volumes when All Files Access is granted
+        if (DirectStorageHelper.hasFullStorageAccess(context)) {
+            val directVolumes = DirectStorageHelper.listDirectVolumes(context)
+            for (vol in directVolumes) {
+                val rootFile = File(vol.rootPath)
+                if (!rootFile.exists() || !rootFile.isDirectory) continue
+                val directItems = mutableListOf<IndexedFileEntity>()
+                walkDirectDir(
+                    dir = rootFile,
+                    rootKey = "DIRECT:${vol.rootPath}",
+                    folderPath = vol.label,
+                    depth = 0,
+                    maxDepth = 6,
+                    maxCount = 4500,
+                    out = directItems
+                )
+                indexedFileDao.deleteByRoot("DIRECT:${vol.rootPath}")
+                if (directItems.isNotEmpty()) {
+                    indexedFileDao.upsertAll(directItems)
+                    total += directItems.size
+                }
+            }
+        }
+
+        // 3. All persisted SAF roots (optional secondary / OTG shortcuts)
+        val roots = pinnedRootDao.getAll()
+        for (root in roots) {
+            val treeUri = runCatching { Uri.parse(root.treeUri) }.getOrNull() ?: continue
+            val rootItems = mutableListOf<IndexedFileEntity>()
+            walkSafTree(
+                treeUri = treeUri,
+                parentDocId = root.rootDocumentId,
+                folderPath = root.displayName,
+                depth = 0,
+                maxDepth = 5,
+                maxCount = maxFilesPerRoot,
+                out = rootItems
+            )
+            indexedFileDao.deleteByRoot(root.treeUri)
+            if (rootItems.isNotEmpty()) {
+                indexedFileDao.upsertAll(rootItems)
+                total += rootItems.size
+            }
+        }
+        total
+    }
+
+    private fun walkDirectDir(
+        dir: File,
+        rootKey: String,
+        folderPath: String,
+        depth: Int,
+        maxDepth: Int,
+        maxCount: Int,
+        out: MutableList<IndexedFileEntity>
+    ) {
+        if (depth > maxDepth || out.size >= maxCount) return
+        val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+        val subDirs = mutableListOf<Pair<File, String>>()
+        for (child in children) {
+            if (out.size >= maxCount) break
+            val name = child.name
+            val isDir = child.isDirectory
+            val mime = if (isDir) "vnd.android.document/directory" else ExplorerFormatters.guessMimeType(name)
+            val modMs = child.lastModified()
+            out += IndexedFileEntity(
+                uri = Uri.fromFile(child).toString(),
+                documentId = child.absolutePath,
+                rootTreeUri = rootKey,
+                folderPath = folderPath,
+                name = name,
+                extension = if (isDir) "" else ExplorerFormatters.extensionOf(name),
+                mimeType = mime,
+                isDirectory = isDir,
+                isHidden = ExplorerFormatters.isHiddenName(name),
+                sizeBytes = if (isDir) 0L else child.length(),
+                createdAtMs = modMs,
+                lastModifiedMs = modMs,
+                category = ExplorerFormatters.categorizeFile(name, mime, folderPath, isDir),
+                sourceKind = "DIRECT"
+            )
+            if (isDir) {
+                val lower = "${folderPath}/${name}".lowercase(Locale.US)
+                if (!lower.endsWith("android/data") && !lower.endsWith("android/obb")) {
+                    subDirs += child to "$folderPath/$name"
+                }
+            }
+        }
+        for ((sub, subPath) in subDirs) {
+            if (out.size >= maxCount) break
+            walkDirectDir(sub, rootKey, subPath, depth + 1, maxDepth, maxCount, out)
+        }
+    }
+
+    private fun walkSafTree(
+        treeUri: Uri,
+        parentDocId: String,
+        folderPath: String,
+        depth: Int,
+        maxDepth: Int,
+        maxCount: Int,
+        out: MutableList<IndexedFileEntity>
+    ) {
+        if (depth > maxDepth || out.size >= maxCount) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+        val subDirs = mutableListOf<Pair<String, String>>()
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                while (cursor.moveToNext() && out.size < maxCount) {
+                    val docId = if (idIdx >= 0) cursor.getString(idIdx) ?: continue else continue
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: continue else continue
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val modMs = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val resolvedMime = if (isDir) mime else mime.ifBlank { ExplorerFormatters.guessMimeType(name) }
+
+                    out += IndexedFileEntity(
+                        uri = docUri.toString(),
+                        documentId = docId,
+                        rootTreeUri = treeUri.toString(),
+                        folderPath = folderPath,
+                        name = name,
+                        extension = if (isDir) "" else ExplorerFormatters.extensionOf(name),
+                        mimeType = resolvedMime,
+                        isDirectory = isDir,
+                        isHidden = ExplorerFormatters.isHiddenName(name),
+                        sizeBytes = size,
+                        createdAtMs = modMs,
+                        lastModifiedMs = modMs,
+                        category = ExplorerFormatters.categorizeFile(name, resolvedMime, folderPath, isDir),
+                        sourceKind = "SAF"
+                    )
+                    if (isDir) {
+                        subDirs += docId to "$folderPath/$name"
+                    }
+                }
+            }
+        }
+        subDirs.forEach { (dirId, dirPath) ->
+            if (out.size < maxCount) {
+                walkSafTree(treeUri, dirId, dirPath, depth + 1, maxDepth, maxCount, out)
+            }
+        }
+    }
+
+    suspend fun loadCategoryItems(category: ExplorerCategory, showHidden: Boolean): List<ExplorerItem> =
+        withContext(Dispatchers.IO) {
+            val raw = when (category) {
+                ExplorerCategory.LARGE -> indexedFileDao.getLargeFiles(50L * 1024L * 1024L)
+                ExplorerCategory.RECENT_MOD -> {
+                    val weekAgo = System.currentTimeMillis() - (7L * 24L * 3600L * 1000L)
+                    indexedFileDao.getRecentModified(weekAgo)
+                }
+                ExplorerCategory.UNKNOWN -> indexedFileDao.getUnknownFormats()
+                ExplorerCategory.IMAGES -> indexedFileDao.getAll().filter {
+                    it.category in setOf("IMAGES", "SCREENSHOTS", "CAMERA")
+                }
+                ExplorerCategory.VIDEOS -> indexedFileDao.getAll().filter {
+                    it.category in setOf("VIDEOS", "SCREEN_REC")
+                }
+                ExplorerCategory.DOCUMENTS -> indexedFileDao.getAll().filter {
+                    it.category in setOf("DOCUMENTS", "PDF", "TEXT")
+                }
+                else -> indexedFileDao.getByCategory(category.key)
+            }
+            raw.filter { showHidden || !it.isHidden }.map { it.toExplorerItem() }
+        }
+
+    suspend fun loadCategoryTotals(): CategoryTotals = withContext(Dispatchers.IO) {
+        val files = indexedFileDao.getAll().filter { !it.isDirectory }
+        var downloads = 0L
+        var images = 0L
+        var videos = 0L
+        var audio = 0L
+        var documents = 0L
+        var apks = 0L
+        for (f in files) {
+            when (f.category) {
+                "DOWNLOADS" -> downloads += f.sizeBytes
+                "IMAGES", "SCREENSHOTS", "CAMERA" -> images += f.sizeBytes
+                "VIDEOS", "SCREEN_REC" -> videos += f.sizeBytes
+                "AUDIO" -> audio += f.sizeBytes
+                "DOCUMENTS", "PDF", "TEXT" -> documents += f.sizeBytes
+                "APKS" -> apks += f.sizeBytes
+            }
+            if (f.category != "DOWNLOADS" && f.folderPath.contains("download", ignoreCase = true)) {
+                downloads += f.sizeBytes
+            }
+        }
+        CategoryTotals(
+            downloadsBytes = downloads,
+            imagesBytes = images,
+            videosBytes = videos,
+            audioBytes = audio,
+            documentsBytes = documents,
+            appsBytes = apks
+        )
+    }
+
+    suspend fun search(rawQuery: String, filter: SearchFilter): List<ExplorerItem> =
+        withContext(Dispatchers.IO) {
+            val tokens = rawQuery.trim().lowercase(Locale.US)
+                .split(Regex("\\s+"))
+                .filter { it.isNotBlank() }
+            val all = indexedFileDao.getAll()
+
+            val matched = all.filter { entity ->
+                // Hidden filter
+                when (filter.hiddenFilter) {
+                    SearchHiddenFilter.EXCLUDE -> if (entity.isHidden) return@filter false
+                    SearchHiddenFilter.ONLY_HIDDEN -> if (!entity.isHidden) return@filter false
+                    SearchHiddenFilter.INCLUDE -> {}
+                }
+
+                // Structural filters
+                if (filter.extension.isNotBlank() &&
+                    !entity.extension.equals(filter.extension.trimStart('.'), ignoreCase = true)
+                ) return@filter false
+
+                if (filter.locationPrefix.isNotBlank() &&
+                    !entity.folderPath.contains(filter.locationPrefix, ignoreCase = true)
+                ) return@filter false
+
+                if (filter.minSizeBytes != null && entity.sizeBytes < filter.minSizeBytes) return@filter false
+                if (filter.maxSizeBytes != null && entity.sizeBytes > filter.maxSizeBytes) return@filter false
+                if (filter.modifiedAfterMs != null && entity.lastModifiedMs < filter.modifiedAfterMs) return@filter false
+                if (filter.modifiedBeforeMs != null && entity.lastModifiedMs > filter.modifiedBeforeMs) return@filter false
+                if (filter.createdAfterMs != null && entity.createdAtMs < filter.createdAfterMs) return@filter false
+
+                if (filter.fileType != null) {
+                    val itemType = ExplorerFileType.resolve(entity.isDirectory, entity.name, entity.mimeType)
+                    if (itemType != filter.fileType) return@filter false
+                }
+
+                if (tokens.isEmpty()) return@filter true
+
+                val haystack = "${entity.name} ${entity.extension} ${entity.folderPath}".lowercase(Locale.US)
+                val nameMatch = tokens.all { token -> haystack.contains(token) }
+                if (nameMatch) return@filter true
+
+                if (filter.searchInsideText && !entity.isDirectory && entity.sizeBytes in 1..(2 * 1024 * 1024L)) {
+                    val ext = entity.extension
+                    if (ext in ExplorerFormatters.textExts || ext in ExplorerFormatters.codeExts) {
+                        return@filter contentContainsAllTokens(Uri.parse(entity.uri), tokens)
+                    }
+                }
+                false
+            }
+
+            val items = matched.map { it.toExplorerItem() }
+            sortItems(items, filter.sortField, filter.sortAscending)
+        }
+
+    private fun contentContainsAllTokens(uri: Uri, tokens: List<String>): Boolean {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                val text = reader.readText().take(256 * 1024).lowercase(Locale.US)
+                tokens.all { text.contains(it) }
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    private fun sortItems(
+        items: List<ExplorerItem>,
+        field: ExplorerSortField,
+        asc: Boolean
+    ): List<ExplorerItem> {
+        val comparator = when (field) {
+            ExplorerSortField.NAME -> compareBy<ExplorerItem> { it.name.lowercase(Locale.US) }
+            ExplorerSortField.DATE -> compareBy<ExplorerItem> { it.lastModifiedMs }
+            ExplorerSortField.SIZE -> compareBy<ExplorerItem> { it.sizeBytes }
+            ExplorerSortField.TYPE -> compareBy<ExplorerItem> { it.extensionBadge }
+        }
+        val finalComp = if (asc) comparator else comparator.reversed()
+        return items.sortedWith(compareByDescending<ExplorerItem> { it.isDirectory }.then(finalComp))
+    }
+
+    private fun IndexedFileEntity.toExplorerItem(): ExplorerItem {
+        val type = ExplorerFileType.resolve(isDirectory, name, mimeType)
+        val badge = ExplorerFormatters.badgeOf(isDirectory, name, type.defaultBadge)
+        val src = when (sourceKind) {
+            "MEDIASTORE" -> ExplorerSourceKind.MEDIASTORE
+            "DIRECT" -> ExplorerSourceKind.DIRECT
+            else -> ExplorerSourceKind.SAF
+        }
+        return ExplorerItem(
+            uri = Uri.parse(uri),
+            documentId = documentId,
+            name = name,
+            isDirectory = isDirectory,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            lastModifiedMs = lastModifiedMs,
+            fileType = type,
+            extensionBadge = badge,
+            sourceKind = src,
+            parentTreeUri = if (rootTreeUri != "MEDIASTORE" && !rootTreeUri.startsWith("DIRECT:")) Uri.parse(rootTreeUri) else null
+        )
+    }
+}

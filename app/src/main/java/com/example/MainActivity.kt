@@ -7,7 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -48,6 +48,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -85,6 +89,29 @@ import com.example.ui.screens.ProcessingScreen
 import com.example.ui.screens.ResultScreen
 import com.example.ui.theme.KrypticDysmantleTheme
 import com.example.util.FileHelper
+import com.example.explorer.analyzer.AnalyzerScreen
+import com.example.explorer.applications.AppsScreen
+import com.example.explorer.archives.ArchivesScreen
+import com.example.explorer.search.SearchScreen
+import com.example.explorer.security.VaultScreen
+import com.example.explorer.settings.SettingsScreen
+import com.example.explorer.storage.DirectStorageHelper
+import com.example.explorer.transfer.TransferScreen
+import com.example.explorer.ui.BookmarksListScreen
+import com.example.explorer.ui.CategoryItemsScreen
+import com.example.explorer.ui.ExplorerSubRoute
+import com.example.explorer.ui.ExplorerToolsHubScreen
+import com.example.explorer.ui.RecentsScreen
+import com.example.explorer.ui.TrashScreen
+import com.example.explorer.ui.isFullScreen
+import com.example.explorer.utilities.UtilitiesScreen
+import com.example.explorer.viewers.ApkPreviewScreen
+import com.example.explorer.viewers.AudioPlayerScreen
+import com.example.explorer.viewers.DocumentViewerScreen
+import com.example.explorer.viewers.ImageViewerScreen
+import com.example.explorer.viewers.VideoPlayerScreen
+import com.example.model.ExplorerFileType
+import com.example.model.ExplorerItem
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
@@ -132,7 +159,7 @@ private val rootTabItems = listOf(
     )
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
     private val explorerViewModel: ExplorerViewModel by viewModels()
@@ -175,6 +202,28 @@ private fun KrypticApp(
 
     val explorerState by explorerViewModel.uiState.collectAsStateWithLifecycle()
     val explorerEvent by explorerViewModel.events.collectAsStateWithLifecycle()
+    val explorerSubRoute by explorerViewModel.subRoute.collectAsStateWithLifecycle()
+    val explorerHasFullAccess by explorerViewModel.hasFullStorageAccess.collectAsStateWithLifecycle()
+    val explorerDirectVolumes by explorerViewModel.directVolumes.collectAsStateWithLifecycle()
+    val explorerCategoryTotals by explorerViewModel.categoryTotals.collectAsStateWithLifecycle()
+    val explorerCounts by explorerViewModel.counts.collectAsStateWithLifecycle()
+    val explorerClipboard by explorerViewModel.clipboard.collectAsStateWithLifecycle()
+    val explorerIsPasting by explorerViewModel.isPasting.collectAsStateWithLifecycle()
+    val explorerProperties by explorerViewModel.propertiesTarget.collectAsStateWithLifecycle()
+    val explorerShowNewText by explorerViewModel.showNewTextFileDialog.collectAsStateWithLifecycle()
+    val explorerShowHidden by explorerViewModel.showHidden.collectAsStateWithLifecycle()
+    val explorerOpenInternally by explorerViewModel.openInternally.collectAsStateWithLifecycle()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                explorerViewModel.refreshStorageAccess()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
     val editorFilmstrips by editorViewModel.filmstrips.collectAsStateWithLifecycle()
@@ -184,7 +233,8 @@ private fun KrypticApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: KrypticRoutes.EXPLORER
     val isEditorActiveWorkspace = currentRoute == KrypticRoutes.EDITOR && editorState.project != null
-    val showBottomBar = currentRoute in KrypticRoutes.rootTabs && !isEditorActiveWorkspace
+    val isExplorerFullScreen = currentRoute == KrypticRoutes.EXPLORER && explorerSubRoute.isFullScreen()
+    val showBottomBar = currentRoute in KrypticRoutes.rootTabs && !isEditorActiveWorkspace && !isExplorerFullScreen
 
     var pendingStartAfterPermission by remember { mutableStateOf(false) }
     var pendingDeleteIds by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -204,7 +254,41 @@ private fun KrypticApp(
         }
     }
 
-    // SAF folder picker (zero broad storage permissions)
+    // Full storage access launchers (Android 11+ All Files Access / Android 10- R/W)
+    val allFilesAccessLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        explorerViewModel.refreshStorageAccess()
+    }
+
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        explorerViewModel.refreshStorageAccess()
+    }
+
+    fun requestFullStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                allFilesAccessLauncher.launch(DirectStorageHelper.buildAllFilesAccessIntent(context))
+            }.onFailure {
+                runCatching {
+                    allFilesAccessLauncher.launch(DirectStorageHelper.buildFallbackAllFilesAccessIntent())
+                }.onFailure {
+                    viewModel.notifyMessage("Open App Settings to grant All files access.")
+                }
+            }
+        } else {
+            legacyStoragePermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
+    }
+
+    // SAF folder picker (kept as optional fallback)
     val safFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
@@ -576,81 +660,351 @@ private fun KrypticApp(
             }
         ) {
             composable(KrypticRoutes.EXPLORER) {
-                ExplorerScreen(
-                    uiState = explorerState,
-                    displayedItems = displayedExplorerItems,
-                    onConnectFolder = { safFolderLauncher.launch(null) },
-                    onOpenHome = explorerViewModel::openHome,
-                    onOpenCleaned = explorerViewModel::openCleaned,
-                    onOpenSafRoot = explorerViewModel::openSafRoot,
-                    onUnpinFolder = explorerViewModel::unpinFolder,
-                    onOpenSubfolder = explorerViewModel::openSubfolder,
-                    onNavigateToBreadcrumb = explorerViewModel::navigateToBreadcrumb,
-                    onNavigateUp = explorerViewModel::navigateUp,
-                    onToggleViewMode = explorerViewModel::toggleViewMode,
-                    onSetSearchOpen = explorerViewModel::setSearchOpen,
-                    onSearchQueryChange = explorerViewModel::onSearchQueryChange,
-                    onSetSort = explorerViewModel::setSort,
-                    onToggleSelect = explorerViewModel::toggleSelection,
-                    onEnterSelection = explorerViewModel::enterSelection,
-                    onSelectAll = explorerViewModel::selectAll,
-                    onClearSelection = explorerViewModel::clearSelection,
-                    onOpenItem = { item ->
-                        runCatching {
-                            val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(item.uri, item.mimeType.ifBlank { "*/*" })
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(openIntent)
-                        }.onFailure {
-                            explorerViewModel.openItemActions(item)
+                fun shareableUriFor(uri: Uri): Uri {
+                    if (uri.scheme != "file") return uri
+                    val match = displayedExplorerItems.firstOrNull { it.uri == uri }
+                    if (match != null) return DirectStorageHelper.toShareableUri(context, match)
+                    val path = uri.path ?: return uri
+                    return runCatching {
+                        androidx.core.content.FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            java.io.File(path)
+                        )
+                    }.getOrDefault(uri)
+                }
+
+                fun openExternally(uri: Uri, mime: String) {
+                    runCatching {
+                        val safeUri = shareableUriFor(uri)
+                        val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(safeUri, mime.ifBlank { "*/*" })
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                    },
-                    onOpenItemActions = explorerViewModel::openItemActions,
-                    onDismissItemActions = explorerViewModel::dismissItemActions,
-                    onSendToEditor = { uri ->
-                        editorViewModel.openOrAddClips(listOf(uri))
-                        navigateToRootTab(KrypticRoutes.EDITOR)
-                    },
-                    onSendToDismantle = { uris ->
-                        viewModel.onVideosPicked(uris, append = false)
-                    },
-                    onShareUris = { uris ->
-                        runCatching {
-                            val shareIntent = if (uris.size == 1) {
-                                val first = displayedExplorerItems.firstOrNull { it.uri == uris.first() }
-                                Intent.createChooser(
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = first?.mimeType?.ifBlank { "*/*" } ?: "*/*"
-                                        putExtra(Intent.EXTRA_STREAM, uris.first())
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    },
-                                    "Share file"
-                                )
-                            } else {
-                                Intent.createChooser(
-                                    Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                                        type = "*/*"
-                                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    },
-                                    "Share files"
-                                )
-                            }
-                            context.startActivity(shareIntent)
+                        context.startActivity(openIntent)
+                    }.onFailure {
+                        viewModel.notifyMessage("No app available to open this file.")
+                    }
+                }
+
+                fun shareUrisHelper(uris: List<Uri>) {
+                    runCatching {
+                        val safeUris = uris.map(::shareableUriFor)
+                        val shareIntent = if (safeUris.size == 1) {
+                            val first = displayedExplorerItems.firstOrNull { it.uri == uris.first() }
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = first?.mimeType?.ifBlank { "*/*" } ?: "*/*"
+                                    putExtra(Intent.EXTRA_STREAM, safeUris.first())
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                },
+                                "Share file"
+                            )
+                        } else {
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                    type = "*/*"
+                                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(safeUris))
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                },
+                                "Share files"
+                            )
                         }
-                    },
-                    onRequestDeleteSingle = explorerViewModel::requestDeleteSingle,
-                    onRequestDeleteSelected = explorerViewModel::requestDeleteSelected,
-                    onDismissDeleteDialog = explorerViewModel::dismissDeleteDialog,
-                    onConfirmDeleteSaf = explorerViewModel::confirmDeleteSaf,
-                    onRequestRename = explorerViewModel::requestRename,
-                    onDismissRenameDialog = explorerViewModel::dismissRenameDialog,
-                    onConfirmRename = explorerViewModel::confirmRename,
-                    onOpenNewFolder = explorerViewModel::openNewFolderDialog,
-                    onDismissNewFolder = explorerViewModel::dismissNewFolderDialog,
-                    onConfirmNewFolder = explorerViewModel::confirmCreateFolder
-                )
+                        context.startActivity(shareIntent)
+                    }
+                }
+
+                fun openExplorerItem(item: ExplorerItem) {
+                    if (item.isDirectory) {
+                        explorerViewModel.openSubfolder(item)
+                        return
+                    }
+                    explorerViewModel.recordRecentOpen(item)
+                    if (!explorerOpenInternally) {
+                        openExternally(item.uri, item.mimeType)
+                        return
+                    }
+                    when (item.fileType) {
+                        ExplorerFileType.IMAGE -> {
+                            val imgs = displayedExplorerItems.filter { it.isImage }.ifEmpty { listOf(item) }
+                            val idx = imgs.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0)
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.ImageViewer(imgs, idx))
+                        }
+                        ExplorerFileType.VIDEO -> {
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.VideoPlayer(item.uri, item.name))
+                        }
+                        ExplorerFileType.AUDIO -> {
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.AudioPlayer(item.uri, item.name))
+                        }
+                        ExplorerFileType.DOCUMENT -> {
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.DocumentViewer(item.uri, item.name, item.mimeType))
+                        }
+                        ExplorerFileType.APK -> {
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.ApkPreview(item.uri, item.name))
+                        }
+                        ExplorerFileType.ARCHIVE -> {
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.Archives(initialUri = item.uri, initialName = item.name))
+                        }
+                        else -> openExternally(item.uri, item.mimeType)
+                    }
+                }
+
+                val c = explorerViewModel.container
+                when (val sub = explorerSubRoute) {
+                    ExplorerSubRoute.None -> {
+                        ExplorerScreen(
+                            uiState = explorerState,
+                            displayedItems = displayedExplorerItems,
+                            onConnectFolder = { safFolderLauncher.launch(null) },
+                            onOpenHome = explorerViewModel::openHome,
+                            onOpenCleaned = explorerViewModel::openCleaned,
+                            onOpenSafRoot = explorerViewModel::openSafRoot,
+                            onUnpinFolder = explorerViewModel::unpinFolder,
+                            onOpenSubfolder = explorerViewModel::openSubfolder,
+                            onNavigateToBreadcrumb = explorerViewModel::navigateToBreadcrumb,
+                            onNavigateUp = explorerViewModel::navigateUp,
+                            onToggleViewMode = explorerViewModel::toggleViewMode,
+                            onSetSearchOpen = explorerViewModel::setSearchOpen,
+                            onSearchQueryChange = explorerViewModel::onSearchQueryChange,
+                            onSetSort = explorerViewModel::setSort,
+                            onToggleSelect = explorerViewModel::toggleSelection,
+                            onEnterSelection = explorerViewModel::enterSelection,
+                            onSelectAll = explorerViewModel::selectAll,
+                            onClearSelection = explorerViewModel::clearSelection,
+                            onOpenItem = ::openExplorerItem,
+                            onOpenItemActions = explorerViewModel::openItemActions,
+                            onDismissItemActions = explorerViewModel::dismissItemActions,
+                            onSendToEditor = { uri ->
+                                editorViewModel.openOrAddClips(listOf(uri))
+                                navigateToRootTab(KrypticRoutes.EDITOR)
+                            },
+                            onSendToDismantle = { uris ->
+                                viewModel.onVideosPicked(uris, append = false)
+                            },
+                            onShareUris = ::shareUrisHelper,
+                            onRequestDeleteSingle = explorerViewModel::requestDeleteSingle,
+                            onRequestDeleteSelected = explorerViewModel::requestDeleteSelected,
+                            onDismissDeleteDialog = explorerViewModel::dismissDeleteDialog,
+                            onConfirmDeleteSaf = explorerViewModel::confirmDeleteSaf,
+                            onRequestRename = explorerViewModel::requestRename,
+                            onDismissRenameDialog = explorerViewModel::dismissRenameDialog,
+                            onConfirmRename = explorerViewModel::confirmRename,
+                            onOpenNewFolder = explorerViewModel::openNewFolderDialog,
+                            onDismissNewFolder = explorerViewModel::dismissNewFolderDialog,
+                            onConfirmNewFolder = explorerViewModel::confirmCreateFolder,
+                            hasFullStorageAccess = explorerHasFullAccess,
+                            directVolumes = explorerDirectVolumes,
+                            categoryTotals = explorerCategoryTotals,
+                            counts = explorerCounts,
+                            clipboard = explorerClipboard,
+                            isPasting = explorerIsPasting,
+                            propertiesTarget = explorerProperties,
+                            showNewTextFileDialog = explorerShowNewText,
+                            onOpenSubRoute = explorerViewModel::openSubRoute,
+                            onRequestFullStorageAccess = ::requestFullStorageAccess,
+                            onOpenDirectRoot = explorerViewModel::openDirectRoot,
+                            onCopyItems = explorerViewModel::copyItems,
+                            onCutItems = explorerViewModel::cutItems,
+                            onPasteClipboard = explorerViewModel::pasteClipboard,
+                            onClearClipboard = explorerViewModel::clearClipboard,
+                            onDuplicateItem = explorerViewModel::duplicateItem,
+                            onMoveToTrash = explorerViewModel::moveItemsToTrash,
+                            onCreateArchiveFromItems = { items ->
+                                explorerViewModel.openSubRoute(
+                                    ExplorerSubRoute.Archives(createUris = items.map { it.uri to it.name })
+                                )
+                            },
+                            onShowProperties = explorerViewModel::showProperties,
+                            onDismissProperties = explorerViewModel::dismissProperties,
+                            onOpenExternally = { openExternally(it.uri, it.mimeType) },
+                            onOpenNewTextFile = explorerViewModel::openNewTextFileDialog,
+                            onDismissNewTextFile = explorerViewModel::dismissNewTextFileDialog,
+                            onConfirmNewTextFile = explorerViewModel::confirmCreateTextFile
+                        )
+                    }
+
+                    ExplorerSubRoute.ToolsHub -> ExplorerToolsHubScreen(
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onOpenRoute = explorerViewModel::openSubRoute
+                    )
+
+                    ExplorerSubRoute.Search -> SearchScreen(
+                        searchRepository = c.searchRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onOpenItem = ::openExplorerItem,
+                        onOpenItemActions = {
+                            explorerViewModel.backFromSubRoute()
+                            explorerViewModel.openItemActions(it)
+                        },
+                        onShowMessage = viewModel::notifyMessage
+                    )
+
+                    is ExplorerSubRoute.Category -> CategoryItemsScreen(
+                        category = sub.category,
+                        searchRepository = c.searchRepository,
+                        showHidden = explorerShowHidden,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onOpenItem = ::openExplorerItem,
+                        onOpenItemActions = {
+                            explorerViewModel.backFromSubRoute()
+                            explorerViewModel.openItemActions(it)
+                        }
+                    )
+
+                    ExplorerSubRoute.Favorites -> BookmarksListScreen(
+                        title = "Favorites",
+                        kind = "FAVORITE",
+                        storageRepository = c.storageRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onOpenItem = ::openExplorerItem
+                    )
+
+                    ExplorerSubRoute.Bookmarks -> BookmarksListScreen(
+                        title = "Bookmarks",
+                        kind = "BOOKMARK",
+                        storageRepository = c.storageRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onOpenItem = ::openExplorerItem
+                    )
+
+                    ExplorerSubRoute.Recents -> RecentsScreen(
+                        storageRepository = c.storageRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onOpenItem = ::openExplorerItem
+                    )
+
+                    ExplorerSubRoute.Trash -> TrashScreen(
+                        storageRepository = c.storageRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onShowMessage = viewModel::notifyMessage
+                    )
+
+                    ExplorerSubRoute.Analyzer -> AnalyzerScreen(
+                        analyzerRepository = c.analyzerRepository,
+                        searchRepository = c.searchRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onOpenItem = ::openExplorerItem,
+                        onShowMessage = viewModel::notifyMessage
+                    )
+
+                    is ExplorerSubRoute.Archives -> ArchivesScreen(
+                        archiveRepository = c.archiveRepository,
+                        initialArchiveUri = sub.initialUri,
+                        initialArchiveName = sub.initialName,
+                        initialCreateUris = sub.createUris,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onShowMessage = viewModel::notifyMessage
+                    )
+
+                    ExplorerSubRoute.Transfer -> TransferScreen(
+                        lanHttpServer = c.lanHttpServer,
+                        remoteClientRepository = c.remoteClientRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onShowMessage = viewModel::notifyMessage
+                    )
+
+                    ExplorerSubRoute.Apps -> AppsScreen(
+                        appsRepository = c.appsRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onInspectApkUri = { uri, name ->
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.ApkPreview(uri, name))
+                        },
+                        onShowMessage = viewModel::notifyMessage
+                    )
+
+                    ExplorerSubRoute.Vault -> VaultScreen(
+                        vaultRepository = c.vaultRepository,
+                        settingsRepository = c.settingsRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onPreviewDecrypted = { uri, name, mime ->
+                            val type = ExplorerFileType.resolve(false, name, mime)
+                            when (type) {
+                                ExplorerFileType.IMAGE -> explorerViewModel.openSubRoute(
+                                    ExplorerSubRoute.ImageViewer(
+                                        listOf(
+                                            ExplorerItem(
+                                                uri = uri,
+                                                documentId = name,
+                                                name = name,
+                                                isDirectory = false,
+                                                mimeType = mime,
+                                                sizeBytes = 0L,
+                                                lastModifiedMs = 0L,
+                                                fileType = type,
+                                                extensionBadge = "IMG",
+                                                sourceKind = com.example.model.ExplorerSourceKind.SAF
+                                            )
+                                        ),
+                                        0
+                                    )
+                                )
+                                ExplorerFileType.VIDEO -> explorerViewModel.openSubRoute(ExplorerSubRoute.VideoPlayer(uri, name))
+                                ExplorerFileType.AUDIO -> explorerViewModel.openSubRoute(ExplorerSubRoute.AudioPlayer(uri, name))
+                                ExplorerFileType.DOCUMENT -> explorerViewModel.openSubRoute(ExplorerSubRoute.DocumentViewer(uri, name, mime))
+                                else -> openExternally(uri, mime)
+                            }
+                        },
+                        onShowMessage = viewModel::notifyMessage
+                    )
+
+                    ExplorerSubRoute.Utilities -> UtilitiesScreen(
+                        imageRepo = c.imageUtilitiesRepository,
+                        pdfRepo = c.pdfUtilitiesRepository,
+                        mediaRepo = c.mediaUtilitiesRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onShowMessage = viewModel::notifyMessage
+                    )
+
+                    ExplorerSubRoute.Settings -> SettingsScreen(
+                        settingsRepository = c.settingsRepository,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onShowMessage = viewModel::notifyMessage
+                    )
+
+                    is ExplorerSubRoute.ImageViewer -> ImageViewerScreen(
+                        items = sub.items,
+                        initialIndex = sub.initialIndex,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onShare = { shareUrisHelper(listOf(it)) },
+                        onEditImage = {
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.Utilities)
+                        }
+                    )
+
+                    is ExplorerSubRoute.VideoPlayer -> VideoPlayerScreen(
+                        uri = sub.uri,
+                        title = sub.title,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onEditInTab2 = { uri ->
+                            explorerViewModel.backFromSubRoute()
+                            editorViewModel.openOrAddClips(listOf(uri))
+                            navigateToRootTab(KrypticRoutes.EDITOR)
+                        }
+                    )
+
+                    is ExplorerSubRoute.AudioPlayer -> AudioPlayerScreen(
+                        uri = sub.uri,
+                        fallbackTitle = sub.title,
+                        playlistDao = c.database.playlistDao(),
+                        onBack = explorerViewModel::backFromSubRoute
+                    )
+
+                    is ExplorerSubRoute.DocumentViewer -> DocumentViewerScreen(
+                        uri = sub.uri,
+                        title = sub.title,
+                        mimeType = sub.mimeType,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onShare = { shareUrisHelper(listOf(it)) },
+                        onNotify = viewModel::notifyMessage
+                    )
+
+                    is ExplorerSubRoute.ApkPreview -> ApkPreviewScreen(
+                        uri = sub.uri,
+                        title = sub.title,
+                        onBack = explorerViewModel::backFromSubRoute,
+                        onShare = { shareUrisHelper(listOf(it)) }
+                    )
+                }
             }
 
             composable(KrypticRoutes.EDITOR) {

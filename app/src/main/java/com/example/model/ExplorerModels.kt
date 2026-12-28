@@ -45,7 +45,8 @@ enum class ExplorerFileType(val defaultBadge: String) {
 
 enum class ExplorerSourceKind {
     MEDIASTORE,
-    SAF
+    SAF,
+    DIRECT
 }
 
 enum class ExplorerSortField(val label: String) {
@@ -78,6 +79,12 @@ sealed interface ExplorerLocation {
     data class SafFolder(
         val treeUri: Uri,
         val currentDocumentId: String,
+        val rootName: String,
+        val breadcrumbs: List<BreadcrumbNode>
+    ) : ExplorerLocation
+    data class DirectFolder(
+        val rootPath: String,
+        val currentPath: String,
         val rootName: String,
         val breadcrumbs: List<BreadcrumbNode>
     ) : ExplorerLocation
@@ -124,5 +131,6 @@ data class ExplorerUiState(
     val isSelectionMode: Boolean get() = selectedKeys.isNotEmpty()
     val selectedItems: List<ExplorerItem> get() = items.filter { it.key in selectedKeys }
     val selectedVideoItems: List<ExplorerItem> get() = selectedItems.filter { it.isVideo }
-    val canCreateFolderHere: Boolean get() = location is ExplorerLocation.SafFolder
+    val canCreateFolderHere: Boolean
+        get() = location is ExplorerLocation.SafFolder || location is ExplorerLocation.DirectFolder
 }

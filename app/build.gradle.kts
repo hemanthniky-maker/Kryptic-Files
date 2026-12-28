@@ -74,6 +74,19 @@ android {
       // all bundled .so binaries remain 16KB ELF-aligned for Android 15+ devices.
       useLegacyPackaging = true
     }
+    resources {
+      excludes += setOf(
+        "META-INF/DEPENDENCIES",
+        "META-INF/LICENSE",
+        "META-INF/LICENSE.txt",
+        "META-INF/LICENSE.md",
+        "META-INF/NOTICE",
+        "META-INF/NOTICE.txt",
+        "META-INF/NOTICE.md",
+        "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+        "META-INF/*.kotlin_module"
+      )
+    }
   }
 }
 
@@ -106,17 +119,31 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.core.splashscreen)
-  // implementation(libs.androidx.datastore.preferences)
+  implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.androidx.navigation.compose)
-  // implementation(libs.androidx.room.ktx)
-  // implementation(libs.androidx.room.runtime)
+  implementation(libs.androidx.room.ktx)
+  implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
-  // implementation(libs.coil.compose)
+  implementation(libs.androidx.media3.session)
+  implementation(libs.coil.compose)
+  implementation(libs.coil.gif)
+  implementation(libs.coil.svg)
+  implementation(libs.androidx.documentfile)
+  implementation(libs.androidx.exifinterface)
+  implementation(libs.androidx.biometric)
+  implementation(libs.zip4j)
+  implementation(libs.commons.compress)
+  implementation(libs.tukaani.xz)
+  implementation(libs.junrar)
+  implementation(libs.zxing.core)
+  implementation(libs.commons.net)
+  implementation(libs.jsch)
+  implementation(libs.smbj)
   // implementation(libs.converter.moshi)
   implementation(libs.ffmpeg.kit.min.gpl)
   // implementation(libs.firebase.ai)
@@ -148,6 +175,6 @@ dependencies {
   androidTestImplementation(libs.androidx.runner)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
-  // "ksp"(libs.androidx.room.compiler)
+  ksp(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
