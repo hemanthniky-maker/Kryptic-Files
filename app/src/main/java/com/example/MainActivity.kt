@@ -211,6 +211,7 @@ private fun KrypticApp(
     val explorerHasFullAccess by explorerViewModel.hasFullStorageAccess.collectAsStateWithLifecycle()
     val explorerDirectVolumes by explorerViewModel.directVolumes.collectAsStateWithLifecycle()
     val explorerCategoryTotals by explorerViewModel.categoryTotals.collectAsStateWithLifecycle()
+    val explorerRecentCarousel by explorerViewModel.recentCarouselItems.collectAsStateWithLifecycle()
     val explorerCounts by explorerViewModel.counts.collectAsStateWithLifecycle()
     val explorerClipboard by explorerViewModel.clipboard.collectAsStateWithLifecycle()
     val explorerIsPasting by explorerViewModel.isPasting.collectAsStateWithLifecycle()
@@ -839,6 +840,8 @@ private fun KrypticApp(
                             hasFullStorageAccess = explorerHasFullAccess,
                             directVolumes = explorerDirectVolumes,
                             categoryTotals = explorerCategoryTotals,
+                            recentCarouselItems = explorerRecentCarousel,
+                            onOpenRecentMenu = { overlayActionItem = it },
                             counts = explorerCounts,
                             clipboard = explorerClipboard,
                             isPasting = explorerIsPasting,
@@ -928,7 +931,10 @@ private fun KrypticApp(
                         },
                         onShareUris = ::shareUrisHelper,
                         onMoveToTrash = explorerViewModel::moveItemsToTrash,
-                        onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) }
+                        onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) },
+                        onOpenSearch = { explorerViewModel.openSubRoute(ExplorerSubRoute.Search) },
+                        onShowProperties = explorerViewModel::showProperties,
+                        onInstallApk = { apk -> openExternally(apk.uri, "application/vnd.android.package-archive") }
                     )
 
                     ExplorerSubRoute.Favorites -> BookmarksListScreen(
@@ -985,6 +991,7 @@ private fun KrypticApp(
                         searchRepository = c.searchRepository,
                         onBack = explorerViewModel::backFromSubRoute,
                         onOpenItem = ::openExplorerItem,
+                        onOpenFolderPath = explorerViewModel::openDirectPath,
                         onShowMessage = viewModel::notifyMessage
                     )
 

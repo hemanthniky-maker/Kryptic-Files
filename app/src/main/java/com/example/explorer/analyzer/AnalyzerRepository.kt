@@ -38,7 +38,8 @@ data class DuplicateGroup(
 data class FolderSizeEntry(
     val folderPath: String,
     val bytes: Long,
-    val fileCount: Int
+    val fileCount: Int,
+    val absolutePath: String = ""
 )
 
 data class AnalyzerSnapshot(
@@ -137,15 +138,19 @@ class AnalyzerRepository(
             fullPath !in nonEmptyFolderPaths
         }.take(150).map { it.toExplorerItem() }
 
-        val folderTotals = mutableMapOf<String, Pair<Long, Int>>()
+        val folderTotals = mutableMapOf<String, Triple<Long, Int, String>>()
         files.forEach { f ->
-            val prev = folderTotals[f.folderPath] ?: (0L to 0)
-            folderTotals[f.folderPath] = (prev.first + f.sizeBytes) to (prev.second + 1)
+            val realParent = if (f.sourceKind == "DIRECT") {
+                runCatching { java.io.File(f.documentId).parentFile?.absolutePath.orEmpty() }.getOrDefault("")
+            } else ""
+            val prev = folderTotals[f.folderPath] ?: Triple(0L, 0, realParent)
+            val resolvedAbs = prev.third.ifBlank { realParent }
+            folderTotals[f.folderPath] = Triple(prev.first + f.sizeBytes, prev.second + 1, resolvedAbs)
         }
         val folderSizes = folderTotals.entries
-            .map { FolderSizeEntry(it.key, it.value.first, it.value.second) }
+            .map { FolderSizeEntry(it.key, it.value.first, it.value.second, it.value.third) }
             .sortedByDescending { it.bytes }
-            .take(60)
+            .take(80)
 
         AnalyzerSnapshot(
             volumes = volumes,
@@ -278,7 +283,8 @@ class AnalyzerRepository(
             fileType = type,
             extensionBadge = badge,
             sourceKind = src,
-            parentTreeUri = if (rootTreeUri != "MEDIASTORE" && !rootTreeUri.startsWith("DIRECT:")) Uri.parse(rootTreeUri) else null
+            parentTreeUri = if (rootTreeUri != "MEDIASTORE" && !rootTreeUri.startsWith("DIRECT:")) Uri.parse(rootTreeUri) else null,
+            folderPath = folderPath
         )
     }
 

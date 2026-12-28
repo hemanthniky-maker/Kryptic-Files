@@ -102,7 +102,8 @@ data class ExplorerItem(
     val extensionBadge: String,
     val sourceKind: ExplorerSourceKind,
     val parentTreeUri: Uri? = null,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val folderPath: String = ""
 ) {
     val key: String get() = uri.toString()
     val isVideo: Boolean get() = fileType == ExplorerFileType.VIDEO

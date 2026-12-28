@@ -38,7 +38,8 @@ class AppContainer private constructor(context: Context) {
             context = appContext,
             indexedFileDao = database.indexedFileDao(),
             searchHistoryDao = database.searchHistoryDao(),
-            pinnedRootDao = database.pinnedRootDao()
+            pinnedRootDao = database.pinnedRootDao(),
+            database = database
         )
     }
 

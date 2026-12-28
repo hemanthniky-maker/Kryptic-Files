@@ -148,11 +148,15 @@ import com.example.explorer.storage.ConflictResolution
 import com.example.explorer.storage.DirectVolumeRoot
 import com.example.explorer.storage.FileClipboard
 import com.example.explorer.storage.FileProperties
+import com.example.explorer.ui.ExplorerFileThumb
 import com.example.explorer.ui.ExplorerSubRoute
+import com.example.explorer.ui.SelectionOverflowTopBar
+import com.example.explorer.ui.subfolderTabLabel
 import com.example.ui.ExplorerDashboardCounts
 import com.example.ui.components.AmbientObsidianBackdrop
 import com.example.ui.components.KrypticTabHeader
 import com.example.ui.theme.KrypticMonoStyle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 
 /**
  * Minimal, distraction-free file explorer inspired by Material Files & Prism File Explorer.
@@ -219,6 +223,8 @@ fun ExplorerScreen(
     onOpenNewTextFile: () -> Unit = {},
     onDismissNewTextFile: () -> Unit = {},
     onConfirmNewTextFile: (String) -> Unit = {},
+    recentCarouselItems: List<ExplorerItem> = emptyList(),
+    onOpenRecentMenu: (ExplorerItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -245,10 +251,29 @@ fun ExplorerScreen(
             ) {
                 // Clean Minimal Top Bar
                 if (uiState.isSelectionMode) {
-                    SelectionTopBar(
+                    val allSelected = displayedItems.isNotEmpty() && uiState.selectedKeys.size >= displayedItems.size
+                    val singleItem = uiState.selectedItems.singleOrNull()
+                    val singleWritable = singleItem?.takeIf {
+                        it.sourceKind == ExplorerSourceKind.SAF || it.sourceKind == ExplorerSourceKind.DIRECT
+                    }
+                    SelectionOverflowTopBar(
                         selectedCount = uiState.selectedKeys.size,
-                        onClear = onClearSelection,
-                        onSelectAll = onSelectAll
+                        allSelected = allSelected,
+                        singleSelectedItem = singleItem,
+                        onClose = onClearSelection,
+                        onSelectAllToggle = {
+                            if (allSelected) onClearSelection() else onSelectAll()
+                        },
+                        onMoveTo = { onCutItems(uiState.selectedItems) },
+                        onCopyTo = { onCopyItems(uiState.selectedItems) },
+                        onCompress = {
+                            val targets = uiState.selectedItems
+                            onClearSelection()
+                            onCreateArchiveFromItems(targets)
+                        },
+                        onRename = singleWritable?.let { w -> { onRequestRename(w) } },
+                        onDeletePermanently = onRequestDeleteSelected,
+                        onInfo = singleItem?.let { s -> { onClearSelection(); onShowProperties(s) } }
                     )
                 } else if (uiState.location == ExplorerLocation.Home) {
                     if (hasFullStorageAccess) {
@@ -488,6 +513,9 @@ fun ExplorerScreen(
                                 directVolumes = directVolumes,
                                 categoryTotals = categoryTotals,
                                 counts = counts,
+                                recentCarouselItems = recentCarouselItems,
+                                onOpenItem = onOpenItem,
+                                onOpenRecentMenu = onOpenRecentMenu,
                                 onRequestFullStorageAccess = onRequestFullStorageAccess,
                                 onOpenDirectRoot = onOpenDirectRoot,
                                 onOpenCleaned = onOpenCleaned,
@@ -937,6 +965,9 @@ private fun ExplorerHomeContent(
     directVolumes: List<DirectVolumeRoot>,
     categoryTotals: CategoryTotals,
     counts: ExplorerDashboardCounts,
+    recentCarouselItems: List<ExplorerItem>,
+    onOpenItem: (ExplorerItem) -> Unit,
+    onOpenRecentMenu: (ExplorerItem) -> Unit,
     onRequestFullStorageAccess: () -> Unit,
     onOpenDirectRoot: (DirectVolumeRoot) -> Unit,
     onOpenCleaned: () -> Unit,
@@ -1011,6 +1042,104 @@ private fun ExplorerHomeContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Recents horizontal carousel (matches reference 204137)
+        if (recentCarouselItems.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SectionTitle("Recents")
+                    TextButton(
+                        onClick = { onOpenSubRoute(ExplorerSubRoute.Recents) },
+                        modifier = Modifier.testTag("home_recents_see_all")
+                    ) {
+                        Text("See all", color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(end = 4.dp)
+                ) {
+                    items(recentCarouselItems, key = { it.key }) { rec ->
+                        Surface(
+                            modifier = Modifier
+                                .width(152.dp)
+                                .height(198.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { onOpenItem(rec) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                ExplorerFileThumb(
+                                    item = rec,
+                                    cornerRadius = 18.dp,
+                                    showBadgeOverlay = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
+                                                startY = 220f
+                                            )
+                                        )
+                                )
+                                IconButton(
+                                    onClick = { onOpenRecentMenu(rec) },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.45f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "File actions",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = rec.name,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = subfolderTabLabel(rec),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Categories (2-column grid matching reference)
         item {
@@ -1572,7 +1701,16 @@ private fun ExplorerListRow(
             )
         }
 
-        if (!selectionMode) {
+        if (selectionMode) {
+            Icon(
+                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = if (selected) "Selected" else "Not selected",
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .size(22.dp)
+            )
+        } else {
             IconButton(onClick = onMoreClick) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,

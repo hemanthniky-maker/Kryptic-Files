@@ -24,9 +24,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,10 +88,9 @@ fun AnalyzerScreen(
     searchRepository: SearchRepository,
     onBack: () -> Unit,
     onOpenItem: (ExplorerItem) -> Unit,
+    onOpenFolderPath: (String) -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
-    BackHandler(onBack = onBack)
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -101,6 +102,14 @@ fun AnalyzerScreen(
     var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDeleteItems by remember { mutableStateOf<List<ExplorerItem>>(emptyList()) }
     var refreshTick by remember { mutableIntStateOf(0) }
+
+    BackHandler {
+        when {
+            selectedKeys.isNotEmpty() -> selectedKeys = emptySet()
+            activeTab != AnalyzerTab.OVERVIEW -> activeTab = AnalyzerTab.OVERVIEW
+            else -> onBack()
+        }
+    }
 
     LaunchedEffect(refreshTick) {
         isLoading = true
@@ -204,6 +213,14 @@ fun AnalyzerScreen(
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
                         },
+                        onSelectAllToggle = {
+                            val allKeys = data.largeFiles.mapTo(HashSet()) { it.key }
+                            selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
+                                selectedKeys - allKeys
+                            } else {
+                                selectedKeys + allKeys
+                            }
+                        },
                         onOpenItem = onOpenItem
                     )
 
@@ -213,6 +230,14 @@ fun AnalyzerScreen(
                         selectedKeys = selectedKeys,
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+                        },
+                        onSelectAllToggle = {
+                            val allKeys = data.oldFiles.mapTo(HashSet()) { it.key }
+                            selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
+                                selectedKeys - allKeys
+                            } else {
+                                selectedKeys + allKeys
+                            }
                         },
                         onOpenItem = onOpenItem
                     )
@@ -224,6 +249,14 @@ fun AnalyzerScreen(
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
                         },
+                        onSelectAllToggle = {
+                            val allKeys = data.unusedApks.mapTo(HashSet()) { it.key }
+                            selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
+                                selectedKeys - allKeys
+                            } else {
+                                selectedKeys + allKeys
+                            }
+                        },
                         onOpenItem = onOpenItem
                     )
 
@@ -233,6 +266,14 @@ fun AnalyzerScreen(
                         selectedKeys = selectedKeys,
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+                        },
+                        onSelectAllToggle = {
+                            val allKeys = data.unnecessaryDownloads.mapTo(HashSet()) { it.key }
+                            selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
+                                selectedKeys - allKeys
+                            } else {
+                                selectedKeys + allKeys
+                            }
                         },
                         onOpenItem = onOpenItem
                     )
@@ -244,49 +285,80 @@ fun AnalyzerScreen(
                         onToggleSelect = { key ->
                             selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
                         },
+                        onSelectAllToggle = {
+                            val allKeys = data.emptyFolders.mapTo(HashSet()) { it.key }
+                            selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.containsAll(allKeys)) {
+                                selectedKeys - allKeys
+                            } else {
+                                selectedKeys + allKeys
+                            }
+                        },
                         onOpenItem = onOpenItem
                     )
 
                     AnalyzerTab.FOLDERS -> {
-                        LazyColumn(
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(data.folderSizes) { folder ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = folder.folderPath,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                        if (data.folderSizes.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "No folders indexed yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(data.folderSizes, key = { it.folderPath }) { folder ->
+                                    val canOpen = folder.absolutePath.isNotBlank()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                            .clickable(enabled = canOpen) {
+                                                onOpenFolderPath(folder.absolutePath)
+                                            }
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
                                         )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = folder.folderPath,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${folder.fileCount} files",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                         Text(
-                                            text = "${folder.fileCount} files",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = ExplorerFormatters.formatSize(context, folder.bytes),
+                                            style = KrypticMonoStyle,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
+                                        if (canOpen) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Icon(
+                                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = "Open folder",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
-                                    Text(
-                                        text = ExplorerFormatters.formatSize(context, folder.bytes),
-                                        style = KrypticMonoStyle,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
                                 }
                             }
                         }
@@ -310,12 +382,30 @@ fun AnalyzerScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Button(
-                                    onClick = ::runDuplicateScan,
-                                    enabled = !isScanningDuplicates,
-                                    modifier = Modifier.testTag("analyzer_scan_duplicates_button")
-                                ) {
-                                    Text(if (data.isDuplicateScanDone) "Scan Again" else "Find Duplicates")
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (data.duplicateGroups.isNotEmpty()) {
+                                        val copyKeys = data.duplicateGroups.flatMap { it.items.drop(1) }.mapTo(HashSet()) { it.key }
+                                        val allCopiesSelected = copyKeys.isNotEmpty() && selectedKeys.containsAll(copyKeys)
+                                        TextButton(
+                                            onClick = {
+                                                selectedKeys = if (allCopiesSelected) {
+                                                    selectedKeys - copyKeys
+                                                } else {
+                                                    selectedKeys + copyKeys
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("analyzer_select_duplicate_copies")
+                                        ) {
+                                            Text(if (allCopiesSelected) "Clear" else "Select copies")
+                                        }
+                                    }
+                                    Button(
+                                        onClick = ::runDuplicateScan,
+                                        enabled = !isScanningDuplicates,
+                                        modifier = Modifier.testTag("analyzer_scan_duplicates_button")
+                                    ) {
+                                        Text(if (data.isDuplicateScanDone) "Scan Again" else "Find Duplicates")
+                                    }
                                 }
                             }
                             if (data.duplicateGroups.isEmpty()) {
@@ -694,6 +784,7 @@ private fun CleanupItemsList(
     emptyText: String,
     selectedKeys: Set<String>,
     onToggleSelect: (String) -> Unit,
+    onSelectAllToggle: () -> Unit,
     onOpenItem: (ExplorerItem) -> Unit
 ) {
     val context = LocalContext.current
@@ -707,43 +798,70 @@ private fun CleanupItemsList(
         }
         return
     }
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(items, key = { it.key }) { item ->
-            val checked = item.key in selectedKeys
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .clickable { onOpenItem(item) }
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+    val allSelected = remember(items, selectedKeys) {
+        items.isNotEmpty() && items.all { it.key in selectedKeys }
+    }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "${items.size} item(s)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(
+                onClick = onSelectAllToggle,
+                modifier = Modifier.testTag("analyzer_select_all_button")
             ) {
-                Checkbox(
-                    checked = checked,
-                    onCheckedChange = { onToggleSelect(item.key) }
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (allSelected) "Clear all" else "Select all")
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(items, key = { it.key }) { item ->
+                val checked = item.key in selectedKeys
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .clickable { onOpenItem(item) }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = { onToggleSelect(item.key) }
                     )
-                    Text(
-                        text = if (item.isDirectory) "Folder" else "${ExplorerFormatters.formatSize(context, item.sizeBytes)} · ${ExplorerFormatters.formatRelativeDate(item.lastModifiedMs)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (!item.isDirectory) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (item.isDirectory) "Folder" else "${ExplorerFormatters.formatSize(context, item.sizeBytes)} · ${ExplorerFormatters.formatRelativeDate(item.lastModifiedMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!item.isDirectory) {
+                        Spacer(Modifier.width(8.dp))
+                        MicroTypeBadge(item.extensionBadge)
+                    }
                     Spacer(Modifier.width(8.dp))
-                    MicroTypeBadge(item.extensionBadge)
                 }
-                Spacer(Modifier.width(8.dp))
             }
         }
     }

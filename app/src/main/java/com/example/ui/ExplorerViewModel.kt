@@ -26,6 +26,7 @@ import com.example.model.ExplorerUiState
 import com.example.model.ExplorerViewMode
 import com.example.model.PinnedFolder
 import com.example.util.FileHelper
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -94,6 +95,11 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
 
     private val _categoryTotals = MutableStateFlow(CategoryTotals())
     val categoryTotals: StateFlow<CategoryTotals> = _categoryTotals.asStateFlow()
+
+    private val _recentCarouselItems = MutableStateFlow<List<ExplorerItem>>(emptyList())
+    val recentCarouselItems: StateFlow<List<ExplorerItem>> = _recentCarouselItems.asStateFlow()
+
+    private var folderLoadJob: Job? = null
 
     val clipboard: StateFlow<FileClipboard?> = container.storageRepository.clipboard
 
@@ -191,6 +197,14 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     private suspend fun refreshCategoryTotals() {
         val base = container.searchRepository.loadCategoryTotals()
         _categoryTotals.value = base
+        val showH = _showHidden.value
+        val latest = container.searchRepository.loadCategoryItems(
+            com.example.explorer.search.ExplorerCategory.RECENT_MOD,
+            showHidden = showH
+        ).filter { !it.isDirectory && (it.isImage || it.isVideo || it.fileType == com.example.model.ExplorerFileType.DOCUMENT) }
+            .sortedByDescending { it.lastModifiedMs }
+            .take(15)
+        _recentCarouselItems.value = latest
     }
 
     fun refreshHome() {
@@ -336,6 +350,50 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
             rootName = volume.label,
             breadcrumbs = listOf(BreadcrumbNode(volume.rootPath, volume.label))
         )
+        _subRouteStack.value = emptyList()
+        _uiState.update {
+            it.copy(
+                location = loc,
+                selectedKeys = emptySet(),
+                searchQuery = "",
+                isSearchOpen = false,
+                isLoading = true,
+                errorMessage = null
+            )
+        }
+        loadDirectFolder(loc)
+    }
+
+    fun openDirectPath(rawPath: String) {
+        val target = java.io.File(rawPath)
+        val context = getApplication<Application>()
+        val vols = _directVolumes.value.ifEmpty { DirectStorageHelper.listDirectVolumes(context) }
+        val normalized = runCatching { target.canonicalPath }.getOrDefault(target.absolutePath)
+        val matchedVol = vols.firstOrNull { vol ->
+            val vRoot = runCatching { java.io.File(vol.rootPath).canonicalPath }.getOrDefault(vol.rootPath)
+            normalized == vRoot || normalized.startsWith("$vRoot/")
+        } ?: vols.firstOrNull()
+        if (matchedVol == null) {
+            _events.value = ExplorerEvent.ShowMessage("Storage root unavailable.")
+            return
+        }
+        val rootNorm = runCatching { java.io.File(matchedVol.rootPath).canonicalPath }.getOrDefault(matchedVol.rootPath)
+        val crumbs = mutableListOf(BreadcrumbNode(rootNorm, matchedVol.label))
+        if (normalized.startsWith("$rootNorm/")) {
+            val rel = normalized.removePrefix("$rootNorm/").split('/').filter { it.isNotBlank() }
+            var acc = rootNorm
+            for (seg in rel) {
+                acc = "$acc/$seg"
+                crumbs += BreadcrumbNode(acc, seg)
+            }
+        }
+        val loc = ExplorerLocation.DirectFolder(
+            rootPath = rootNorm,
+            currentPath = if (crumbs.size > 1) crumbs.last().documentId else rootNorm,
+            rootName = matchedVol.label,
+            breadcrumbs = crumbs
+        )
+        _subRouteStack.value = emptyList()
         _uiState.update {
             it.copy(
                 location = loc,
@@ -393,15 +451,7 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
             else -> Unit
         }
         if (item.sourceKind == ExplorerSourceKind.DIRECT) {
-            val loc = ExplorerLocation.DirectFolder(
-                rootPath = item.documentId,
-                currentPath = item.documentId,
-                rootName = item.name,
-                breadcrumbs = listOf(BreadcrumbNode(item.documentId, item.name))
-            )
-            _subRouteStack.value = emptyList()
-            _uiState.update { it.copy(location = loc, isLoading = true, errorMessage = null) }
-            loadDirectFolder(loc)
+            openDirectPath(item.documentId)
         } else if (item.parentTreeUri != null) {
             val loc = ExplorerLocation.SafFolder(
                 treeUri = item.parentTreeUri,
@@ -497,9 +547,25 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun loadDirectFolder(location: ExplorerLocation.DirectFolder) {
-        viewModelScope.launch {
+        val context = getApplication<Application>()
+        folderLoadJob?.cancel()
+        folderLoadJob = viewModelScope.launch {
+            if (!DirectStorageHelper.hasFullStorageAccess(context)) {
+                _hasFullStorageAccess.value = false
+                _uiState.update { state ->
+                    state.copy(
+                        isLoading = false,
+                        errorMessage = "Storage permission is needed to read this folder."
+                    )
+                }
+                return@launch
+            }
             val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 DirectStorageHelper.listDirectory(location.currentPath)
+            }
+            val currentLoc = _uiState.value.location
+            if (currentLoc !is ExplorerLocation.DirectFolder || currentLoc.currentPath != location.currentPath) {
+                return@launch
             }
             if (result.isSuccess) {
                 val items = result.getOrThrow()
@@ -524,12 +590,17 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
 
     private fun loadSafFolder(location: ExplorerLocation.SafFolder) {
         val context = getApplication<Application>()
-        viewModelScope.launch {
+        folderLoadJob?.cancel()
+        folderLoadJob = viewModelScope.launch {
             val result = ExplorerRepository.listSafFolder(
                 context = context,
                 treeUri = location.treeUri,
                 parentDocumentId = location.currentDocumentId
             )
+            val currentLoc = _uiState.value.location
+            if (currentLoc !is ExplorerLocation.SafFolder || currentLoc.currentDocumentId != location.currentDocumentId) {
+                return@launch
+            }
             if (result.isSuccess) {
                 val items = result.getOrThrow()
                 _uiState.update { state ->

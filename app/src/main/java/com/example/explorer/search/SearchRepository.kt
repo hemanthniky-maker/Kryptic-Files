@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import androidx.room.withTransaction
+import com.example.explorer.core.ExplorerDatabase
 import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.core.IndexedFileDao
 import com.example.explorer.core.IndexedFileEntity
@@ -20,6 +22,8 @@ import com.example.explorer.storage.DirectStorageHelper
 import com.example.util.FileHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -97,8 +101,10 @@ class SearchRepository(
     private val context: Context,
     private val indexedFileDao: IndexedFileDao,
     private val searchHistoryDao: SearchHistoryDao,
-    private val pinnedRootDao: PinnedRootDao
+    private val pinnedRootDao: PinnedRootDao,
+    private val database: ExplorerDatabase? = null
 ) {
+    private val indexMutex = Mutex()
     val historyFlow: Flow<List<SearchHistoryEntity>> = searchHistoryDao.observeAll()
     val indexedCountFlow: Flow<Int> = indexedFileDao.observeCount()
 
@@ -126,9 +132,10 @@ class SearchRepository(
      * Incrementally indexes app-owned MediaStore videos + all user-granted SAF roots
      * without requesting any broad storage permission.
      */
-    suspend fun rebuildIndex(maxFilesPerRoot: Int = 1500): Int = withContext(Dispatchers.IO) {
-        var total = 0
-        val batch = mutableListOf<IndexedFileEntity>()
+    suspend fun rebuildIndex(maxFilesPerRoot: Int = 6000): Int = indexMutex.withLock {
+        withContext(Dispatchers.IO) {
+            var total = 0
+            val batch = mutableListOf<IndexedFileEntity>()
 
         // 1. App-owned MediaStore (Movies/Kryptic Dysmantle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -204,13 +211,21 @@ class SearchRepository(
                     rootKey = "DIRECT:${vol.rootPath}",
                     folderPath = vol.label,
                     depth = 0,
-                    maxDepth = 6,
-                    maxCount = 4500,
+                    maxDepth = 8,
+                    maxCount = 25000,
                     out = directItems
                 )
-                indexedFileDao.deleteByRoot("DIRECT:${vol.rootPath}")
                 if (directItems.isNotEmpty()) {
-                    indexedFileDao.upsertAll(directItems)
+                    val rootKey = "DIRECT:${vol.rootPath}"
+                    if (database != null) {
+                        database.withTransaction {
+                            indexedFileDao.deleteByRoot(rootKey)
+                            indexedFileDao.upsertAll(directItems)
+                        }
+                    } else {
+                        indexedFileDao.deleteByRoot(rootKey)
+                        indexedFileDao.upsertAll(directItems)
+                    }
                     total += directItems.size
                 }
             }
@@ -226,17 +241,25 @@ class SearchRepository(
                 parentDocId = root.rootDocumentId,
                 folderPath = root.displayName,
                 depth = 0,
-                maxDepth = 5,
+                maxDepth = 6,
                 maxCount = maxFilesPerRoot,
                 out = rootItems
             )
-            indexedFileDao.deleteByRoot(root.treeUri)
             if (rootItems.isNotEmpty()) {
-                indexedFileDao.upsertAll(rootItems)
+                if (database != null) {
+                    database.withTransaction {
+                        indexedFileDao.deleteByRoot(root.treeUri)
+                        indexedFileDao.upsertAll(rootItems)
+                    }
+                } else {
+                    indexedFileDao.deleteByRoot(root.treeUri)
+                    indexedFileDao.upsertAll(rootItems)
+                }
                 total += rootItems.size
             }
         }
         total
+        }
     }
 
     private fun walkDirectDir(
@@ -274,8 +297,15 @@ class SearchRepository(
                 sourceKind = "DIRECT"
             )
             if (isDir) {
-                val lower = "${folderPath}/${name}".lowercase(Locale.US)
-                if (!lower.endsWith("android/data") && !lower.endsWith("android/obb")) {
+                val lowerName = name.lowercase(Locale.US)
+                val lowerPath = "${folderPath}/${name}".lowercase(Locale.US)
+                val skip = lowerPath.endsWith("android/data") ||
+                    lowerPath.endsWith("android/obb") ||
+                    lowerName == ".thumbnails" ||
+                    lowerName == ".trash" ||
+                    lowerName == ".cache" ||
+                    lowerName == "cache"
+                if (!skip) {
                     subDirs += child to "$folderPath/$name"
                 }
             }
@@ -506,7 +536,8 @@ class SearchRepository(
             fileType = type,
             extensionBadge = badge,
             sourceKind = src,
-            parentTreeUri = if (rootTreeUri != "MEDIASTORE" && !rootTreeUri.startsWith("DIRECT:")) Uri.parse(rootTreeUri) else null
+            parentTreeUri = if (rootTreeUri != "MEDIASTORE" && !rootTreeUri.startsWith("DIRECT:")) Uri.parse(rootTreeUri) else null,
+            folderPath = folderPath
         )
     }
 }
