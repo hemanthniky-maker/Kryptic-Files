@@ -132,16 +132,16 @@ class EditorViewModelRobolectricTest {
     fun `contextual selection switches tool and clearSubSelection returns cleanly`() {
         val vm = openTestProject(baseProject())
 
-        // Video clip allows SPEED tool
-        vm.setActiveTool(EditorToolTab.SPEED)
-        assertEquals(EditorToolTab.SPEED, vm.uiState.value.activeTool)
+        // Option B allows all 5 universal groups across video and image clips
+        vm.setActiveTool(EditorToolTab.TRANSFORM)
+        assertEquals(EditorToolTab.TRANSFORM, vm.uiState.value.activeTool)
 
-        // Selecting an image clip skips SPEED and resets to TRIM
+        // Selecting an image clip keeps universal tool active
         vm.selectClip("img1")
         assertEquals("img1", vm.uiState.value.activeClipId)
-        assertEquals(EditorToolTab.TRIM, vm.uiState.value.activeTool)
+        assertEquals(EditorToolTab.TRANSFORM, vm.uiState.value.activeTool)
 
-        // Selecting an audio clip switches to contextual AUDIO mode
+        // Switching to AUDIO/TEXT and selecting overlays behaves predictably
         vm.selectAudioClip("aud1")
         assertEquals("aud1", vm.uiState.value.activeAudioClipId)
         assertNull(vm.uiState.value.activeTextId)
@@ -153,11 +153,11 @@ class EditorViewModelRobolectricTest {
         assertNull(vm.uiState.value.activeAudioClipId)
         assertEquals(EditorToolTab.TEXT, vm.uiState.value.activeTool)
 
-        // Tapping empty lane clears sub-selection back to TRIM
+        // Tapping empty lane clears sub-selection back to EDIT
         vm.clearSubSelection()
         assertNull(vm.uiState.value.activeAudioClipId)
         assertNull(vm.uiState.value.activeTextId)
-        assertEquals(EditorToolTab.TRIM, vm.uiState.value.activeTool)
+        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
     }
 
     @Test
@@ -233,19 +233,224 @@ class EditorViewModelRobolectricTest {
         assertFalse(afterDelete.any { it.id == "clip1" })
         assertEquals(2, afterDelete.size)
 
-        // Selecting active audio, deleting it resets tool to TRIM, then Undo restores AUDIO tool
+        // Selecting active audio, deleting it resets tool to EDIT, then Undo restores clip
         vm.selectAudioClip("aud1")
         assertEquals(EditorToolTab.AUDIO, vm.uiState.value.activeTool)
         vm.deleteAudioTrack("aud1")
         assertTrue(vm.uiState.value.project!!.audioTracks.isEmpty())
-        assertEquals(EditorToolTab.TRIM, vm.uiState.value.activeTool)
+        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
 
         vm.undo()
         assertEquals(1, vm.uiState.value.project!!.audioTracks.size)
         assertNull(vm.uiState.value.activeAudioClipId)
-        assertEquals(EditorToolTab.TRIM, vm.uiState.value.activeTool)
+        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
         vm.selectAudioClip("aud1")
         assertEquals("aud1", vm.uiState.value.activeAudioClipId)
         assertEquals(EditorToolTab.AUDIO, vm.uiState.value.activeTool)
+    }
+
+    @Test
+    fun `clearSelection deselects all clips and returns active tool to Edit`() {
+        val vm = openTestProject(baseProject())
+        vm.selectClip("clip1")
+        assertNotNull(vm.uiState.value.activeClip)
+
+        vm.clearSelection()
+        assertNull(vm.uiState.value.activeClipId)
+        assertNull(vm.uiState.value.activeClip)
+        assertNull(vm.uiState.value.activeAudioClipId)
+        assertNull(vm.uiState.value.activeTextId)
+        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
+
+        vm.selectTextOverlay("txt1")
+        assertEquals(EditorToolTab.TEXT, vm.uiState.value.activeTool)
+        vm.clearSelection()
+        assertNull(vm.uiState.value.activeTextId)
+        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
+    }
+
+    @Test
+    fun `linked video and audio move trim scale together until unlinked`() {
+        val vPath = dummyFile("linked.mp4")
+        val groupId = "grp_1"
+        val proj = EditorProject(
+            id = "proj_linked",
+            clips = listOf(
+                EditorClip(
+                    id = "vc1",
+                    trackId = EditorClip.DEFAULT_VIDEO_TRACK_ID,
+                    timelineStartMs = 0L,
+                    sourceUriString = "file://$vPath",
+                    cachePath = vPath,
+                    displayName = "linked.mp4",
+                    sourceDurationMs = 8_000L,
+                    hasAudio = true,
+                    linkGroupId = groupId,
+                    hasDetachedAudio = true
+                )
+            ),
+            audioTracks = listOf(
+                EditorAudioTrack(
+                    id = "ac1",
+                    trackId = EditorAudioTrack.DEFAULT_AUDIO_TRACK_ID,
+                    sourceUriString = "file://$vPath",
+                    cachePath = vPath,
+                    displayName = "linked.mp4",
+                    durationMs = 8_000L,
+                    startOffsetMs = 0L,
+                    linkGroupId = groupId
+                )
+            )
+        ).ensureTracksAndClamp()
+
+        val vm = openTestProject(proj)
+        vm.selectClip("vc1")
+
+        // Move linked video -> audio moves identically
+        vm.moveClip("vc1", EditorClip.DEFAULT_VIDEO_TRACK_ID, 2_000L, recordUndo = true)
+        assertEquals(2_000L, vm.uiState.value.project!!.audioTracks.single().startOffsetMs)
+
+        // Speed 2x -> linked audio scales to 2x as well
+        vm.setClipSpeed(2f, recordUndo = true)
+        assertEquals(2f, vm.uiState.value.project!!.audioTracks.single().speed, 0.01f)
+        assertEquals(4_000L, vm.uiState.value.project!!.audioTracks.single().trimmedDurationMs)
+
+        // Unlink -> subsequent video move leaves audio at 2000ms
+        vm.unlinkClip("vc1")
+        assertNull(vm.uiState.value.project!!.clips.single().linkGroupId)
+        assertNull(vm.uiState.value.project!!.audioTracks.single().linkGroupId)
+
+        vm.moveClip("vc1", EditorClip.DEFAULT_VIDEO_TRACK_ID, 4_500L, recordUndo = true)
+        assertEquals(4_500L, vm.uiState.value.project!!.clips.single().timelineStartMs)
+        assertEquals(2_000L, vm.uiState.value.project!!.audioTracks.single().startOffsetMs)
+    }
+
+    @Test
+    fun `addTrack video pairs audio track and applyStyleToAllSubtitles only styles subs`() {
+        val vPath = dummyFile("sub_src.mp4")
+        val proj = EditorProject(
+            id = "proj_subs",
+            tracks = EditorProject.defaultTracks() + EditorTrack(
+                id = EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID,
+                type = EditorTrackType.TEXT,
+                name = "SUB",
+                orderIndex = 100
+            ),
+            clips = listOf(
+                EditorClip(
+                    id = "c1",
+                    sourceUriString = "file://$vPath",
+                    cachePath = vPath,
+                    displayName = "sub_src.mp4",
+                    sourceDurationMs = 6_000L
+                )
+            ),
+            textOverlays = listOf(
+                EditorTextOverlay(
+                    id = "normal_title",
+                    trackId = EditorTextOverlay.DEFAULT_TEXT_TRACK_ID,
+                    text = "Title",
+                    startMs = 0L,
+                    endMs = 2_000L,
+                    pillColorHex = 0xFF08080AL,
+                    isSubtitle = false
+                ),
+                EditorTextOverlay(
+                    id = "sub1",
+                    trackId = EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID,
+                    text = "Cue 1",
+                    startMs = 0L,
+                    endMs = 1_500L,
+                    pillColorHex = 0xFFFDA811L,
+                    pillOpacity = 0.55f,
+                    pillCornerRadiusFactor = 0.75f,
+                    pillPaddingHFactor = 1.1f,
+                    pillPaddingVFactor = 0.45f,
+                    isSubtitle = true
+                ),
+                EditorTextOverlay(
+                    id = "sub2",
+                    trackId = EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID,
+                    text = "Cue 2",
+                    startMs = 1_600L,
+                    endMs = 3_000L,
+                    isSubtitle = true
+                )
+            )
+        ).ensureTracksAndClamp()
+
+        val vm = openTestProject(proj)
+        vm.addTrack(EditorTrackType.VIDEO)
+        val afterTracks = vm.uiState.value.project!!
+        assertEquals(2, afterTracks.videoTracks.size)
+        assertEquals(2, afterTracks.audioTimelineTracks.size)
+
+        vm.applyStyleToAllSubtitles("sub1")
+        val afterStyle = vm.uiState.value.project!!
+        val s2 = afterStyle.textOverlays.first { it.id == "sub2" }
+        val normal = afterStyle.textOverlays.first { it.id == "normal_title" }
+        assertEquals(0xFFFDA811L, s2.pillColorHex)
+        assertEquals(0.55f, s2.pillOpacity, 0.01f)
+        assertEquals(0.75f, s2.pillCornerRadiusFactor, 0.01f)
+        assertEquals(1.1f, s2.pillPaddingHFactor, 0.01f)
+        assertEquals(0.45f, s2.pillPaddingVFactor, 0.01f)
+        assertEquals(0xFF08080AL, normal.pillColorHex)
+
+        // Draft persistence roundtrip check
+        runBlocking { EditorStorage.saveDraft(app, afterStyle) }
+        val reloaded = runBlocking { EditorStorage.loadDraft(app, afterStyle.id) }!!
+        val reloadedSub2 = reloaded.textOverlays.first { it.id == "sub2" }
+        assertEquals(0xFFFDA811L, reloadedSub2.pillColorHex)
+        assertEquals(0.55f, reloadedSub2.pillOpacity, 0.01f)
+        assertTrue(reloadedSub2.isSubtitle)
+    }
+
+    @Test
+    fun `spatial transform undo reset timeline nudge and draft persistence roundtrip`() {
+        val vm = openTestProject(baseProject())
+        vm.selectClip("img1")
+
+        // Nudge timeline position ±0.1s (img1 starts at 6000ms)
+        vm.nudgeActiveTimelineItem(250L)
+        assertEquals(6_250L, vm.uiState.value.project!!.clips.first { it.id == "img1" }.timelineStartMs)
+        vm.nudgeActiveTimelineItem(-100L)
+        assertEquals(6_150L, vm.uiState.value.project!!.clips.first { it.id == "img1" }.timelineStartMs)
+
+        // Update spatial transform & verify clamping + persistence
+        vm.updateActiveClipTransform(recordUndo = true) {
+            it.copy(
+                offsetXFraction = 0.28f,
+                offsetYFraction = -0.35f,
+                scale = 1.65f,
+                freeRotationDeg = -22.5f
+            )
+        }
+        val transformed = vm.uiState.value.project!!.clips.first { it.id == "img1" }
+        assertEquals(0.28f, transformed.offsetXFraction, 0.001f)
+        assertEquals(-0.35f, transformed.offsetYFraction, 0.001f)
+        assertEquals(1.65f, transformed.scale, 0.001f)
+        assertEquals(-22.5f, transformed.freeRotationDeg, 0.001f)
+        assertFalse(transformed.isTransformDefault)
+
+        // Storage roundtrip preserves transform fields
+        val savedProj = vm.uiState.value.project!!
+        runBlocking { EditorStorage.saveDraft(app, savedProj) }
+        val reloaded = runBlocking { EditorStorage.loadDraft(app, savedProj.id) }!!
+        val reloadedImg = reloaded.clips.first { it.id == "img1" }
+        assertEquals(0.28f, reloadedImg.offsetXFraction, 0.001f)
+        assertEquals(-0.35f, reloadedImg.offsetYFraction, 0.001f)
+        assertEquals(1.65f, reloadedImg.scale, 0.001f)
+        assertEquals(-22.5f, reloadedImg.freeRotationDeg, 0.001f)
+
+        // Reset restores defaults and Undo restores custom transform
+        vm.resetActiveClipTransform()
+        val resetImg = vm.uiState.value.project!!.clips.first { it.id == "img1" }
+        assertTrue(resetImg.isTransformDefault)
+        assertEquals(1f, resetImg.opacity, 0.001f)
+
+        vm.undo()
+        val undoneImg = vm.uiState.value.project!!.clips.first { it.id == "img1" }
+        assertEquals(1.65f, undoneImg.scale, 0.001f)
+        assertEquals(-22.5f, undoneImg.freeRotationDeg, 0.001f)
     }
 }

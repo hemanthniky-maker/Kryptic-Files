@@ -393,9 +393,19 @@ private fun KrypticApp(
         }
     }
 
-    // Editor in-app clip & audio pickers
+    // Zero-permission system SRT/VTT subtitle fallback when All Files Access isn't granted
+    val editorSrtPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            editorViewModel.importSrt(uri)
+        }
+    }
+
+    // Editor in-app clip, audio & subtitle pickers
     var showEditorClipPicker by remember { mutableStateOf(false) }
     var showEditorAudioPicker by remember { mutableStateOf(false) }
+    var showEditorSrtPicker by remember { mutableStateOf(false) }
 
     val driveAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -1730,6 +1740,14 @@ private fun KrypticApp(
                             editorAudioPickerLauncher.launch(arrayOf("audio/*"))
                         }
                     },
+                    onPickSrt = {
+                        if (explorerHasFullAccess) {
+                            showEditorSrtPicker = true
+                        } else {
+                            editorSrtPickerLauncher.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*"))
+                        }
+                    },
+                    onSetPendingNewProjectConfig = editorViewModel::setPendingNewProjectConfig,
                     onOpenDraft = editorViewModel::openDraft,
                     onDeleteDraft = editorViewModel::deleteDraft,
                     onSaveDraft = { editorViewModel.saveDraft(showToast = true) },
@@ -1743,6 +1761,7 @@ private fun KrypticApp(
                     onSelectAudioClip = editorViewModel::selectAudioClip,
                     onSelectText = editorViewModel::selectTextOverlay,
                     onClearSubSelection = editorViewModel::clearSubSelection,
+                    onClearAllSelection = editorViewModel::clearSelection,
                     onSetActiveTool = editorViewModel::setActiveTool,
                     onToggleSnap = editorViewModel::toggleSnapEnabled,
                     onSetPlayheadMs = editorViewModel::setPlayheadMs,
@@ -1762,16 +1781,23 @@ private fun KrypticApp(
                     onDeleteClip = editorViewModel::deleteActiveClip,
                     onDeleteClipById = editorViewModel::deleteClipById,
                     onMoveClip = editorViewModel::moveActiveClip,
+                    onNudgeTimelineItem = editorViewModel::nudgeActiveTimelineItem,
                     onSetSpeed = editorViewModel::setClipSpeed,
+                    onToggleReverse = editorViewModel::toggleReverseActiveClip,
                     onSetFades = { fIn, fOut -> editorViewModel.setClipFades(fIn, fOut, false) },
+                    onUnlinkClip = editorViewModel::unlinkClip,
+                    onUnlinkAudio = editorViewModel::unlinkAudioClip,
                     onApplyPreset = editorViewModel::applyColorPreset,
                     onUpdateGrade = { fn -> editorViewModel.updateActiveColorGrade(fn, false) },
                     onSetAspectRatio = editorViewModel::setAspectRatio,
+                    onUpdateActiveClipTransform = editorViewModel::updateActiveClipTransform,
+                    onResetActiveClipTransform = editorViewModel::resetActiveClipTransform,
                     onRotate90 = editorViewModel::rotateActiveClip90,
                     onFlipH = editorViewModel::toggleActiveFlipH,
                     onFlipV = editorViewModel::toggleActiveFlipV,
                     onSetOpacity = { op -> editorViewModel.setActiveOpacity(op, false) },
                     onAddText = { txt -> editorViewModel.addTextOverlay(txt) },
+                    onApplyStyleToAllSubtitles = editorViewModel::applyStyleToAllSubtitles,
                     onDuplicateText = editorViewModel::duplicateTextOverlay,
                     onUpdateText = editorViewModel::updateTextOverlay,
                     onTrimTextByDelta = editorViewModel::trimTextByDelta,
@@ -1916,6 +1942,21 @@ private fun KrypticApp(
                     showEditorAudioPicker = false
                     files.firstOrNull()?.let { f ->
                         editorViewModel.addAudioTrack(Uri.fromFile(f))
+                    }
+                }
+            )
+        }
+
+        if (showEditorSrtPicker) {
+            InAppFilePickerDialog(
+                title = "Select subtitles (.srt / .vtt)",
+                allowMultiple = false,
+                allowedExtensions = setOf("srt", "vtt"),
+                onDismiss = { showEditorSrtPicker = false },
+                onConfirmFiles = { files ->
+                    showEditorSrtPicker = false
+                    files.firstOrNull()?.let { f ->
+                        editorViewModel.importSrt(Uri.fromFile(f))
                     }
                 }
             )

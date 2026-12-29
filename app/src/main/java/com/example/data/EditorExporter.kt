@@ -266,8 +266,8 @@ object EditorExporter {
         val layoutLeft = (width - maxTextWidth) / 2f
 
         if (overlay.hasBackgroundPill) {
-            val padH = textPx * 0.55f
-            val padV = textPx * 0.28f
+            val padH = textPx * overlay.pillPaddingHFactor.coerceIn(0.1f, 1.6f)
+            val padV = textPx * overlay.pillPaddingVFactor.coerceIn(0.05f, 1.0f)
             val pillLeft = (width - maxLineW) / 2f - padH
             val pillRight = (width + maxLineW) / 2f + padH
             val pillRect = RectF(
@@ -276,10 +276,13 @@ object EditorExporter {
                 pillRight.coerceAtMost(width - 8f),
                 (topY + textBlockH + padV).coerceAtMost(height - 8f)
             )
+            val rawColor = overlay.pillColorHex.toInt()
+            val alphaInt = (overlay.pillOpacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+            val corner = textPx * overlay.pillCornerRadiusFactor.coerceIn(0f, 1.0f)
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(190, 8, 8, 10)
+                color = Color.argb(alphaInt, Color.red(rawColor), Color.green(rawColor), Color.blue(rawColor))
             }
-            canvas.drawRoundRect(pillRect, textPx * 0.36f, textPx * 0.36f, bgPaint)
+            canvas.drawRoundRect(pillRect, corner, corner, bgPaint)
         }
 
         canvas.save()
@@ -321,16 +324,16 @@ object EditorExporter {
 
         val videoOrder = project.videoTracks.associate { it.id to it.orderIndex }
         val visibleClips = project.clips
-            .filter { project.isTrackVisible(it.trackId) && File(it.cachePath).exists() }
+            .filter { project.isTrackVisible(it.trackId) && File(it.effectivePlaybackPath).exists() }
             .sortedWith(compareBy({ videoOrder[it.trackId] ?: 0 }, { it.timelineStartMs }))
 
         visibleClips.forEach { clip ->
             if (clip.isImage) {
-                args += listOf("-loop", "1", "-t", fmtSec(clip.effectiveDurationMs), "-i", clip.cachePath)
+                args += listOf("-loop", "1", "-t", fmtSec(clip.effectiveDurationMs), "-i", clip.effectivePlaybackPath)
             } else {
                 val ss = fmtSec(clip.trimStartMs)
                 val dur = fmtSec(clip.trimmedSourceMs)
-                args += listOf("-ss", ss, "-t", dur, "-i", clip.cachePath)
+                args += listOf("-ss", ss, "-t", dur, "-i", clip.effectivePlaybackPath)
             }
         }
 
@@ -338,13 +341,13 @@ object EditorExporter {
             !project.isTrackMuted(it.trackId) &&
                 !it.muted &&
                 it.volume > 0.001f &&
-                File(it.cachePath).exists()
+                File(it.effectivePlaybackPath).exists()
         }
         val audioInputStartIdx = visibleClips.size
         activeAudioClips.forEach { track ->
             val ss = fmtSec(track.trimStartMs)
-            val dur = fmtSec(track.trimmedDurationMs)
-            args += listOf("-ss", ss, "-t", dur, "-i", track.cachePath)
+            val dur = fmtSec(track.trimmedSourceMs)
+            args += listOf("-ss", ss, "-t", dur, "-i", track.effectivePlaybackPath)
         }
 
         val overlayInputStartIdx = visibleClips.size + activeAudioClips.size
@@ -375,14 +378,17 @@ object EditorExporter {
                 outW = outW,
                 outH = outH,
                 renderFps = renderFps,
-                timelineStartSec = startSec,
-                isOverlayTrack = (videoOrder[clip.trackId] ?: 0) > 0
+                timelineStartSec = startSec
             )
+            val ox = fmtFloat(clip.offsetXFraction.coerceIn(-1f, 1f))
+            val oy = fmtFloat(clip.offsetYFraction.coerceIn(-1f, 1f))
+            val xExpr = "(W-w)/2+(W*$ox)"
+            val yExpr = "(H-h)/2+(H*$oy)"
             filterParts += "[$i:v]$vChain[$vLabel]"
-            filterParts += "[$currentVLabel][$vLabel]overlay=0:0:enable='between(t,$startSec,$endSec)':eof_action=pass[$vOutLabel]"
+            filterParts += "[$currentVLabel][$vLabel]overlay=x='$xExpr':y='$yExpr':enable='between(t,$startSec,$endSec)':eof_action=pass[$vOutLabel]"
             currentVLabel = vOutLabel
 
-            if (!project.isTrackMuted(clip.trackId) && !clip.isImage && clip.hasAudio && !clip.muted && clip.volume > 0.001f) {
+            if (!clip.hasDetachedAudio && !project.isTrackMuted(clip.trackId) && !clip.isImage && clip.hasAudio && !clip.muted && clip.volume > 0.001f) {
                 val aLabel = "aclip$i"
                 filterParts += buildTimelineClipAudioChain(i, clip) + "[$aLabel]"
                 audioMixRefs += "[$aLabel]"
@@ -408,11 +414,14 @@ object EditorExporter {
         activeAudioClips.forEachIndexed { idx, track ->
             val inputIdx = audioInputStartIdx + idx
             val trLabel = "aext$idx"
-            val trimDurSec = fmtSec(track.trimmedDurationMs)
+            val trimDurSec = fmtSec(track.trimmedSourceMs)
             val steps = mutableListOf(
                 "atrim=0:$trimDurSec",
                 "asetpts=PTS-STARTPTS"
             )
+            if (abs(track.speed - 1f) > 0.01f) {
+                steps += buildAtempoStages(track.speed.coerceIn(0.25f, 4f))
+            }
             if (abs(track.volume - 1f) > 0.01f) {
                 steps += "volume=${fmtFloat(track.volume.coerceIn(0f, 2f))}"
             }
@@ -540,8 +549,7 @@ object EditorExporter {
         outW: Int,
         outH: Int,
         renderFps: Int,
-        timelineStartSec: String,
-        isOverlayTrack: Boolean
+        timelineStartSec: String
     ): String {
         val steps = mutableListOf<String>()
 
@@ -563,6 +571,12 @@ object EditorExporter {
         steps += "scale=$outW:$outH:force_original_aspect_ratio=decrease"
         steps += "setsar=1"
         steps += "fps=$renderFps"
+
+        val userScale = clip.scale.coerceIn(0.20f, 4.0f)
+        if (abs(userScale - 1f) > 0.01f) {
+            val sf = fmtFloat(userScale)
+            steps += "scale='max(16,trunc(iw*$sf/2)*2)':'max(16,trunc(ih*$sf/2)*2)'"
+        }
 
         val g = clip.colorGrade
         if (!g.isNeutral) {
@@ -587,10 +601,14 @@ object EditorExporter {
             }
         }
 
-        // Convert to alpha-capable stream so fades, overlay letterbox borders, and track opacity composite cleanly over lower tracks
+        // Convert to alpha-capable stream so fades, free rotation, and track opacity composite cleanly over canvas/lower tracks
         steps += "format=yuva420p"
-        val padColor = if (isOverlayTrack) "black@0.0" else "black"
-        steps += "pad=$outW:$outH:(ow-iw)/2:(oh-ih)/2:$padColor"
+
+        val freeDeg = clip.freeRotationDeg.coerceIn(-180f, 180f)
+        if (abs(freeDeg) > 0.1f) {
+            val radStr = String.format(Locale.US, "%.5f", freeDeg * Math.PI / 180.0)
+            steps += "rotate=$radStr:ow='rotw($radStr)':oh='roth($radStr)':fillcolor=black@0.0"
+        }
 
         val opacity = clip.opacity.coerceIn(0.05f, 1f)
         if (opacity < 0.99f) {

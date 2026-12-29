@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.EditorExporter
+import com.example.data.SrtParser
 import com.example.model.AspectRatioPreset
 import com.example.model.EditorAudioTrack
 import com.example.model.EditorClip
@@ -9,6 +10,7 @@ import com.example.model.EditorColorPresets
 import com.example.model.EditorExportSettings
 import com.example.model.EditorProject
 import com.example.model.EditorTextOverlay
+import com.example.model.EditorToolTab
 import com.example.model.EditorTrack
 import com.example.model.EditorTrackType
 import com.example.model.ExportResolution
@@ -320,5 +322,112 @@ class EditorLogicUnitTest {
         )
         assertEquals(1080, outW)
         assertEquals(1920, outH)
+    }
+
+    @Test
+    fun `timelineDisplayTracks stacks SUB and text on top V2 above V1 and audio downward`() {
+        val tracks = listOf(
+            EditorTrack(id = "v1", type = EditorTrackType.VIDEO, name = "V1", orderIndex = 0),
+            EditorTrack(id = "v2", type = EditorTrackType.VIDEO, name = "V2", orderIndex = 1),
+            EditorTrack(id = "a1", type = EditorTrackType.AUDIO, name = "A1", orderIndex = 0),
+            EditorTrack(id = "a2", type = EditorTrackType.AUDIO, name = "A2", orderIndex = 1),
+            EditorTrack(id = "t1", type = EditorTrackType.TEXT, name = "T1", orderIndex = 0),
+            EditorTrack(id = EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID, type = EditorTrackType.TEXT, name = "SUB", orderIndex = 100)
+        )
+        val ordered = EditorProject(tracks = tracks).timelineDisplayTracks().map { it.name }
+        assertEquals(listOf("SUB", "T1", "V2", "V1", "A1", "A2"), ordered)
+        assertEquals("Edit", EditorToolTab.EDIT.label)
+        assertEquals(
+            listOf(
+                EditorToolTab.EDIT,
+                EditorToolTab.TRANSFORM,
+                EditorToolTab.STYLE,
+                EditorToolTab.TEXT,
+                EditorToolTab.AUDIO
+            ),
+            EditorToolTab.entries
+        )
+        assertNotNull(AspectRatioPreset.R_4_3.ratio)
+    }
+
+    @Test
+    fun `srt parser parses srt and vtt cues cleans html and resolves overlaps`() {
+        val rawSrt = """
+            1
+            00:00:01,000 --> 00:00:03,500
+            <b>Hello</b> world
+
+            2
+            00:00:03,000 --> 00:00:05,250
+            Second line
+        """.trimIndent()
+
+        val cues = SrtParser.parse(rawSrt)
+        assertEquals(2, cues.size)
+        assertEquals(1_000L, cues[0].startMs)
+        assertEquals(3_500L, cues[0].endMs)
+        assertEquals("Hello world", cues[0].text)
+        // Cue 2 overlapped Cue 1 at 3000 < 3500 -> clamped safely to start at 3500
+        assertEquals(3_500L, cues[1].startMs)
+        assertEquals(5_250L, cues[1].endMs)
+
+        val rawVtt = """
+            WEBVTT
+
+            00:02.500 --> 00:04.000
+            Quick VTT caption
+        """.trimIndent()
+        val vttCues = SrtParser.parse(rawVtt)
+        assertEquals(1, vttCues.size)
+        assertEquals(2_500L, vttCues[0].startMs)
+        assertEquals(4_000L, vttCues[0].endMs)
+        val overlays = SrtParser.toOverlays(vttCues, EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID)
+        assertTrue(overlays.single().isSubtitle)
+        assertEquals(EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID, overlays.single().trackId)
+    }
+
+    @Test
+    fun `linked audio duration scales with speed and respects reversed path`() {
+        val audio = EditorAudioTrack(
+            sourceUriString = "file:///tmp/a.mp4",
+            cachePath = "/tmp/orig.mp4",
+            displayName = "orig.mp4",
+            durationMs = 10_000L,
+            trimStartMs = 2_000L,
+            trimEndMs = 6_000L,
+            speed = 2f,
+            isReversed = true,
+            reversedCachePath = "/tmp/rev.mp4"
+        )
+        assertEquals(4_000L, audio.trimmedSourceMs)
+        assertEquals(2_000L, audio.trimmedDurationMs)
+        assertEquals("/tmp/rev.mp4", audio.effectivePlaybackPath)
+    }
+
+    @Test
+    fun `spatial transform clamps bounds cleanly and detects default transform`() {
+        val clean = clip(id = "clean")
+        assertTrue(clean.isTransformDefault)
+
+        val wild = clean.copy(
+            offsetXFraction = 2.5f,
+            offsetYFraction = -3.0f,
+            scale = 8.0f,
+            freeRotationDeg = 275f,
+            opacity = 0.01f
+        )
+        assertFalse(wild.isTransformDefault)
+
+        val clamped = EditorProject(clips = listOf(wild)).ensureTracksAndClamp().clips.single()
+        assertEquals(1f, clamped.offsetXFraction, 0.0001f)
+        assertEquals(-1f, clamped.offsetYFraction, 0.0001f)
+        assertEquals(4.0f, clamped.scale, 0.0001f)
+        assertEquals(180f, clamped.freeRotationDeg, 0.0001f)
+        assertEquals(0.15f, clamped.opacity, 0.0001f)
+
+        val tiny = clean.copy(scale = 0.02f, freeRotationDeg = -250f)
+        val clampedTiny = EditorProject(clips = listOf(tiny)).ensureTracksAndClamp().clips.single()
+        assertEquals(0.20f, clampedTiny.scale, 0.0001f)
+        assertEquals(-180f, clampedTiny.freeRotationDeg, 0.0001f)
     }
 }

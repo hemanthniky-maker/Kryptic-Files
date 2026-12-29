@@ -1,0 +1,699 @@
+package com.example.ui.components
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.RenderEffect
+import android.os.Build
+import android.util.LruCache
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.example.R
+import com.example.model.EditorAudioTrack
+import com.example.model.EditorClip
+import com.example.model.EditorColorGrade
+import com.example.model.EditorProject
+import com.example.model.EditorTextOverlay
+import com.example.ui.theme.KrypticMonoStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Composable
+fun KrypticEditorViewport(
+    project: EditorProject,
+    playheadMs: Long,
+    activeClip: EditorClip?,
+    activeTextId: String?,
+    isLoadingMedia: Boolean,
+    snapEnabled: Boolean,
+    trackPlayers: Map<String, ExoPlayer>,
+    onClearAllSelection: () -> Unit,
+    onUpdateClipTransform: (recordUndo: Boolean, transform: (EditorClip) -> EditorClip) -> Unit,
+    onSelectText: (String?) -> Unit,
+    onUpdateText: (String, Boolean, (EditorTextOverlay) -> EditorTextOverlay) -> Unit,
+    onCommitContinuousEdit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeVisuals = remember(project, playheadMs) {
+        if (playheadMs >= project.totalDurationMs && project.totalDurationMs > 0L) {
+            project.activeVisualClipsAt((playheadMs - 1L).coerceAtLeast(0L))
+        } else {
+            project.activeVisualClipsAt(playheadMs)
+        }
+    }
+    val ratioSourceClip = activeVisuals.lastOrNull() ?: activeClip ?: project.clips.firstOrNull()
+    val previewRatio = project.aspectRatio.ratio ?: run {
+        val c = ratioSourceClip
+        if (c != null && c.height > 0) {
+            val rot = c.rotationDeg % 180 != 0
+            val w = if (rot) c.height else c.width
+            val h = if (rot) c.width else c.height
+            (w.toFloat() / h.coerceAtLeast(1).toFloat()).coerceIn(0.45f, 2.2f)
+        } else 9f / 16f
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                detectTapGestures { onClearAllSelection() }
+            }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("editor_viewport_root"),
+        contentAlignment = Alignment.Center
+    ) {
+        val availW = maxWidth
+        val availH = maxHeight
+        val fitW = minOf(availW, availH * previewRatio).coerceAtLeast(48.dp)
+        val fitH = (fitW / previewRatio).coerceAtMost(availH).coerceAtLeast(48.dp)
+
+        var stageSize by remember { mutableStateOf(IntSize.Zero) }
+        var isTransformingLayer by remember { mutableStateOf(false) }
+        var isDraggingText by remember { mutableStateOf(false) }
+        var showSnapCenterXGuide by remember { mutableStateOf(false) }
+        var showSnapCenterYGuide by remember { mutableStateOf(false) }
+        var showAngleSnapGuide by remember { mutableStateOf(false) }
+
+        val density = LocalDensity.current
+        val primaryColor = MaterialTheme.colorScheme.primary
+        val activeByTrackId = remember(activeVisuals) { activeVisuals.associateBy { it.trackId } }
+        val activeClipVisibleNow = remember(activeVisuals, activeClip?.id) {
+            activeClip != null && activeVisuals.any { it.id == activeClip.id }
+        }
+        val latestProject by rememberUpdatedState(project)
+        val latestActiveClip by rememberUpdatedState(activeClip)
+        val latestActiveVisible by rememberUpdatedState(activeClipVisibleNow)
+        val latestSnapEnabled by rememberUpdatedState(snapEnabled)
+        val latestStageSize by rememberUpdatedState(stageSize)
+        val latestOnUpdateTransform by rememberUpdatedState(onUpdateClipTransform)
+        val latestOnClearAll by rememberUpdatedState(onClearAllSelection)
+        val latestOnCommit by rememberUpdatedState(onCommitContinuousEdit)
+
+        val dashStroke = remember {
+            Stroke(width = 3.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f))
+        }
+
+        Box(
+            modifier = Modifier
+                .size(fitW, fitH)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black)
+                .onSizeChanged { stageSize = it }
+                .testTag("editor_viewport_stage")
+        ) {
+            // Render visible VIDEO tracks bottom-to-top so overlay tracks composite cleanly
+            project.videoTracks.forEach { track ->
+                key(track.id) {
+                    val clip = activeByTrackId[track.id]
+                    val ep = trackPlayers[track.id]
+                    val isSelectedClip = clip != null && clip.id == activeClip?.id
+
+                    val grade = clip?.colorGrade ?: EditorColorGrade()
+                    val rotZ = (clip?.rotationDeg ?: 0).toFloat()
+                    val freeRotZ = clip?.freeRotationDeg ?: 0f
+                    val isQuarterTurn = (clip?.rotationDeg ?: 0) % 180 != 0
+                    val sX = if (clip?.flipH == true) -1f else 1f
+                    val sY = if (clip?.flipV == true) -1f else 1f
+                    val userScale = clip?.scale?.coerceIn(0.20f, 4.0f) ?: 1f
+                    val tx = (clip?.offsetXFraction ?: 0f) * stageSize.width.toFloat()
+                    val ty = (clip?.offsetYFraction ?: 0f) * stageSize.height.toFloat()
+
+                    val localEffMs = if (clip != null) {
+                        (playheadMs - clip.timelineStartMs).coerceIn(0L, clip.effectiveDurationMs)
+                    } else 0L
+                    val fadeMult = clip?.let { computeFadeMultiplier(it, localEffMs) } ?: 1f
+                    val alphaVal = if (clip != null && track.visible) {
+                        (clip.opacity.coerceIn(0.15f, 1f) * fadeMult).coerceIn(0f, 1f)
+                    } else 0f
+
+                    val rotScale = remember(stageSize, clip?.width, clip?.height, isQuarterTurn) {
+                        if (!isQuarterTurn || clip == null || stageSize.width <= 0 || stageSize.height <= 0) {
+                            1f
+                        } else {
+                            val sw = stageSize.width.toFloat()
+                            val sh = stageSize.height.toFloat()
+                            val srcRatio = clip.width.coerceAtLeast(1).toFloat() / clip.height.coerceAtLeast(1).toFloat()
+                            val rotRatio = clip.height.coerceAtLeast(1).toFloat() / clip.width.coerceAtLeast(1).toFloat()
+                            val rawFitW = if (sw / sh > srcRatio) sh * srcRatio else sw
+                            val targetW = if (sw / sh > rotRatio) sh * rotRatio else sw
+                            val targetH = targetW / rotRatio.coerceAtLeast(0.01f)
+                            if (rawFitW > 0f) (targetH / rawFitW).coerceIn(0.25f, 4f) else 1f
+                        }
+                    }
+
+                    val layerTransformMod = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationX = tx
+                            translationY = ty
+                            scaleX = userScale
+                            scaleY = userScale
+                            rotationZ = freeRotZ
+                        }
+
+                    if (ep != null) {
+                        var lastGradeCache by remember { mutableStateOf<EditorColorGrade?>(null) }
+                        var cachedLayerPaint by remember { mutableStateOf<Paint?>(null) }
+                        val showVideoView = clip != null && !clip.isImage && track.visible && alphaVal > 0.005f
+                        val videoAlpha = if (showVideoView) alphaVal else 0f
+
+                        Box(
+                            modifier = layerTransformMod.graphicsLayer {
+                                scaleX = sX
+                                scaleY = sY
+                                alpha = videoAlpha
+                            }
+                        ) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    (LayoutInflater.from(ctx).inflate(R.layout.editor_player_view, null, false) as PlayerView).apply {
+                                        this.player = ep
+                                    }
+                                },
+                                update = { pv ->
+                                    if (pv.player !== ep) pv.player = ep
+                                    val desiredVis = if (showVideoView) View.VISIBLE else View.INVISIBLE
+                                    if (pv.visibility != desiredVis) {
+                                        pv.visibility = desiredVis
+                                    }
+                                    if (showVideoView && lastGradeCache != grade) {
+                                        lastGradeCache = grade
+                                        val cm = if (grade.isNeutral) null else buildAndroidColorMatrix(grade)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            pv.setRenderEffect(
+                                                cm?.let { RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(it)) }
+                                            )
+                                        } else {
+                                            val targetView = findTextureView(pv) ?: pv
+                                            val nextPaint = cm?.let { Paint().apply { colorFilter = ColorMatrixColorFilter(it) } }
+                                            cachedLayerPaint = nextPaint
+                                            targetView.setLayerType(View.LAYER_TYPE_HARDWARE, nextPaint)
+                                        }
+                                    } else if (showVideoView && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && cachedLayerPaint != null) {
+                                        val targetView = findTextureView(pv) ?: pv
+                                        if (targetView.layerType != View.LAYER_TYPE_HARDWARE) {
+                                            targetView.setLayerType(View.LAYER_TYPE_HARDWARE, cachedLayerPaint)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        rotationZ = rotZ
+                                        scaleX = rotScale
+                                        scaleY = rotScale
+                                    }
+                            )
+                        }
+                    }
+
+                    if (clip != null && clip.isImage && track.visible && alphaVal > 0.005f) {
+                        val imageBitmap by produceState<Bitmap?>(initialValue = null, clip.effectivePlaybackPath) {
+                            value = withContext(Dispatchers.IO) {
+                                decodeScaledBitmap(clip.effectivePlaybackPath, maxSide = 1280)
+                            }
+                        }
+                        val bmp = imageBitmap
+                        if (bmp != null) {
+                            val composeColorFilter = remember(grade) {
+                                if (grade.isNeutral) null
+                                else ColorFilter.colorMatrix(
+                                    androidx.compose.ui.graphics.ColorMatrix(buildAndroidColorMatrix(grade).array)
+                                )
+                            }
+                            Box(
+                                modifier = layerTransformMod.graphicsLayer {
+                                    scaleX = sX
+                                    scaleY = sY
+                                    alpha = alphaVal
+                                }
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = clip.displayName,
+                                    contentScale = ContentScale.Fit,
+                                    colorFilter = composeColorFilter,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            rotationZ = rotZ
+                                            scaleX = rotScale
+                                            scaleY = rotScale
+                                        }
+                                )
+                            }
+                        }
+                    }
+
+                    if (isSelectedClip && track.visible && (!clip!!.isTransformDefault || isTransformingLayer)) {
+                        Box(
+                            modifier = layerTransformMod.drawWithContent {
+                                drawContent()
+                                drawRoundRect(
+                                    color = primaryColor.copy(alpha = 0.85f),
+                                    cornerRadius = CornerRadius(12f, 12f),
+                                    style = dashStroke
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Apply top active clip's vignette over visual layers
+            val topClip = activeVisuals.lastOrNull()
+            if (topClip != null && topClip.colorGrade.vignette > 0.02f) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = (topClip.colorGrade.vignette * 0.72f).coerceIn(0f, 0.85f))
+                            ),
+                            radius = size.maxDimension * 0.72f
+                        )
+                    )
+                }
+            }
+
+            // Direct canvas interaction layer (beneath text overlays): drag/pinch/rotate selected clip or tap to deselect
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var pastSlop = false
+                            var didTransform = false
+                            var zoomAccum = 1f
+                            var panAccum = Offset.Zero
+                            var rotAccum = 0f
+
+                            val targetClip = latestActiveClip
+                            val canManipulate = targetClip != null &&
+                                latestActiveVisible &&
+                                !latestProject.isTrackLocked(targetClip.trackId)
+
+                            var workingScale = targetClip?.scale ?: 1f
+                            var workingOx = targetClip?.offsetXFraction ?: 0f
+                            var workingOy = targetClip?.offsetYFraction ?: 0f
+                            var workingRot = targetClip?.freeRotationDeg ?: 0f
+
+                            do {
+                                val event = awaitPointerEvent()
+                                val canceled = event.changes.any { it.isConsumed }
+                                if (canceled) break
+
+                                val zoomChange = event.calculateZoom()
+                                val rotChange = event.calculateRotation()
+                                val panChange = event.calculatePan()
+
+                                if (!pastSlop) {
+                                    zoomAccum *= zoomChange
+                                    rotAccum += rotChange
+                                    panAccum += panChange
+                                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                    val zoomMotion = abs(1f - zoomAccum) * centroidSize
+                                    val rotMotion = abs(rotAccum) * Math.PI.toFloat() * centroidSize / 180f
+                                    val panMotion = panAccum.getDistance()
+                                    if (zoomMotion > touchSlop || rotMotion > touchSlop || panMotion > touchSlop) {
+                                        pastSlop = true
+                                        if (canManipulate) {
+                                            isTransformingLayer = true
+                                        }
+                                    }
+                                }
+
+                                if (pastSlop && canManipulate) {
+                                    val sw = latestStageSize.width.toFloat().coerceAtLeast(1f)
+                                    val sh = latestStageSize.height.toFloat().coerceAtLeast(1f)
+                                    if (abs(zoomChange - 1f) > 0.001f || abs(rotChange) > 0.05f || panChange != Offset.Zero) {
+                                        didTransform = true
+                                        workingScale = (workingScale * zoomChange).coerceIn(0.20f, 4.0f)
+                                        workingOx = (workingOx + panChange.x / sw).coerceIn(-1f, 1f)
+                                        workingOy = (workingOy + panChange.y / sh).coerceIn(-1f, 1f)
+                                        workingRot = normalizeSignedDeg(workingRot + rotChange)
+
+                                        val snapX = latestSnapEnabled && abs(workingOx) < 0.028f
+                                        val snapY = latestSnapEnabled && abs(workingOy) < 0.028f
+                                        val outOx = if (snapX) 0f else workingOx
+                                        val outOy = if (snapY) 0f else workingOy
+
+                                        var outRot = workingRot
+                                        var snappedRot = false
+                                        if (latestSnapEnabled) {
+                                            for (cardinal in listOf(0f, 90f, -90f, 180f, -180f)) {
+                                                if (abs(workingRot - cardinal) < 2.8f) {
+                                                    outRot = cardinal
+                                                    snappedRot = true
+                                                    break
+                                                }
+                                            }
+                                        }
+
+                                        showSnapCenterXGuide = snapX
+                                        showSnapCenterYGuide = snapY
+                                        showAngleSnapGuide = snappedRot
+
+                                        latestOnUpdateTransform(false) { c ->
+                                            c.copy(
+                                                offsetXFraction = outOx,
+                                                offsetYFraction = outOy,
+                                                scale = workingScale,
+                                                freeRotationDeg = outRot
+                                            )
+                                        }
+                                    }
+                                    event.changes.forEach { ch ->
+                                        if (ch.positionChanged()) ch.consume()
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+
+                            isTransformingLayer = false
+                            showSnapCenterXGuide = false
+                            showSnapCenterYGuide = false
+                            showAngleSnapGuide = false
+
+                            if (didTransform) {
+                                latestOnCommit()
+                            } else if (!pastSlop) {
+                                latestOnClearAll()
+                            }
+                        }
+                    }
+            )
+
+            // Alignment guides while dragging text or manipulating active visual layer
+            if (isDraggingText || isTransformingLayer) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    if (isDraggingText || showSnapCenterXGuide) {
+                        drawLine(
+                            color = primaryColor.copy(alpha = if (showSnapCenterXGuide) 0.9f else 0.45f),
+                            start = Offset(cx, 0f),
+                            end = Offset(cx, size.height),
+                            strokeWidth = if (showSnapCenterXGuide) 2.5f else 1.5f
+                        )
+                    }
+                    if (showSnapCenterYGuide) {
+                        drawLine(
+                            color = primaryColor.copy(alpha = 0.9f),
+                            start = Offset(0f, cy),
+                            end = Offset(size.width, cy),
+                            strokeWidth = 2.5f
+                        )
+                    }
+                    if (showAngleSnapGuide) {
+                        drawCircle(
+                            color = primaryColor.copy(alpha = 0.65f),
+                            radius = 12f,
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 2f)
+                        )
+                    }
+                }
+            }
+
+            // Visible text track overlays ordered by track orderIndex
+            if (stageSize.width > 0 && stageSize.height > 0) {
+                val stageW = stageSize.width.toFloat()
+                val stageH = stageSize.height.toFloat()
+                val previewScale = minOf(stageW, stageH) / 360f
+                val textTrackOrder = remember(project.textTracks) {
+                    project.textTracks.associate { it.id to it.orderIndex }
+                }
+                val visibleTexts = project.textOverlays
+                    .filter {
+                        project.isTrackVisible(it.trackId) &&
+                            playheadMs in it.startMs..it.endMs &&
+                            it.text.isNotBlank()
+                    }
+                    .sortedBy { textTrackOrder[it.trackId] ?: 0 }
+
+                visibleTexts.forEach { ov ->
+                    var overlayHeightPx by remember(ov.id) { mutableIntStateOf(0) }
+                    val latestOv by rememberUpdatedState(ov)
+                    val latestOnUpdateText by rememberUpdatedState(onUpdateText)
+                    val latestCommit by rememberUpdatedState(onCommitContinuousEdit)
+                    val isSelected = ov.id == activeTextId
+
+                    val textPx = (ov.fontSizeSp * previewScale * 0.92f).coerceIn(11f, stageH * 0.14f)
+                    val textSp = with(density) { textPx.toSp() }
+                    val padHDp = with(density) { (textPx * ov.pillPaddingHFactor.coerceIn(0.1f, 1.6f)).toDp() }
+                    val padVDp = with(density) { (textPx * ov.pillPaddingVFactor.coerceIn(0.05f, 1.0f)).toDp() }
+                    val pillRadiusDp = with(density) { (textPx * ov.pillCornerRadiusFactor.coerceIn(0f, 1.0f)).toDp() }
+                    val pillRadiusPx = with(density) { pillRadiusDp.toPx() }
+                    val pillBgColor = if (ov.hasBackgroundPill) {
+                        Color(ov.pillColorHex).copy(alpha = ov.pillOpacity.coerceIn(0f, 1f))
+                    } else Color.Transparent
+                    val centerYPx = stageH * ov.normalizedY.coerceIn(0.10f, 0.90f)
+                    val topYPx = (centerYPx - overlayHeightPx / 2f)
+                        .coerceIn(stageH * 0.04f, (stageH - overlayHeightPx - stageH * 0.04f).coerceAtLeast(stageH * 0.04f))
+                        .roundToInt()
+
+                    Surface(
+                        color = pillBgColor,
+                        shape = RoundedCornerShape(pillRadiusDp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .offset { IntOffset(0, topYPx) }
+                            .padding(horizontal = 14.dp)
+                            .onSizeChanged { overlayHeightPx = it.height }
+                            .then(
+                                if (isSelected) {
+                                    Modifier.drawWithContent {
+                                        drawContent()
+                                        drawRoundRect(
+                                            color = primaryColor,
+                                            cornerRadius = CornerRadius(pillRadiusPx, pillRadiusPx),
+                                            style = dashStroke
+                                        )
+                                    }
+                                } else Modifier
+                            )
+                            .pointerInput(ov.id, stageH) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        onSelectText(ov.id)
+                                        isDraggingText = true
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val cur = latestOv
+                                        val deltaNorm = dragAmount.y / stageH.coerceAtLeast(1f)
+                                        val rawNextY = (cur.normalizedY + deltaNorm).coerceIn(0.10f, 0.90f)
+                                        val snapped = abs(rawNextY - 0.50f) < 0.025f
+                                        showSnapCenterYGuide = snapped
+                                        val nextY = if (snapped) 0.50f else rawNextY
+                                        latestOnUpdateText(cur.id, false) { it.copy(normalizedY = nextY) }
+                                    },
+                                    onDragEnd = {
+                                        isDraggingText = false
+                                        showSnapCenterYGuide = false
+                                        latestCommit()
+                                    },
+                                    onDragCancel = {
+                                        isDraggingText = false
+                                        showSnapCenterYGuide = false
+                                        latestCommit()
+                                    }
+                                )
+                            }
+                            .pointerInput(ov.id) {
+                                detectTapGestures { onSelectText(ov.id) }
+                            }
+                    ) {
+                        Text(
+                            text = ov.text,
+                            color = Color(ov.colorHex),
+                            fontSize = textSp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            lineHeight = textSp * 1.15f,
+                            modifier = Modifier.padding(horizontal = padHDp, vertical = padVDp)
+                        )
+                    }
+                }
+            }
+
+            // Live transform HUD pill during drag/pinch/rotate
+            if (isTransformingLayer && activeClip != null) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp)
+                ) {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "%.2fx · %+.0f°",
+                            activeClip.scale,
+                            activeClip.freeRotationDeg
+                        ),
+                        style = KrypticMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (isLoadingMedia) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+private fun normalizeSignedDeg(deg: Float): Float {
+    var d = deg % 360f
+    if (d > 180f) d -= 360f
+    if (d < -180f) d += 360f
+    return d
+}
+
+private val previewBitmapCache = object : LruCache<String, Bitmap>(24 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+}
+
+private fun decodeScaledBitmap(path: String, maxSide: Int): Bitmap? {
+    val cacheKey = "$path@$maxSide"
+    previewBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+    val file = File(path)
+    if (!file.exists()) return null
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, opts)
+        var sample = 1
+        while (opts.outWidth / sample > maxSide || opts.outHeight / sample > maxSide) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeFile(path, decodeOpts)?.also { bmp ->
+            previewBitmapCache.put(cacheKey, bmp)
+        }
+    }.getOrNull()
+}
+
+internal fun computeFadeMultiplier(clip: EditorClip, localEffectiveMs: Long): Float {
+    val eff = clip.effectiveDurationMs.coerceAtLeast(1L)
+    val inFactor = if (clip.fadeInMs > 50L) {
+        (localEffectiveMs.toFloat() / clip.fadeInMs.toFloat()).coerceIn(0f, 1f)
+    } else 1f
+    val outFactor = if (clip.fadeOutMs > 50L) {
+        ((eff - localEffectiveMs).toFloat() / clip.fadeOutMs.toFloat()).coerceIn(0f, 1f)
+    } else 1f
+    return minOf(inFactor, outFactor)
+}
+
+private fun findTextureView(view: View): View? {
+    if (view is android.view.TextureView) return view
+    if (view is ViewGroup) {
+        for (i in 0 until view.childCount) {
+            val found = findTextureView(view.getChildAt(i))
+            if (found != null) return found
+        }
+    }
+    return null
+}
+
+private fun buildAndroidColorMatrix(grade: EditorColorGrade): ColorMatrix {
+    val result = ColorMatrix()
+
+    val sat = ColorMatrix().apply { setSaturation(grade.saturation.coerceIn(0f, 2f)) }
+    result.postConcat(sat)
+
+    val c = grade.contrast.coerceIn(0.5f, 1.8f)
+    val b = (grade.brightness.coerceIn(-0.5f, 0.5f) * 255f)
+    val t = (-0.5f * c + 0.5f) * 255f + b
+    val w = grade.warmth.coerceIn(-1f, 1f) * 26f
+
+    val bcw = ColorMatrix(
+        floatArrayOf(
+            c, 0f, 0f, 0f, t + w,
+            0f, c, 0f, 0f, t,
+            0f, 0f, c, 0f, t - w,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+    result.postConcat(bcw)
+    return result
+}

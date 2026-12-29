@@ -1,24 +1,14 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.Paint
-import android.graphics.RenderEffect
 import android.net.Uri
-import android.os.Build
 import android.os.SystemClock
-import android.view.LayoutInflater
-import android.view.View
-import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,13 +16,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,33 +32,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Title
-import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -82,49 +65,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.model.AspectRatioPreset
 import com.example.model.EditorAudioTrack
@@ -137,23 +100,26 @@ import com.example.model.EditorTextOverlay
 import com.example.model.EditorToolTab
 import com.example.model.EditorTrackType
 import com.example.model.EditorUiState
+import com.example.model.ExportResolution
+import com.example.model.NewProjectConfig
 import com.example.ui.components.AmbientObsidianBackdrop
-import com.example.ui.components.EditorExportBottomSheet
-import com.example.ui.components.EditorTimeline
-import com.example.ui.components.EditorToolPanelContent
+import com.example.ui.components.KrypticEditorExportBottomSheet
+import com.example.ui.components.KrypticEditorTimeline
+import com.example.ui.components.KrypticEditorToolBottomRail
+import com.example.ui.components.KrypticEditorToolPanelContent
+import com.example.ui.components.KrypticEditorTopBar
+import com.example.ui.components.KrypticEditorViewport
 import com.example.ui.components.KrypticTabHeader
+import com.example.ui.components.computeFadeMultiplier
 import com.example.ui.components.formatShortTime
 import com.example.ui.components.formatTimecode
 import com.example.ui.theme.KrypticMonoStyle
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 @Composable
 fun EditorScreen(
@@ -163,6 +129,8 @@ fun EditorScreen(
     draftThumbnails: Map<String, Bitmap>,
     onPickClips: () -> Unit,
     onPickAudioTrack: () -> Unit,
+    onPickSrt: () -> Unit,
+    onSetPendingNewProjectConfig: (NewProjectConfig?) -> Unit,
     onOpenDraft: (String) -> Unit,
     onDeleteDraft: (String) -> Unit,
     onSaveDraft: () -> Unit,
@@ -176,6 +144,7 @@ fun EditorScreen(
     onSelectAudioClip: (String?) -> Unit,
     onSelectText: (String?) -> Unit,
     onClearSubSelection: () -> Unit,
+    onClearAllSelection: () -> Unit,
     onSetActiveTool: (EditorToolTab) -> Unit,
     onToggleSnap: () -> Unit,
     onSetPlayheadMs: (Long) -> Unit,
@@ -194,17 +163,24 @@ fun EditorScreen(
     onDuplicateClipById: (String) -> Unit,
     onDeleteClip: () -> Unit,
     onDeleteClipById: (String) -> Unit,
-    onMoveClip: (Int) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onMoveClip: (Int) -> Unit,
+    onNudgeTimelineItem: (Long) -> Unit,
     onSetSpeed: (Float, Boolean) -> Unit,
+    onToggleReverse: () -> Unit,
     onSetFades: (Long, Long) -> Unit,
+    onUnlinkClip: (String) -> Unit,
+    onUnlinkAudio: (String) -> Unit,
     onApplyPreset: (EditorColorGrade) -> Unit,
     onUpdateGrade: ((EditorColorGrade) -> EditorColorGrade) -> Unit,
     onSetAspectRatio: (AspectRatioPreset) -> Unit,
+    onUpdateActiveClipTransform: (Boolean, (EditorClip) -> EditorClip) -> Unit,
+    onResetActiveClipTransform: () -> Unit,
     onRotate90: () -> Unit,
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
     onSetOpacity: (Float) -> Unit,
     onAddText: (String) -> Unit,
+    onApplyStyleToAllSubtitles: (String) -> Unit,
     onDuplicateText: (String) -> Unit,
     onUpdateText: (String, Boolean, (EditorTextOverlay) -> EditorTextOverlay) -> Unit,
     onTrimTextByDelta: (String, Boolean, Long) -> Unit,
@@ -242,7 +218,10 @@ fun EditorScreen(
             savedDrafts = uiState.savedDrafts,
             draftThumbnails = draftThumbnails,
             isLoading = uiState.isLoadingMedia,
-            onNewProject = onPickClips,
+            onNewProject = { cfg ->
+                onSetPendingNewProjectConfig(cfg)
+                onPickClips()
+            },
             onOpenDraft = onOpenDraft,
             onDeleteDraft = onDeleteDraft,
             modifier = modifier
@@ -252,8 +231,7 @@ fun EditorScreen(
 
     var showExitConfirmDialog by remember { mutableStateOf(false) }
     var showDiscardConfirmDialog by remember { mutableStateOf(false) }
-    var showOverflowMenu by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
+    var customTimelineHeightDp by remember(project.id) { mutableStateOf<Dp?>(null) }
 
     val handleExitRequest = {
         if (uiState.hasUnsavedChanges) {
@@ -269,13 +247,15 @@ fun EditorScreen(
     }
 
     val context = LocalContext.current
-    // One ExoPlayer per VIDEO track so overlapping tracks (e.g., V2 over V1) and timeline gaps scrub smoothly
+    // Pool ExoPlayer decoders only for video tracks that currently hold at least one non-image video clip
     val trackPlayers = remember { mutableStateMapOf<String, ExoPlayer>() }
     val loadedClipKeyPerTrack = remember { mutableMapOf<String, String>() }
     val lastAppliedSpeedPerTrack = remember { mutableMapOf<String, Float>() }
     val lastSeekAtPerTrack = remember { mutableMapOf<String, Long>() }
     val lastSeekTargetPerTrack = remember { mutableMapOf<String, Long>() }
     val extraAudioPlayers = remember { mutableStateMapOf<String, ExoPlayer>() }
+    val loadedAudioPathPerId = remember { mutableMapOf<String, String>() }
+    val lastAppliedSpeedPerAudio = remember { mutableMapOf<String, Float>() }
     val lastSeekAtPerAudio = remember { mutableMapOf<String, Long>() }
     val lastSeekTargetPerAudio = remember { mutableMapOf<String, Long>() }
 
@@ -289,16 +269,23 @@ fun EditorScreen(
             lastSeekTargetPerTrack.clear()
             extraAudioPlayers.values.forEach { runCatching { it.release() } }
             extraAudioPlayers.clear()
+            loadedAudioPathPerId.clear()
+            lastAppliedSpeedPerAudio.clear()
             lastSeekAtPerAudio.clear()
             lastSeekTargetPerAudio.clear()
         }
     }
 
-    val videoTrackIdsKey = remember(project.videoTracks) {
-        project.videoTracks.joinToString(",") { it.id }
+    val videoTrackIdsKey = remember(project.videoTracks, project.clips) {
+        project.videoTracks
+            .filter { tr -> project.clips.any { it.trackId == tr.id && !it.isImage } }
+            .joinToString(",") { it.id }
     }
     LaunchedEffect(videoTrackIdsKey) {
-        val currentIds = project.videoTracks.map { it.id }.toSet()
+        val currentIds = project.videoTracks
+            .filter { tr -> project.clips.any { it.trackId == tr.id && !it.isImage } }
+            .map { it.id }
+            .toSet()
         val staleIds = trackPlayers.keys - currentIds
         staleIds.forEach { trackId ->
             trackPlayers.remove(trackId)?.release()
@@ -317,23 +304,37 @@ fun EditorScreen(
     }
 
     val audioTrackSignature = remember(project.audioTracks) {
-        project.audioTracks.joinToString(";") { "${it.id}:${it.cachePath}" }
+        project.audioTracks.joinToString(";") { "${it.id}:${it.effectivePlaybackPath}" }
     }
     LaunchedEffect(audioTrackSignature) {
         val currentIds = project.audioTracks.map { it.id }.toSet()
         val stale = extraAudioPlayers.keys - currentIds
         stale.forEach { id ->
             extraAudioPlayers.remove(id)?.release()
+            loadedAudioPathPerId.remove(id)
+            lastAppliedSpeedPerAudio.remove(id)
             lastSeekAtPerAudio.remove(id)
             lastSeekTargetPerAudio.remove(id)
         }
         project.audioTracks.forEach { track ->
-            if (!extraAudioPlayers.containsKey(track.id) && File(track.cachePath).exists()) {
-                val ap = ExoPlayer.Builder(context).build().apply {
-                    setMediaItem(MediaItem.fromUri(Uri.fromFile(File(track.cachePath))))
-                    prepare()
+            val playbackPath = track.effectivePlaybackPath
+            if (File(playbackPath).exists()) {
+                val existing = extraAudioPlayers[track.id]
+                if (existing == null) {
+                    val ap = ExoPlayer.Builder(context).build().apply {
+                        setMediaItem(MediaItem.fromUri(Uri.fromFile(File(playbackPath))))
+                        prepare()
+                    }
+                    extraAudioPlayers[track.id] = ap
+                    loadedAudioPathPerId[track.id] = playbackPath
+                } else if (loadedAudioPathPerId[track.id] != playbackPath) {
+                    existing.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(playbackPath))))
+                    existing.prepare()
+                    loadedAudioPathPerId[track.id] = playbackPath
+                    lastAppliedSpeedPerAudio.remove(track.id)
+                    lastSeekAtPerAudio.remove(track.id)
+                    lastSeekTargetPerAudio.remove(track.id)
                 }
-                extraAudioPlayers[track.id] = ap
             }
         }
     }
@@ -355,20 +356,21 @@ fun EditorScreen(
         proj.videoTracks.forEach { track ->
             val ep = trackPlayers[track.id] ?: return@forEach
             val clip = activeByTrack[track.id]
-            if (clip == null || clip.isImage || !File(clip.cachePath).exists()) {
+            val playbackPath = clip?.effectivePlaybackPath
+            if (clip == null || clip.isImage || playbackPath.isNullOrBlank() || !File(playbackPath).exists()) {
                 if (ep.playWhenReady) ep.playWhenReady = false
                 lastSeekAtPerTrack.remove(track.id)
                 return@forEach
             }
 
-            val key = "${clip.id}:${clip.cachePath}"
+            val key = "${clip.id}:$playbackPath"
             val newlyLoaded = loadedClipKeyPerTrack[track.id] != key
             if (newlyLoaded) {
                 loadedClipKeyPerTrack[track.id] = key
                 lastAppliedSpeedPerTrack.remove(track.id)
                 lastSeekAtPerTrack.remove(track.id)
                 lastSeekTargetPerTrack.remove(track.id)
-                ep.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(clip.cachePath))))
+                ep.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(playbackPath))))
                 ep.prepare()
             }
 
@@ -401,7 +403,7 @@ fun EditorScreen(
             }
 
             val fadeMult = computeFadeMultiplier(clip, localTimelineMs)
-            ep.volume = if (muted || track.muted || clip.muted || !clip.hasAudio) {
+            ep.volume = if (muted || track.muted || clip.muted || !clip.hasAudio || clip.hasDetachedAudio) {
                 0f
             } else {
                 (clip.volume.coerceIn(0f, 1.5f).coerceAtMost(1f) * fadeMult)
@@ -413,10 +415,15 @@ fun EditorScreen(
 
         proj.audioTracks.forEach { audio ->
             val ap = extraAudioPlayers[audio.id] ?: return@forEach
+            val spd = audio.speed.coerceIn(0.25f, 4f)
+            if (lastAppliedSpeedPerAudio[audio.id] != spd) {
+                ap.setPlaybackSpeed(spd)
+                lastAppliedSpeedPerAudio[audio.id] = spd
+            }
             val inRange = playing && atMs >= audio.startOffsetMs && atMs < audio.timelineEndMs
             if (inRange && !proj.isTrackMuted(audio.trackId) && !audio.muted && !muted && audio.volume > 0.001f) {
                 val localPos = (atMs - audio.startOffsetMs).coerceIn(0L, audio.trimmedDurationMs)
-                val targetSrc = (audio.trimStartMs + localPos).coerceIn(audio.trimStartMs, audio.trimEndMs)
+                val targetSrc = (audio.trimStartMs + (localPos * spd).toLong()).coerceIn(audio.trimStartMs, audio.trimEndMs)
                 val lastSeekAt = lastSeekAtPerAudio[audio.id] ?: 0L
                 val driftSeek = (nowElapsed - lastSeekAt > 650L) &&
                     ap.playbackState == Player.STATE_READY &&
@@ -433,7 +440,7 @@ fun EditorScreen(
                 if (ap.playWhenReady) ap.playWhenReady = false
                 if (!playing && atMs in audio.startOffsetMs..audio.timelineEndMs) {
                     val localPos = (atMs - audio.startOffsetMs).coerceIn(0L, audio.trimmedDurationMs)
-                    val targetSrc = (audio.trimStartMs + localPos).coerceIn(audio.trimStartMs, audio.trimEndMs)
+                    val targetSrc = (audio.trimStartMs + (localPos * spd).toLong()).coerceIn(audio.trimStartMs, audio.trimEndMs)
                     val lastSeekAt = lastSeekAtPerAudio[audio.id] ?: 0L
                     val lastTarget = lastSeekTargetPerAudio[audio.id] ?: Long.MIN_VALUE
                     if ((abs(targetSrc - lastTarget) > 35L && nowElapsed - lastSeekAt > 90L) ||
@@ -450,14 +457,12 @@ fun EditorScreen(
         }
     }
 
-    // Idle scrub synchronization
     LaunchedEffect(uiState.playheadMs, uiState.isPlaying, project, uiState.isPreviewMuted, videoTrackIdsKey) {
         if (!uiState.isPlaying) {
             syncTrackPlayersAt(project, uiState.playheadMs, playing = false, muted = uiState.isPreviewMuted)
         }
     }
 
-    // Real-time master timeline clock for multi-track video + image + audio + gaps playback
     LaunchedEffect(uiState.isPlaying) {
         if (!uiState.isPlaying) {
             trackPlayers.values.forEach { it.playWhenReady = false }
@@ -498,143 +503,43 @@ fun EditorScreen(
         }
     }
 
+    // KrypticEditorTopBar: Project Rename, Project Settings, Export
     val topBarContent: @Composable () -> Unit = {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = handleExitRequest,
-                modifier = Modifier.testTag("editor_back_button")
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back to drafts",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { showRenameDialog = true }
-                    .padding(horizontal = 4.dp)
-            ) {
-                Text(
-                    text = project.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${project.aspectRatio.label} · ${formatShortTime(project.totalDurationMs)} · ${project.tracks.size} tracks${if (uiState.hasUnsavedChanges) " · Unsaved" else ""}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Button(
-                onClick = onOpenExportSheet,
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .height(48.dp)
-                    .padding(vertical = 6.dp)
-                    .testTag("editor_export_button")
-            ) {
-                Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(5.dp))
-                Text("Export", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            }
-
-            Box {
-                IconButton(
-                    onClick = { showOverflowMenu = true },
-                    modifier = Modifier.testTag("editor_overflow_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "More options",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
+        KrypticEditorTopBar(
+            project = project,
+            hasUnsavedChanges = uiState.hasUnsavedChanges,
+            exportSettings = uiState.exportSettings,
+            onBack = handleExitRequest,
+            onRenameProject = onRenameProject,
+            onSetAspectRatio = onSetAspectRatio,
+            onUpdateExportSettings = onUpdateExportSettings,
+            onSaveDraft = onSaveDraft,
+            onPickClips = onPickClips,
+            onPickAudioTrack = onPickAudioTrack,
+            onPickSrt = onPickSrt,
+            onRequestDiscard = {
+                if (uiState.hasUnsavedChanges) {
+                    showDiscardConfirmDialog = true
+                } else {
+                    onDiscardAndCloseProject()
                 }
-                DropdownMenu(
-                    expanded = showOverflowMenu,
-                    onDismissRequest = { showOverflowMenu = false },
-                    offset = DpOffset(x = (-10).dp, y = 4.dp)
-                ) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Bookmark, contentDescription = null) },
-                        text = { Text("Save draft") },
-                        onClick = {
-                            showOverflowMenu = false
-                            onSaveDraft()
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                        text = { Text("Add video or photo clips") },
-                        onClick = {
-                            showOverflowMenu = false
-                            onPickClips()
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
-                        text = { Text("Import audio file") },
-                        onClick = {
-                            showOverflowMenu = false
-                            onPickAudioTrack()
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null) },
-                        text = { Text("Rename project") },
-                        onClick = {
-                            showOverflowMenu = false
-                            showRenameDialog = true
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        text = { Text("Discard & close", color = MaterialTheme.colorScheme.error) },
-                        onClick = {
-                            showOverflowMenu = false
-                            if (uiState.hasUnsavedChanges) {
-                                showDiscardConfirmDialog = true
-                            } else {
-                                onDiscardAndCloseProject()
-                            }
-                        }
-                    )
-                }
-            }
-        }
+            },
+            onOpenExportSheet = onOpenExportSheet
+        )
     }
 
+    // KrypticEditorViewport: Interactive layer drag/pinch/rotate + text overlays
     val previewStage: @Composable (Modifier) -> Unit = { stageMod ->
-        EditorPreviewStage(
+        KrypticEditorViewport(
             project = project,
             playheadMs = uiState.playheadMs,
-            activeClipFallback = uiState.activeClip,
+            activeClip = uiState.activeClip,
             activeTextId = uiState.activeTextId,
             isLoadingMedia = uiState.isLoadingMedia,
+            snapEnabled = uiState.snapEnabled,
             trackPlayers = trackPlayers,
+            onClearAllSelection = onClearAllSelection,
+            onUpdateClipTransform = onUpdateActiveClipTransform,
             onSelectText = onSelectText,
             onUpdateText = onUpdateText,
             onCommitContinuousEdit = onCommitContinuousEdit,
@@ -658,85 +563,103 @@ fun EditorScreen(
             onTogglePreviewMuted = onTogglePreviewMuted,
             onPickClips = onPickClips,
             onPickAudioTrack = onPickAudioTrack,
-            onAddTextQuick = {
-                onAddText("Title")
-            },
+            onPickSrt = onPickSrt,
+            onAddTextQuick = { onAddText("Title") },
             onAddTrack = onAddTrack
         )
     }
 
-    val timelinePane: @Composable (Dp) -> Unit = { maxH ->
-        EditorTimeline(
-            project = project,
-            activeClipId = uiState.activeClip?.id,
-            activeAudioClipId = uiState.activeAudioClip?.id,
-            activeTextId = uiState.activeTextId,
-            playheadMs = uiState.playheadMs,
-            zoomPxPerSec = uiState.timelineZoomPxPerSec,
-            snapEnabled = uiState.snapEnabled,
-            isPlaying = uiState.isPlaying,
-            filmstrips = filmstrips,
-            waveforms = waveforms,
-            maxTracksHeight = maxH,
-            onSeek = onSetPlayheadMs,
-            onSelectClip = onSelectClip,
-            onSelectAudioClip = { onSelectAudioClip(it) },
-            onSelectText = { onSelectText(it) },
-            onClearSubSelection = onClearSubSelection,
-            onTrimClipByDelta = onTrimClipByDelta,
-            onResetClipTrim = onResetClipTrim,
-            onSplitAtPlayhead = onSplit,
-            onDuplicateClip = onDuplicateClipById,
-            onToggleClipMute = onToggleClipMuteById,
-            onDeleteClip = onDeleteClipById,
-            onMoveVideoClip = onMoveVideoClip,
-            onTrimAudioClipByDelta = onTrimAudioClipByDelta,
-            onResetAudioClipTrim = onResetAudioClipTrim,
-            onDuplicateAudioClip = onDuplicateAudioClip,
-            onToggleAudioTrackMute = onToggleAudioTrackMute,
-            onDeleteAudioTrack = onDeleteAudioTrack,
-            onMoveAudioClip = onMoveAudioClip,
-            onTrimTextByDelta = onTrimTextByDelta,
-            onUpdateText = onUpdateText,
-            onDuplicateText = onDuplicateText,
-            onDeleteText = onDeleteText,
-            onMoveTextOverlay = onMoveTextOverlay,
-            onCommitContinuousEdit = onCommitContinuousEdit,
-            onAddTrack = onAddTrack,
-            onRemoveTrack = onRemoveTrack,
-            onToggleTrackVisibility = onToggleTrackVisibility,
-            onToggleTrackMute = onToggleTrackMute,
-            onToggleTrackLock = onToggleTrackLock,
-            onZoomChange = onSetZoom
-        )
-    }
+    // KrypticEditorTimeline: Dynamic Resizable Timeline + Suitcase Drag Handle
+    val timelinePane: @Composable (Dp?, Dp, ((Float) -> Unit)?, (() -> Unit)?) -> Unit =
+        { dynamicH, maxH, onResizeDelta, onResetH ->
+            KrypticEditorTimeline(
+                project = project,
+                activeClipId = uiState.activeClip?.id,
+                activeAudioClipId = uiState.activeAudioClip?.id,
+                activeTextId = uiState.activeTextId,
+                playheadMs = uiState.playheadMs,
+                zoomPxPerSec = uiState.timelineZoomPxPerSec,
+                snapEnabled = uiState.snapEnabled,
+                isPlaying = uiState.isPlaying,
+                filmstrips = filmstrips,
+                waveforms = waveforms,
+                reversingClipIds = uiState.reversingClipIds,
+                maxTracksHeight = maxH,
+                timelineHeightDp = dynamicH,
+                onResizeTimelineDeltaDp = onResizeDelta,
+                onResetTimelineHeight = onResetH,
+                onSeek = onSetPlayheadMs,
+                onSelectClip = onSelectClip,
+                onSelectAudioClip = { onSelectAudioClip(it) },
+                onSelectText = { onSelectText(it) },
+                onClearAllSelection = onClearAllSelection,
+                onUnlinkClip = onUnlinkClip,
+                onUnlinkAudio = onUnlinkAudio,
+                onTrimClipByDelta = onTrimClipByDelta,
+                onResetClipTrim = onResetClipTrim,
+                onSplitAtPlayhead = onSplit,
+                onDuplicateClip = onDuplicateClipById,
+                onToggleClipMute = onToggleClipMuteById,
+                onDeleteClip = onDeleteClipById,
+                onMoveVideoClip = onMoveVideoClip,
+                onTrimAudioClipByDelta = onTrimAudioClipByDelta,
+                onResetAudioClipTrim = onResetAudioClipTrim,
+                onDuplicateAudioClip = onDuplicateAudioClip,
+                onToggleAudioTrackMute = onToggleAudioTrackMute,
+                onDeleteAudioTrack = onDeleteAudioTrack,
+                onMoveAudioClip = onMoveAudioClip,
+                onTrimTextByDelta = onTrimTextByDelta,
+                onUpdateText = onUpdateText,
+                onDuplicateText = onDuplicateText,
+                onDeleteText = onDeleteText,
+                onMoveTextOverlay = onMoveTextOverlay,
+                onCommitContinuousEdit = onCommitContinuousEdit,
+                onAddTrack = onAddTrack,
+                onRemoveTrack = onRemoveTrack,
+                onToggleTrackVisibility = onToggleTrackVisibility,
+                onToggleTrackMute = onToggleTrackMute,
+                onToggleTrackLock = onToggleTrackLock,
+                onZoomChange = onSetZoom
+            )
+        }
 
+    // KrypticEditorToolPanels: Fixed 5-Group Tool Bar (Edit, Transform, Style, Text, Audio)
     val toolDockPane: @Composable (Modifier) -> Unit = { dockMod ->
-        EditorToolPanelContent(
+        KrypticEditorToolPanelContent(
             tool = uiState.activeTool,
             project = project,
             activeClip = uiState.activeClip,
             activeAudioClip = uiState.activeAudioClip,
             activeText = uiState.activeText,
+            reversingClipIds = uiState.reversingClipIds,
             onClearSubSelection = onClearSubSelection,
+            onSetActiveTool = onSetActiveTool,
             onCommitContinuousEdit = onCommitContinuousEdit,
+            onPickClips = onPickClips,
             onSplit = onSplit,
             onDuplicate = onDuplicate,
             onDeleteClip = onDeleteClip,
-            onMoveClip = onMoveClip,
+            onNudgeTimelineItem = onNudgeTimelineItem,
             onTrimActive = onTrimActive,
             onSetImageDuration = onSetImageDuration,
             onSetSpeed = onSetSpeed,
+            onToggleReverse = onToggleReverse,
             onSetFades = onSetFades,
+            onUnlinkClip = onUnlinkClip,
+            onUnlinkAudio = onUnlinkAudio,
             onApplyPreset = onApplyPreset,
             onUpdateGrade = onUpdateGrade,
             onSetAspectRatio = onSetAspectRatio,
+            onUpdateActiveClipTransform = onUpdateActiveClipTransform,
+            onResetActiveClipTransform = onResetActiveClipTransform,
             onRotate90 = onRotate90,
             onFlipH = onFlipH,
             onFlipV = onFlipV,
             onSetOpacity = onSetOpacity,
             onSelectText = onSelectText,
             onAddText = onAddText,
+            onPickSrt = onPickSrt,
+            onApplyStyleToAllSubtitles = onApplyStyleToAllSubtitles,
             onDuplicateText = onDuplicateText,
             onUpdateText = onUpdateText,
             onDeleteText = onDeleteText,
@@ -753,27 +676,11 @@ fun EditorScreen(
         )
     }
 
-    val showBottomToolRail = uiState.activeAudioClip == null && uiState.activeText == null
     val bottomRail: @Composable () -> Unit = {
-        if (showBottomToolRail) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                EditorToolRailItem(EditorToolTab.TRIM, Icons.Rounded.ContentCut, uiState.activeTool == EditorToolTab.TRIM) { onSetActiveTool(EditorToolTab.TRIM) }
-                if (uiState.activeClip?.isImage != true) {
-                    EditorToolRailItem(EditorToolTab.SPEED, Icons.Rounded.Speed, uiState.activeTool == EditorToolTab.SPEED) { onSetActiveTool(EditorToolTab.SPEED) }
-                }
-                EditorToolRailItem(EditorToolTab.COLOR, Icons.Rounded.Palette, uiState.activeTool == EditorToolTab.COLOR) { onSetActiveTool(EditorToolTab.COLOR) }
-                EditorToolRailItem(EditorToolTab.TRANSFORM, Icons.Rounded.AspectRatio, uiState.activeTool == EditorToolTab.TRANSFORM) { onSetActiveTool(EditorToolTab.TRANSFORM) }
-                EditorToolRailItem(EditorToolTab.TEXT, Icons.Rounded.Title, uiState.activeTool == EditorToolTab.TEXT) { onSetActiveTool(EditorToolTab.TEXT) }
-                EditorToolRailItem(EditorToolTab.AUDIO, Icons.Rounded.GraphicEq, uiState.activeTool == EditorToolTab.AUDIO) { onSetActiveTool(EditorToolTab.AUDIO) }
-            }
-        }
+        KrypticEditorToolBottomRail(
+            activeTool = uiState.activeTool,
+            onSelectTool = onSetActiveTool
+        )
     }
 
     BoxWithConstraints(
@@ -808,28 +715,37 @@ fun EditorScreen(
                             .fillMaxHeight()
                             .verticalScroll(rememberScrollState())
                     ) {
-                        timelinePane(180.dp)
+                        timelinePane(null, 180.dp, null, null)
                         toolDockPane(Modifier.fillMaxWidth())
                     }
                 }
                 bottomRail()
             }
         } else {
-            // Portrait phone layout: timeline is the primary workspace, compact controls & clean preview
-            val previewTargetHeight = (maxHeight * 0.31f).coerceIn(160.dp, 260.dp)
-            val timelineMaxH = (maxHeight * 0.46f).coerceIn(160.dp, 340.dp)
+            val minTimelineH = 128.dp
+            val maxTimelineH = (maxHeight - 340.dp).coerceIn(210.dp, maxHeight * 0.56f)
+            val defaultTimelineH = (maxHeight * 0.30f).coerceIn(170.dp, maxTimelineH)
+            val effectiveTimelineH = (customTimelineHeightDp ?: defaultTimelineH).coerceIn(minTimelineH, maxTimelineH)
+
             Column(modifier = Modifier.fillMaxSize()) {
                 topBarContent()
                 previewStage(
                     Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .heightIn(min = 156.dp, max = previewTargetHeight)
+                        .weight(1f)
+                        .heightIn(min = 120.dp)
                 )
                 controlBar()
-                Box(modifier = Modifier.weight(1f, fill = true)) {
-                    timelinePane(timelineMaxH)
-                }
+                timelinePane(
+                    effectiveTimelineH,
+                    maxTimelineH,
+                    { deltaDp ->
+                        val base = customTimelineHeightDp ?: defaultTimelineH
+                        customTimelineHeightDp = (base + deltaDp.dp).coerceIn(minTimelineH, maxTimelineH)
+                    },
+                    { customTimelineHeightDp = null }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                 toolDockPane(Modifier.fillMaxWidth())
                 bottomRail()
             }
@@ -837,7 +753,7 @@ fun EditorScreen(
     }
 
     if (uiState.showExportSheet) {
-        EditorExportBottomSheet(
+        KrypticEditorExportBottomSheet(
             project = project,
             settings = uiState.exportSettings,
             exportState = uiState.exportState,
@@ -848,32 +764,6 @@ fun EditorScreen(
             onOpenUri = onOpenUri,
             onShareUri = onShareUri,
             onSendToDismantle = onSendToDismantle
-        )
-    }
-
-    if (showRenameDialog) {
-        var nameInput by remember(project.title) { mutableStateOf(project.title) }
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            title = { Text("Rename Project") },
-            text = {
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = { nameInput = it.take(40) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onRenameProject(nameInput)
-                    showRenameDialog = false
-                }) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
-            }
         )
     }
 
@@ -952,6 +842,7 @@ private fun MergedControlBar(
     onTogglePreviewMuted: () -> Unit,
     onPickClips: () -> Unit,
     onPickAudioTrack: () -> Unit,
+    onPickSrt: () -> Unit,
     onAddTextQuick: () -> Unit,
     onAddTrack: (EditorTrackType) -> Unit
 ) {
@@ -1018,7 +909,6 @@ private fun MergedControlBar(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // Optional Snap toggle with >= 48dp accessible hit box
             Box(
                 modifier = Modifier
                     .height(48.dp)
@@ -1094,6 +984,14 @@ private fun MergedControlBar(
                         }
                     )
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Subtitles, contentDescription = null) },
+                        text = { Text("Import subtitles (.srt)") },
+                        onClick = {
+                            addMenuOpen = false
+                            onPickSrt()
+                        }
+                    )
+                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.Title, contentDescription = null) },
                         text = { Text("Add text overlay") },
                         onClick = {
@@ -1132,394 +1030,17 @@ private fun MergedControlBar(
 }
 
 @Composable
-private fun EditorPreviewStage(
-    project: EditorProject,
-    playheadMs: Long,
-    activeClipFallback: EditorClip?,
-    activeTextId: String?,
-    isLoadingMedia: Boolean,
-    trackPlayers: Map<String, ExoPlayer>,
-    onSelectText: (String?) -> Unit,
-    onUpdateText: (String, Boolean, (EditorTextOverlay) -> EditorTextOverlay) -> Unit,
-    onCommitContinuousEdit: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .background(Color.Black)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        val activeVisuals = remember(project, playheadMs) {
-            if (playheadMs >= project.totalDurationMs && project.totalDurationMs > 0L) {
-                project.activeVisualClipsAt((playheadMs - 1L).coerceAtLeast(0L))
-            } else {
-                project.activeVisualClipsAt(playheadMs)
-            }
-        }
-        val ratioSourceClip = activeVisuals.lastOrNull() ?: activeClipFallback ?: project.clips.firstOrNull()
-        val previewRatio = project.aspectRatio.ratio ?: run {
-            val c = ratioSourceClip
-            if (c != null && c.height > 0) {
-                val rot = c.rotationDeg % 180 != 0
-                val w = if (rot) c.height else c.width
-                val h = if (rot) c.width else c.height
-                (w.toFloat() / h.coerceAtLeast(1).toFloat()).coerceIn(0.45f, 2.2f)
-            } else 9f / 16f
-        }
-
-        var stageSize by remember { mutableStateOf(IntSize.Zero) }
-        var isDraggingText by remember { mutableStateOf(false) }
-        var showSnapCenterGuide by remember { mutableStateOf(false) }
-        val density = LocalDensity.current
-        val primaryColor = MaterialTheme.colorScheme.primary
-        val activeByTrackId = remember(activeVisuals) { activeVisuals.associateBy { it.trackId } }
-
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .aspectRatio(previewRatio, matchHeightConstraintsFirst = previewRatio <= 1.25f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color.Black)
-                .onSizeChanged { stageSize = it }
-        ) {
-            // Render visible VIDEO tracks bottom-to-top so V2 overlays cleanly over V1, while gaps show black canvas
-            project.videoTracks.forEach { track ->
-                key(track.id) {
-                    val clip = activeByTrackId[track.id]
-                    val ep = trackPlayers[track.id]
-
-                    val grade = clip?.colorGrade ?: EditorColorGrade()
-                    val rotZ = (clip?.rotationDeg ?: 0).toFloat()
-                    val isQuarterTurn = (clip?.rotationDeg ?: 0) % 180 != 0
-                    val sX = if (clip?.flipH == true) -1f else 1f
-                    val sY = if (clip?.flipV == true) -1f else 1f
-                    val localEffMs = if (clip != null) {
-                        (playheadMs - clip.timelineStartMs).coerceIn(0L, clip.effectiveDurationMs)
-                    } else 0L
-                    val fadeMult = clip?.let { computeFadeMultiplier(it, localEffMs) } ?: 1f
-                    val alphaVal = if (clip != null && track.visible) {
-                        (clip.opacity.coerceIn(0.15f, 1f) * fadeMult).coerceIn(0f, 1f)
-                    } else 0f
-
-                    val rotScale = remember(stageSize, clip?.width, clip?.height, isQuarterTurn) {
-                        if (!isQuarterTurn || clip == null || stageSize.width <= 0 || stageSize.height <= 0) {
-                            1f
-                        } else {
-                            val sw = stageSize.width.toFloat()
-                            val sh = stageSize.height.toFloat()
-                            val srcRatio = clip.width.coerceAtLeast(1).toFloat() / clip.height.coerceAtLeast(1).toFloat()
-                            val rotRatio = clip.height.coerceAtLeast(1).toFloat() / clip.width.coerceAtLeast(1).toFloat()
-                            val rawFitW = if (sw / sh > srcRatio) sh * srcRatio else sw
-                            val targetW = if (sw / sh > rotRatio) sh * rotRatio else sw
-                            val targetH = targetW / rotRatio.coerceAtLeast(0.01f)
-                            if (rawFitW > 0f) (targetH / rawFitW).coerceIn(0.25f, 4f) else 1f
-                        }
-                    }
-
-                    // Keep PlayerView mounted for each track and fade alpha cleanly during gaps or image clips
-                    if (ep != null) {
-                        var lastGradeCache by remember { mutableStateOf<EditorColorGrade?>(null) }
-                        var cachedLayerPaint by remember { mutableStateOf<Paint?>(null) }
-                        val showVideoView = clip != null && !clip.isImage && track.visible
-                        val videoAlpha = if (showVideoView) alphaVal else 0f
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = sX
-                                    scaleY = sY
-                                    alpha = videoAlpha
-                                }
-                        ) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    (LayoutInflater.from(ctx).inflate(R.layout.editor_player_view, null, false) as PlayerView).apply {
-                                        this.player = ep
-                                    }
-                                },
-                                update = { pv ->
-                                    if (pv.player !== ep) pv.player = ep
-                                    if (lastGradeCache != grade) {
-                                        lastGradeCache = grade
-                                        val cm = if (grade.isNeutral) null else buildAndroidColorMatrix(grade)
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                            pv.setRenderEffect(
-                                                cm?.let { RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(it)) }
-                                            )
-                                        } else {
-                                            val targetView = findTextureView(pv) ?: pv
-                                            val nextPaint = cm?.let { Paint().apply { colorFilter = ColorMatrixColorFilter(it) } }
-                                            cachedLayerPaint = nextPaint
-                                            targetView.setLayerType(View.LAYER_TYPE_HARDWARE, nextPaint)
-                                        }
-                                    } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && cachedLayerPaint != null) {
-                                        val targetView = findTextureView(pv) ?: pv
-                                        if (targetView.layerType != View.LAYER_TYPE_HARDWARE) {
-                                            targetView.setLayerType(View.LAYER_TYPE_HARDWARE, cachedLayerPaint)
-                                        }
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        rotationZ = rotZ
-                                        scaleX = rotScale
-                                        scaleY = rotScale
-                                    }
-                            )
-                        }
-                    }
-
-                    // Photo / Image clip renderer
-                    if (clip != null && clip.isImage && track.visible) {
-                        val imageBitmap by produceState<Bitmap?>(initialValue = null, clip.cachePath) {
-                            value = withContext(Dispatchers.IO) {
-                                decodeScaledBitmap(clip.cachePath, maxSide = 1280)
-                            }
-                        }
-                        val bmp = imageBitmap
-                        if (bmp != null) {
-                            val composeColorFilter = remember(grade) {
-                                if (grade.isNeutral) null
-                                else ColorFilter.colorMatrix(
-                                    androidx.compose.ui.graphics.ColorMatrix(buildAndroidColorMatrix(grade).array)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = sX
-                                        scaleY = sY
-                                        alpha = alphaVal
-                                    }
-                            ) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = clip.displayName,
-                                    contentScale = ContentScale.Fit,
-                                    colorFilter = composeColorFilter,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            rotationZ = rotZ
-                                            scaleX = rotScale
-                                            scaleY = rotScale
-                                        }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Apply top active clip's vignette over visual layers
-            val topClip = activeVisuals.lastOrNull()
-            if (topClip != null && topClip.colorGrade.vignette > 0.02f) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = (topClip.colorGrade.vignette * 0.72f).coerceIn(0f, 0.85f))
-                            ),
-                            radius = size.maxDimension * 0.72f
-                        )
-                    )
-                }
-            }
-
-            // Center vertical & horizontal snap guides while dragging text overlays
-            if (isDraggingText) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val cx = size.width / 2f
-                    drawLine(
-                        color = primaryColor.copy(alpha = 0.5f),
-                        start = Offset(cx, 0f),
-                        end = Offset(cx, size.height),
-                        strokeWidth = 1.5f
-                    )
-                    if (showSnapCenterGuide) {
-                        val cy = size.height / 2f
-                        drawLine(
-                            color = primaryColor.copy(alpha = 0.85f),
-                            start = Offset(0f, cy),
-                            end = Offset(size.width, cy),
-                            strokeWidth = 2f
-                        )
-                    }
-                }
-            }
-
-            // Visible text track overlays ordered by track orderIndex
-            if (stageSize.width > 0 && stageSize.height > 0) {
-                val stageW = stageSize.width.toFloat()
-                val stageH = stageSize.height.toFloat()
-                val previewScale = minOf(stageW, stageH) / 360f
-                val textTrackOrder = remember(project.textTracks) {
-                    project.textTracks.associate { it.id to it.orderIndex }
-                }
-                val visibleTexts = project.textOverlays
-                    .filter {
-                        project.isTrackVisible(it.trackId) &&
-                            playheadMs in it.startMs..it.endMs &&
-                            it.text.isNotBlank()
-                    }
-                    .sortedBy { textTrackOrder[it.trackId] ?: 0 }
-
-                visibleTexts.forEach { ov ->
-                    var overlayHeightPx by remember(ov.id) { mutableIntStateOf(0) }
-                    val latestOv by rememberUpdatedState(ov)
-                    val latestOnUpdateText by rememberUpdatedState(onUpdateText)
-                    val latestCommit by rememberUpdatedState(onCommitContinuousEdit)
-                    val isSelected = ov.id == activeTextId
-
-                    val textPx = (ov.fontSizeSp * previewScale * 0.92f).coerceIn(11f, stageH * 0.14f)
-                    val textSp = with(density) { textPx.toSp() }
-                    val pillRadiusDp = with(density) { (textPx * 0.36f).toDp() }
-                    val centerYPx = stageH * ov.normalizedY.coerceIn(0.10f, 0.90f)
-                    val topYPx = (centerYPx - overlayHeightPx / 2f)
-                        .coerceIn(stageH * 0.04f, (stageH - overlayHeightPx - stageH * 0.04f).coerceAtLeast(stageH * 0.04f))
-                        .roundToInt()
-
-                    val dashStroke = remember {
-                        Stroke(width = 3.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f))
-                    }
-
-                    Surface(
-                        color = if (ov.hasBackgroundPill) Color(0xBE08080A) else Color.Transparent,
-                        shape = RoundedCornerShape(pillRadiusDp),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .offset { IntOffset(0, topYPx) }
-                            .padding(horizontal = 14.dp)
-                            .onSizeChanged { overlayHeightPx = it.height }
-                            .then(
-                                if (isSelected) {
-                                    Modifier.drawWithContent {
-                                        drawContent()
-                                        drawRoundRect(
-                                            color = primaryColor,
-                                            cornerRadius = CornerRadius(14f, 14f),
-                                            style = dashStroke
-                                        )
-                                    }
-                                } else Modifier
-                            )
-                            .pointerInput(ov.id, stageH) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        onSelectText(ov.id)
-                                        isDraggingText = true
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        val cur = latestOv
-                                        val deltaNorm = dragAmount.y / stageH.coerceAtLeast(1f)
-                                        val rawNextY = (cur.normalizedY + deltaNorm).coerceIn(0.10f, 0.90f)
-                                        val snapped = abs(rawNextY - 0.50f) < 0.025f
-                                        showSnapCenterGuide = snapped
-                                        val nextY = if (snapped) 0.50f else rawNextY
-                                        latestOnUpdateText(cur.id, false) { it.copy(normalizedY = nextY) }
-                                    },
-                                    onDragEnd = {
-                                        isDraggingText = false
-                                        showSnapCenterGuide = false
-                                        latestCommit()
-                                    },
-                                    onDragCancel = {
-                                        isDraggingText = false
-                                        showSnapCenterGuide = false
-                                        latestCommit()
-                                    }
-                                )
-                            }
-                            .clickable { onSelectText(ov.id) }
-                    ) {
-                        Text(
-                            text = ov.text,
-                            color = Color(ov.colorHex),
-                            fontSize = textSp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            lineHeight = textSp * 1.15f,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            }
-
-            if (isLoadingMedia) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.45f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EditorToolRailItem(
-    tab: EditorToolTab,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val labelColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Column(
-        modifier = Modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .width(38.dp)
-                .height(24.dp)
-                .clip(CircleShape)
-                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = tab.label,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(1.dp))
-        Text(
-            text = tab.label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            color = labelColor
-        )
-    }
-}
-
-@Composable
 private fun EditorStudioHome(
     savedDrafts: List<EditorDraftSummary>,
     draftThumbnails: Map<String, Bitmap>,
     isLoading: Boolean,
-    onNewProject: () -> Unit,
+    onNewProject: (NewProjectConfig) -> Unit,
     onOpenDraft: (String) -> Unit,
     onDeleteDraft: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var pendingDeleteDraft by remember { mutableStateOf<EditorDraftSummary?>(null) }
+    var showNewProjectDialog by remember { mutableStateOf(false) }
 
     AmbientObsidianBackdrop(
         modifier = modifier,
@@ -1580,7 +1101,7 @@ private fun EditorStudioHome(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Pick videos & photos from Explore, layer multi-track audio & text, and strip metadata cleanly",
+                                    text = "Choose canvas size, pick videos & photos, layer separate audio tracks & subtitles",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -1588,7 +1109,7 @@ private fun EditorStudioHome(
                             }
 
                             Button(
-                                onClick = onNewProject,
+                                onClick = { showNewProjectDialog = true },
                                 enabled = !isLoading,
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
@@ -1716,6 +1237,97 @@ private fun EditorStudioHome(
         }
     }
 
+    if (showNewProjectDialog) {
+        var titleDraft by remember { mutableStateOf("") }
+        var aspectPreset by remember { mutableStateOf(AspectRatioPreset.ORIGINAL) }
+        var exportResolution by remember { mutableStateOf(ExportResolution.SOURCE) }
+        AlertDialog(
+            onDismissRequest = { showNewProjectDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Project Setup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = titleDraft,
+                        onValueChange = { titleDraft = it.take(40) },
+                        label = { Text("Project title (optional)") },
+                        placeholder = { Text("Untitled Edit") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Canvas aspect ratio",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AspectRatioPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = aspectPreset == preset,
+                                onClick = { aspectPreset = preset },
+                                label = { Text(preset.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Default export size",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ExportResolution.entries.forEach { res ->
+                            FilterChip(
+                                selected = exportResolution == res,
+                                onClick = { exportResolution = res },
+                                label = { Text(res.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showNewProjectDialog = false
+                        onNewProject(
+                            NewProjectConfig(
+                                title = titleDraft.trim(),
+                                aspectRatio = aspectPreset,
+                                resolution = exportResolution
+                            )
+                        )
+                    },
+                    modifier = Modifier.testTag("editor_new_project_confirm")
+                ) {
+                    Text("Choose Clips")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewProjectDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     val draftToDelete = pendingDeleteDraft
     if (draftToDelete != null) {
         AlertDialog(
@@ -1746,32 +1358,6 @@ private fun EditorStudioHome(
     }
 }
 
-private fun decodeScaledBitmap(path: String, maxSide: Int): Bitmap? {
-    val file = File(path)
-    if (!file.exists()) return null
-    return runCatching {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, opts)
-        var sample = 1
-        while (opts.outWidth / sample > maxSide || opts.outHeight / sample > maxSide) {
-            sample *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        BitmapFactory.decodeFile(path, decodeOpts)
-    }.getOrNull()
-}
-
-private fun computeFadeMultiplier(clip: EditorClip, localEffectiveMs: Long): Float {
-    val eff = clip.effectiveDurationMs.coerceAtLeast(1L)
-    val inFactor = if (clip.fadeInMs > 50L) {
-        (localEffectiveMs.toFloat() / clip.fadeInMs.toFloat()).coerceIn(0f, 1f)
-    } else 1f
-    val outFactor = if (clip.fadeOutMs > 50L) {
-        ((eff - localEffectiveMs).toFloat() / clip.fadeOutMs.toFloat()).coerceIn(0f, 1f)
-    } else 1f
-    return minOf(inFactor, outFactor)
-}
-
 private fun computeAudioFadeMultiplier(audio: EditorAudioTrack, localPosMs: Long): Float {
     val eff = audio.trimmedDurationMs.coerceAtLeast(1L)
     val inFactor = if (audio.fadeInMs > 50L) {
@@ -1781,38 +1367,4 @@ private fun computeAudioFadeMultiplier(audio: EditorAudioTrack, localPosMs: Long
         ((eff - localPosMs).toFloat() / audio.fadeOutMs.toFloat()).coerceIn(0f, 1f)
     } else 1f
     return minOf(inFactor, outFactor)
-}
-
-private fun findTextureView(view: View): View? {
-    if (view is android.view.TextureView) return view
-    if (view is ViewGroup) {
-        for (i in 0 until view.childCount) {
-            val found = findTextureView(view.getChildAt(i))
-            if (found != null) return found
-        }
-    }
-    return null
-}
-
-private fun buildAndroidColorMatrix(grade: EditorColorGrade): ColorMatrix {
-    val result = ColorMatrix()
-
-    val sat = ColorMatrix().apply { setSaturation(grade.saturation.coerceIn(0f, 2f)) }
-    result.postConcat(sat)
-
-    val c = grade.contrast.coerceIn(0.5f, 1.8f)
-    val b = (grade.brightness.coerceIn(-0.5f, 0.5f) * 255f)
-    val t = (-0.5f * c + 0.5f) * 255f + b
-    val w = grade.warmth.coerceIn(-1f, 1f) * 26f
-
-    val bcw = ColorMatrix(
-        floatArrayOf(
-            c, 0f, 0f, 0f, t + w,
-            0f, c, 0f, 0f, t,
-            0f, 0f, c, 0f, t - w,
-            0f, 0f, 0f, 1f, 0f
-        )
-    )
-    result.postConcat(bcw)
-    return result
 }
