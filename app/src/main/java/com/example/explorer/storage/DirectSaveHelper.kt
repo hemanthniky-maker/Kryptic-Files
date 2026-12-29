@@ -23,20 +23,36 @@ object DirectSaveHelper {
     }
 
     fun resolveTargetDir(context: Context, sourceUris: List<Uri>): File {
+        @Suppress("DEPRECATION")
+        val primaryRoot = Environment.getExternalStorageDirectory()
         val fileDirs = sourceUris.mapNotNull { uri ->
             when {
                 uri.scheme == "file" && !uri.path.isNullOrBlank() -> File(uri.path!!).parentFile
                 uri.scheme == "content" -> runCatching {
-                    @Suppress("DEPRECATION")
-                    context.contentResolver.query(
-                        uri,
-                        arrayOf(android.provider.MediaStore.MediaColumns.DATA),
-                        null,
-                        null,
-                        null
-                    )?.use { cursor ->
+                    val cols = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        arrayOf(
+                            android.provider.MediaStore.MediaColumns.DATA,
+                            android.provider.MediaStore.MediaColumns.RELATIVE_PATH
+                        )
+                    } else {
+                        arrayOf(android.provider.MediaStore.MediaColumns.DATA)
+                    }
+                    context.contentResolver.query(uri, cols, null, null, null)?.use { cursor ->
                         if (cursor.moveToFirst()) {
-                            cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { File(it).parentFile }
+                            val dataPath = cursor.getColumnIndex(android.provider.MediaStore.MediaColumns.DATA)
+                                .takeIf { it >= 0 && !cursor.isNull(it) }
+                                ?.let { cursor.getString(it) }
+                                ?.takeIf { it.isNotBlank() }
+                            if (dataPath != null) {
+                                File(dataPath).parentFile
+                            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                val relPath = cursor.getColumnIndex(android.provider.MediaStore.MediaColumns.RELATIVE_PATH)
+                                    .takeIf { it >= 0 && !cursor.isNull(it) }
+                                    ?.let { cursor.getString(it) }
+                                    ?.trim('/')
+                                    ?.takeIf { it.isNotBlank() }
+                                relPath?.let { File(primaryRoot, it).apply { if (!exists()) mkdirs() } }
+                            } else null
                         } else null
                     }
                 }.getOrNull()

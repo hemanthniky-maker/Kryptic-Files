@@ -34,6 +34,8 @@ data class ExplorerSettings(
     val vaultAutoLockMinutes: Int = 2,
     val vaultPinHash: String = "",
     val vaultPinSalt: String = "",
+    val vaultPortableEnabled: Boolean = false,
+    val vaultRecoveryCode: String = "",
     val languageCode: String = "system",
     val hideSafeFolder: Boolean = false,
     val audioBackBehavior: String = "ASK" // ASK, ALWAYS_STOP, KEEP_PLAYING
@@ -55,6 +57,8 @@ class SettingsRepository(private val context: Context) {
         val VAULT_LOCK_MIN = intPreferencesKey("vault_lock_min")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt")
+        val VAULT_PORTABLE_ENABLED = booleanPreferencesKey("vault_portable_enabled")
+        val VAULT_RECOVERY_CODE = stringPreferencesKey("vault_recovery_code")
         val LANGUAGE = stringPreferencesKey("language_code")
         val HIDE_SAFE_FOLDER = booleanPreferencesKey("hide_safe_folder")
         val AUDIO_BACK_BEHAVIOR = stringPreferencesKey("audio_back_behavior")
@@ -79,6 +83,8 @@ class SettingsRepository(private val context: Context) {
             vaultAutoLockMinutes = p[Keys.VAULT_LOCK_MIN] ?: 2,
             vaultPinHash = p[Keys.VAULT_PIN_HASH] ?: "",
             vaultPinSalt = p[Keys.VAULT_PIN_SALT] ?: "",
+            vaultPortableEnabled = p[Keys.VAULT_PORTABLE_ENABLED] ?: false,
+            vaultRecoveryCode = p[Keys.VAULT_RECOVERY_CODE] ?: "",
             languageCode = p[Keys.LANGUAGE] ?: "system",
             hideSafeFolder = p[Keys.HIDE_SAFE_FOLDER] ?: false,
             audioBackBehavior = p[Keys.AUDIO_BACK_BEHAVIOR] ?: "ASK"
@@ -103,6 +109,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setVaultPin(hash: String, salt: String) = context.explorerDataStore.edit {
         it[Keys.VAULT_PIN_HASH] = hash
         it[Keys.VAULT_PIN_SALT] = salt
+    }
+    suspend fun setVaultPortableEnabled(enabled: Boolean) = context.explorerDataStore.edit {
+        it[Keys.VAULT_PORTABLE_ENABLED] = enabled
+    }
+    suspend fun setVaultRecoveryCode(code: String) = context.explorerDataStore.edit {
+        it[Keys.VAULT_RECOVERY_CODE] = code
     }
     suspend fun setLanguage(code: String) = context.explorerDataStore.edit { it[Keys.LANGUAGE] = code }
     suspend fun setHideSafeFolder(hide: Boolean) = context.explorerDataStore.edit { it[Keys.HIDE_SAFE_FOLDER] = hide }

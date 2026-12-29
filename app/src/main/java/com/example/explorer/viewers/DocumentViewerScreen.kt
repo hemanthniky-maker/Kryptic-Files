@@ -538,20 +538,50 @@ private fun TextCodeViewerEditor(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var content by remember(uri) { mutableStateOf("") }
+    var savedContent by remember(uri) { mutableStateOf("") }
+    var isTruncated by remember(uri) { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
     var editMode by remember { mutableStateOf(false) }
     var fontScale by remember { mutableFloatStateOf(1f) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var pendingDiscardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val hasUnsavedChanges = editMode && !isTruncated && content != savedContent
+
+    fun guardedAction(action: () -> Unit) {
+        if (hasUnsavedChanges) pendingDiscardAction = action else action()
+    }
+
+    BackHandler(enabled = hasUnsavedChanges) {
+        pendingDiscardAction = onBack
+    }
 
     LaunchedEffect(uri) {
         isLoading = true
-        content = withContext(Dispatchers.IO) {
+        editMode = false
+        val maxChars = 500_000
+        val (loaded, truncated) = withContext(Dispatchers.IO) {
             runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
-                    reader.readText().take(500_000)
-                }.orEmpty()
-            }.getOrDefault("Unable to read file text.")
+                    val sb = StringBuilder()
+                    val buf = CharArray(8192)
+                    var hitLimit = false
+                    while (sb.length < maxChars) {
+                        val toRead = minOf(buf.size, maxChars - sb.length)
+                        val r = reader.read(buf, 0, toRead)
+                        if (r <= 0) break
+                        sb.append(buf, 0, r)
+                    }
+                    if (sb.length >= maxChars && reader.read() != -1) {
+                        hitLimit = true
+                    }
+                    sb.toString() to hitLimit
+                } ?: ("" to false)
+            }.getOrDefault("Unable to read file text." to false)
         }
+        content = loaded
+        savedContent = loaded
+        isTruncated = truncated
         isLoading = false
     }
 
@@ -573,7 +603,7 @@ private fun TextCodeViewerEditor(
             modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = { guardedAction(onBack) }) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onBackground)
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -593,24 +623,39 @@ private fun TextCodeViewerEditor(
                     Icon(Icons.Rounded.Info, contentDescription = "File info", tint = MaterialTheme.colorScheme.onBackground)
                 }
             }
-            IconButton(onClick = { editMode = !editMode }) {
-                Icon(
-                    if (editMode) Icons.Rounded.Visibility else Icons.Rounded.Edit,
-                    contentDescription = "Toggle edit",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
+            if (!isTruncated) {
+                IconButton(onClick = {
+                    if (editMode && hasUnsavedChanges) {
+                        pendingDiscardAction = { editMode = false }
+                    } else {
+                        editMode = !editMode
+                    }
+                }) {
+                    Icon(
+                        if (editMode) Icons.Rounded.Visibility else Icons.Rounded.Edit,
+                        contentDescription = "Toggle edit",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
             }
-            if (editMode) {
+            if (editMode && !isTruncated) {
                 IconButton(onClick = {
                     scope.launch {
+                        val snapshot = content
                         val saved = withContext(Dispatchers.IO) {
                             runCatching {
                                 context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                                    out.write(content.toByteArray(Charsets.UTF_8))
+                                    out.write(snapshot.toByteArray(Charsets.UTF_8))
+                                    out.flush()
                                 } ?: error("Read-only file.")
                             }
                         }
-                        if (saved.isSuccess) onNotify("Saved") else onNotify(saved.exceptionOrNull()?.message ?: "Save failed")
+                        if (saved.isSuccess) {
+                            savedContent = snapshot
+                            onNotify("Saved")
+                        } else {
+                            onNotify(saved.exceptionOrNull()?.message ?: "Save failed")
+                        }
                     }
                 }) {
                     Icon(Icons.Rounded.Save, contentDescription = "Save file", tint = MaterialTheme.colorScheme.primary)
@@ -624,6 +669,18 @@ private fun TextCodeViewerEditor(
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete file", tint = MaterialTheme.colorScheme.error)
                 }
             }
+        }
+
+        if (isTruncated) {
+            Text(
+                text = "File exceeds 500 KB — opened read-only to prevent truncating tail data.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            )
         }
 
         if (isLoading) {
@@ -681,7 +738,7 @@ private fun TextCodeViewerEditor(
                                     accumDx += p.x
                                     if (kotlin.math.abs(accumDx) > 140f && kotlin.math.abs(p.x) > kotlin.math.abs(p.y) * 1.4f) {
                                         swiped = true
-                                        onSwitchDoc(if (accumDx < 0f) 1 else -1)
+                                        guardedAction { onSwitchDoc(if (accumDx < 0f) 1 else -1) }
                                         event.changes.forEach { it.consume() }
                                     }
                                 }
@@ -698,6 +755,51 @@ private fun TextCodeViewerEditor(
                 )
             }
         }
+    }
+
+    pendingDiscardAction?.let { proceed ->
+        AlertDialog(
+            onDismissRequest = { pendingDiscardAction = null },
+            title = { Text("Save changes to $title?") },
+            text = { Text("You have unsaved text edits.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDiscardAction = null
+                        scope.launch {
+                            val snapshot = content
+                            val saved = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                                        out.write(snapshot.toByteArray(Charsets.UTF_8))
+                                        out.flush()
+                                    } ?: error("Read-only file.")
+                                }
+                            }
+                            if (saved.isSuccess) {
+                                savedContent = snapshot
+                                onNotify("Saved")
+                                proceed()
+                            } else {
+                                onNotify(saved.exceptionOrNull()?.message ?: "Save failed")
+                            }
+                        }
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { pendingDiscardAction = null }) { Text("Cancel") }
+                    TextButton(
+                        onClick = {
+                            pendingDiscardAction = null
+                            content = savedContent
+                            proceed()
+                        }
+                    ) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        )
     }
 
     if (confirmDelete && (onMoveToTrash != null || onDelete != null)) {

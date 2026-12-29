@@ -66,7 +66,7 @@ class ImageUtilitiesRepository(private val context: Context) {
     suspend fun processImage(uri: Uri, baseName: String, options: ImageProcessOptions): Result<File> =
         withContext(Dispatchers.IO) {
             runCatching {
-                var bmp = decodeScaledBitmap(uri, if (options.maxDimensionPx > 0) options.maxDimensionPx else 4096)
+                var bmp = decodeScaledBitmap(uri, if (options.maxDimensionPx > 0) options.maxDimensionPx else 8192)
                     ?: error("Cannot decode image.")
 
                 if (options.rotationDegrees % 360 != 0) {
@@ -110,9 +110,40 @@ class ImageUtilitiesRepository(private val context: Context) {
                     bmp.compress(compressFmt, options.quality.coerceIn(10, 100), fos)
                 }
                 bmp.recycle()
+                if (options.format == ImageOutputFormat.JPEG) {
+                    copySafeExifAttributes(uri, outFile)
+                }
                 outFile
             }
         }
+
+    private fun copySafeExifAttributes(sourceUri: Uri, destFile: File) {
+        runCatching {
+            val tagsToCopy = listOf(
+                ExifInterface.TAG_DATETIME_ORIGINAL,
+                ExifInterface.TAG_DATETIME_DIGITIZED,
+                ExifInterface.TAG_MAKE,
+                ExifInterface.TAG_MODEL,
+                ExifInterface.TAG_F_NUMBER,
+                ExifInterface.TAG_EXPOSURE_TIME,
+                ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+                ExifInterface.TAG_FOCAL_LENGTH,
+                ExifInterface.TAG_GPS_LATITUDE,
+                ExifInterface.TAG_GPS_LATITUDE_REF,
+                ExifInterface.TAG_GPS_LONGITUDE,
+                ExifInterface.TAG_GPS_LONGITUDE_REF
+            )
+            val srcValues = context.contentResolver.openInputStream(sourceUri)?.use { inp ->
+                val srcExif = ExifInterface(inp)
+                tagsToCopy.mapNotNull { t -> srcExif.getAttribute(t)?.let { t to it } }
+            }.orEmpty()
+            if (srcValues.isNotEmpty()) {
+                val dstExif = ExifInterface(destFile.absolutePath)
+                srcValues.forEach { (tag, valStr) -> dstExif.setAttribute(tag, valStr) }
+                dstExif.saveAttributes()
+            }
+        }
+    }
 
     suspend fun setWallpaper(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {

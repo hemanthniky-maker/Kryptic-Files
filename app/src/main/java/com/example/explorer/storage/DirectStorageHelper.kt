@@ -151,9 +151,7 @@ object DirectStorageHelper {
 
     private fun sanitizeName(name: String): String {
         val cleaned = name.trim()
-            .replace('/', '_')
-            .replace('\\', '_')
-            .replace("\u0000", "")
+            .replace(Regex("""[\\/:*?"<>|\u0000]"""), "_")
         require(cleaned.isNotBlank() && cleaned != "." && cleaned != "..") { "Invalid name." }
         return cleaned
     }
@@ -177,10 +175,25 @@ object DirectStorageHelper {
     fun rename(item: ExplorerItem, newName: String): Result<File> = runCatching {
         val safe = sanitizeName(newName)
         val src = File(item.documentId)
-        val dst = File(src.parentFile, safe)
-        require(!dst.exists()) { "An item named \"$safe\" already exists." }
-        require(src.renameTo(dst)) { "Rename failed." }
-        dst
+        val parent = src.parentFile ?: error("Parent folder unavailable.")
+        val dst = File(parent, safe)
+        if (src.absolutePath == dst.absolutePath) return@runCatching src
+        val isCaseOnlyRename = runCatching {
+            src.canonicalPath.equals(dst.canonicalPath, ignoreCase = true)
+        }.getOrDefault(false)
+        if (isCaseOnlyRename && dst.exists()) {
+            val tmp = File(parent, ".kryptic_rename_${System.nanoTime()}_$safe")
+            require(src.renameTo(tmp)) { "Rename failed." }
+            if (!tmp.renameTo(dst)) {
+                tmp.renameTo(src)
+                error("Rename failed.")
+            }
+            dst
+        } else {
+            require(!dst.exists()) { "An item named \"$safe\" already exists." }
+            require(src.renameTo(dst)) { "Rename failed." }
+            dst
+        }
     }
 
     fun duplicate(item: ExplorerItem): Result<File> = runCatching {
@@ -207,20 +220,20 @@ object DirectStorageHelper {
             }
         }
         val candidate = File(destDir, src.name)
+        val replacingExisting = candidate.exists() && conflict == ConflictResolution.REPLACE
         val finalTarget = when {
             !candidate.exists() -> candidate
             conflict == ConflictResolution.SKIP -> return candidate
             conflict == ConflictResolution.REPLACE -> {
-                if (candidate.canonicalPath != src.canonicalPath) {
-                    candidate.deleteRecursively()
-                }
+                if (candidate.canonicalPath == src.canonicalPath) return candidate
                 candidate
             }
             else -> uniqueFile(destDir, src.name)
         }
         if (move && src.canonicalPath == finalTarget.canonicalPath) return finalTarget
-        if (move && src.renameTo(finalTarget)) return finalTarget
+        if (move && !replacingExisting && src.renameTo(finalTarget)) return finalTarget
         if (src.isDirectory) {
+            if (replacingExisting) finalTarget.deleteRecursively()
             finalTarget.mkdirs()
             src.listFiles()?.forEach { child ->
                 copyOrMoveInto(child, finalTarget, move = false, conflict = conflict)
@@ -229,12 +242,29 @@ object DirectStorageHelper {
                 check(src.deleteRecursively()) { "Copied ${src.name}, but could not remove original." }
             }
         } else {
-            copyFileChunked(src, finalTarget)
-            check(finalTarget.exists() && finalTarget.length() == src.length()) {
-                "Copy verification failed for ${src.name}."
+            val stageTarget = if (replacingExisting) {
+                File(destDir, ".kryptic_tmp_${System.nanoTime()}_${src.name}")
+            } else {
+                finalTarget
             }
-            if (move) {
-                check(src.delete()) { "Copied ${src.name}, but could not remove original." }
+            try {
+                copyFileChunked(src, stageTarget)
+                check(stageTarget.exists() && stageTarget.length() == src.length()) {
+                    "Copy verification failed for ${src.name}."
+                }
+                if (replacingExisting) {
+                    if (finalTarget.exists()) finalTarget.deleteRecursively()
+                    if (!stageTarget.renameTo(finalTarget)) {
+                        copyFileChunked(stageTarget, finalTarget)
+                        stageTarget.delete()
+                    }
+                }
+                if (move) {
+                    check(src.delete()) { "Copied ${src.name}, but could not remove original." }
+                }
+            } catch (t: Throwable) {
+                runCatching { stageTarget.delete() }
+                throw t
             }
         }
         return finalTarget
@@ -248,27 +278,56 @@ object DirectStorageHelper {
         conflict: ConflictResolution
     ): File {
         destDir.mkdirs()
-        val candidate = File(destDir, desiredName)
+        val safeName = sanitizeName(desiredName)
+        val candidate = File(destDir, safeName)
+        val replacingExisting = candidate.exists() && conflict == ConflictResolution.REPLACE
         val finalTarget = when {
             !candidate.exists() -> candidate
             conflict == ConflictResolution.SKIP -> return candidate
-            conflict == ConflictResolution.REPLACE -> {
-                candidate.deleteRecursively()
-                candidate
-            }
-            else -> uniqueFile(destDir, desiredName)
+            conflict == ConflictResolution.REPLACE -> candidate
+            else -> uniqueFile(destDir, safeName)
         }
+        val expectedSize = runCatching {
+            context.contentResolver.query(
+                srcUri,
+                arrayOf(android.provider.OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
+
+        val stageFile = File(destDir, ".kryptic_tmp_${System.nanoTime()}_$safeName")
         val buf = ByteArray(1024 * 1024)
-        context.contentResolver.openInputStream(srcUri)?.use { input ->
-            FileOutputStream(finalTarget).use { out ->
-                while (true) {
-                    val r = input.read(buf)
-                    if (r <= 0) break
-                    out.write(buf, 0, r)
+        var written = 0L
+        try {
+            context.contentResolver.openInputStream(srcUri)?.use { input ->
+                FileOutputStream(stageFile).use { out ->
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                        written += r
+                    }
+                    out.flush()
                 }
-                out.flush()
+            } ?: error("Cannot read $safeName")
+            if (expectedSize > 0L) {
+                check(written == expectedSize) { "Incomplete transfer for $safeName ($written/$expectedSize bytes)." }
             }
-        } ?: error("Cannot read $desiredName")
+            if (replacingExisting && finalTarget.exists()) {
+                finalTarget.deleteRecursively()
+            }
+            if (!stageFile.renameTo(finalTarget)) {
+                copyFileChunked(stageFile, finalTarget)
+                stageFile.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { stageFile.delete() }
+            throw t
+        }
         return finalTarget
     }
 

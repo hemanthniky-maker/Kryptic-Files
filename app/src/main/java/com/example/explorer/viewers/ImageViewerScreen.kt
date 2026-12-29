@@ -244,32 +244,23 @@ fun ImageViewerScreen(
             }
         }
 
-        // Smooth vertical gradient top overlay (no harsh horizontal band cutting across zoomed photos)
+        // Dark translucent header bar covering status bar + toolbar so system icons stay sharp over bright photos
         AnimatedVisibility(
             visible = showChrome,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.62f),
-                                Color.Black.copy(alpha = 0.22f),
-                                Color.Transparent
-                            )
-                        )
-                    )
+                    .background(Color(0xEB0A0A0C))
                     .statusBarsPadding()
-                    .padding(bottom = 14.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp)
+                        .height(56.dp)
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -289,30 +280,34 @@ fun ImageViewerScreen(
                         }
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
             }
         }
 
-        // Smooth vertical gradient bottom overlay
+        // Dark translucent footer bar covering controls + navigation bar so system buttons stay crisp
         AnimatedVisibility(
             visible = showChrome,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.34f),
-                                Color.Black.copy(alpha = 0.72f)
-                            )
-                        )
-                    )
+                    .background(Color(0xEB0A0A0C))
                     .navigationBarsPadding()
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

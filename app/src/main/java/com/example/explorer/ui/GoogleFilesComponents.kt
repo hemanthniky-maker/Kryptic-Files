@@ -118,7 +118,7 @@ fun dateGroupLabel(timeMs: Long): String {
 
 fun monthYearLabel(timeMs: Long): String {
     if (timeMs <= 0L) return ""
-    return SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(Date(timeMs))
+    return SimpleDateFormat("MMM, yyyy", Locale.getDefault()).format(Date(timeMs))
 }
 
 @Composable

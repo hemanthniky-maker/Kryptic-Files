@@ -49,8 +49,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -122,6 +124,7 @@ import com.example.explorer.ui.isFullScreen
 import com.example.explorer.utilities.ImageOutputFormat
 import com.example.explorer.utilities.ImageProcessOptions
 import com.example.explorer.viewers.ApkPreviewScreen
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.example.explorer.viewers.AudioPlayerScreen
 import com.example.explorer.viewers.DocumentViewerScreen
@@ -221,7 +224,6 @@ private fun KrypticApp(
     val screenEvent by viewModel.events.collectAsStateWithLifecycle()
 
     val explorerState by explorerViewModel.uiState.collectAsStateWithLifecycle()
-    val explorerEvent by explorerViewModel.events.collectAsStateWithLifecycle()
     val explorerSubRoute by explorerViewModel.subRoute.collectAsStateWithLifecycle()
     val explorerHasFullAccess by explorerViewModel.hasFullStorageAccess.collectAsStateWithLifecycle()
     val explorerDirectVolumes by explorerViewModel.directVolumes.collectAsStateWithLifecycle()
@@ -535,20 +537,33 @@ private fun KrypticApp(
         viewModel.consumeEvent()
     }
 
-    LaunchedEffect(explorerEvent) {
-        val event = explorerEvent ?: return@LaunchedEffect
-        when (event) {
-            is ExplorerEvent.ShowMessage -> {
-                snackbarHostState.showSnackbar(event.message)
-            }
+    LaunchedEffect(explorerViewModel) {
+        var snackbarJob: Job? = null
+        explorerViewModel.events.collect { event ->
+            when (event) {
+                is ExplorerEvent.ShowMessage -> {
+                    snackbarJob?.cancel()
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarJob = launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = event.message,
+                            actionLabel = if (event.undoAction != null) "Undo" else null,
+                            withDismissAction = event.undoAction != null,
+                            duration = if (event.undoAction != null) SnackbarDuration.Long else SnackbarDuration.Short
+                        )
+                        if (res == SnackbarResult.ActionPerformed && event.undoAction != null) {
+                            explorerViewModel.performUndo(event.undoAction)
+                        }
+                    }
+                }
 
-            is ExplorerEvent.RequestMediaStoreDelete -> {
-                explorerMediaStoreDeleteLauncher.launch(
-                    IntentSenderRequest.Builder(event.intentSender).build()
-                )
+                is ExplorerEvent.RequestMediaStoreDelete -> {
+                    explorerMediaStoreDeleteLauncher.launch(
+                        IntentSenderRequest.Builder(event.intentSender).build()
+                    )
+                }
             }
         }
-        explorerViewModel.consumeEvent()
     }
 
     LaunchedEffect(editorEvent) {

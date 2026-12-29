@@ -20,6 +20,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
+import android.os.StatFs
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -203,10 +204,32 @@ class ArchiveRepository(private val context: Context) {
         runCatching {
             destDir.mkdirs()
             val canonicalDest = destDir.canonicalPath
+            val availableBytes = runCatching {
+                StatFs(destDir.absolutePath).availableBytes
+            }.getOrDefault(Long.MAX_VALUE)
+            // Guard against zip bombs / overflowing device storage (keep at least 32 MB free)
+            val extractionBudgetBytes = (availableBytes - 32L * 1024L * 1024L).coerceAtLeast(16L * 1024L * 1024L)
+            var extractedBytes = 0L
+            fun accountBytes(delta: Long) {
+                extractedBytes += delta
+                if (extractedBytes > extractionBudgetBytes) {
+                    error("Not enough free storage or oversized archive (safety limit reached).")
+                }
+            }
+
             var count = 0
             when (detectFormat(file)) {
                 ArchiveFormat.ZIP -> {
                     val zip = if (password.isNotEmpty()) ZipFile(file, password.toCharArray()) else ZipFile(file)
+                    val targetHeaders = if (selectedPaths.isEmpty()) {
+                        zip.fileHeaders
+                    } else {
+                        zip.fileHeaders.filter { it.fileName in selectedPaths }
+                    }
+                    val totalDeclared = targetHeaders.sumOf { it.uncompressedSize.coerceAtLeast(0L) }
+                    require(totalDeclared <= extractionBudgetBytes) {
+                        "Not enough free space to extract archive (${totalDeclared / (1024 * 1024)} MB needed)."
+                    }
                     if (selectedPaths.isEmpty()) {
                         zip.extractAll(destDir.absolutePath)
                         count = zip.fileHeaders.size
@@ -235,6 +258,7 @@ class ArchiveRepository(private val context: Context) {
                                         while (true) {
                                             val r = sz.read(buf)
                                             if (r <= 0) break
+                                            accountBytes(r.toLong())
                                             out.write(buf, 0, r)
                                         }
                                     }
@@ -265,6 +289,7 @@ class ArchiveRepository(private val context: Context) {
                                         while (true) {
                                             val r = tis.read(buf)
                                             if (r <= 0) break
+                                            accountBytes(r.toLong())
                                             out.write(buf, 0, r)
                                         }
                                     }
@@ -291,6 +316,7 @@ class ArchiveRepository(private val context: Context) {
                                     FileOutputStream(outFile).use { out ->
                                         rar.extractFile(header, out)
                                     }
+                                    accountBytes(outFile.length())
                                     count++
                                 }
                             }
@@ -420,16 +446,36 @@ class ArchiveRepository(private val context: Context) {
     suspend fun renameZipEntry(file: File, oldName: String, newName: String, password: String = ""): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val zip = if (password.isNotEmpty()) ZipFile(file, password.toCharArray()) else ZipFile(file)
-                zip.renameFile(oldName, newName)
+                val backup = File(workDir, "${file.name}.${System.nanoTime()}.bak")
+                file.copyTo(backup, overwrite = true)
+                try {
+                    val zip = if (password.isNotEmpty()) ZipFile(file, password.toCharArray()) else ZipFile(file)
+                    zip.renameFile(oldName, newName)
+                    runCatching { backup.delete() }
+                } catch (t: Throwable) {
+                    runCatching { backup.copyTo(file, overwrite = true) }
+                    runCatching { backup.delete() }
+                    throw t
+                }
+                Unit
             }
         }
 
     suspend fun removeZipEntry(file: File, entryName: String, password: String = ""): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val zip = if (password.isNotEmpty()) ZipFile(file, password.toCharArray()) else ZipFile(file)
-                zip.removeFile(entryName)
+                val backup = File(workDir, "${file.name}.${System.nanoTime()}.bak")
+                file.copyTo(backup, overwrite = true)
+                try {
+                    val zip = if (password.isNotEmpty()) ZipFile(file, password.toCharArray()) else ZipFile(file)
+                    zip.removeFile(entryName)
+                    runCatching { backup.delete() }
+                } catch (t: Throwable) {
+                    runCatching { backup.copyTo(file, overwrite = true) }
+                    runCatching { backup.delete() }
+                    throw t
+                }
+                Unit
             }
         }
 

@@ -35,8 +35,12 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -240,7 +244,7 @@ fun CategoryItemsScreen(
         val key = (slotIdx until flatKeysWithHeaders.size).firstNotNullOfOrNull { flatKeysWithHeaders.getOrNull(it) }
             ?: (slotIdx.coerceAtMost(flatKeysWithHeaders.lastIndex) downTo 0).firstNotNullOfOrNull { flatKeysWithHeaders.getOrNull(it) }
         val ts = key?.let { itemTimeByKey[it] } ?: filteredItems.firstOrNull()?.lastModifiedMs ?: 0L
-        return dateGroupLabel(ts)
+        return monthYearLabel(ts).ifBlank { dateGroupLabel(ts) }
     }
 
     val currentDateLabel by remember(flatKeysWithHeaders, itemTimeByKey, viewMode, datePeriodTicks) {
@@ -1157,7 +1161,7 @@ fun TrashScreen(
                         }
                     }
                 ) {
-                    Icon(Icons.Rounded.RestoreFromTrash, contentDescription = "Restore selected", tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Rounded.Restore, contentDescription = "Restore selected", tint = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(onClick = { confirmBulkDelete = true }) {
                     Icon(Icons.Rounded.DeleteForever, contentDescription = "Delete selected permanently", tint = MaterialTheme.colorScheme.error)
@@ -1249,15 +1253,40 @@ fun TrashScreen(
             }
         }
 
-        Text(
-            text = "Items are automatically deleted after 30 days",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+        var showRetentionNotice by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { showRetentionNotice = true }
+        AnimatedVisibility(
+            visible = showRetentionNotice,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Items in Trash are permanently deleted automatically after 30 days. Each item shows its remaining days below.",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
         if (sortedEntries.isEmpty()) {
             EmptyState("Trash is empty.")
         } else {
@@ -1449,7 +1478,7 @@ private fun TrashRow(
         }
         if (!isSelectionMode) {
             IconButton(onClick = onRestore) {
-                Icon(Icons.Rounded.RestoreFromTrash, contentDescription = "Restore", tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Rounded.Restore, contentDescription = "Restore", tint = MaterialTheme.colorScheme.primary)
             }
             IconButton(onClick = onDeleteForever) {
                 Icon(Icons.Rounded.DeleteForever, contentDescription = "Delete permanently", tint = MaterialTheme.colorScheme.error)

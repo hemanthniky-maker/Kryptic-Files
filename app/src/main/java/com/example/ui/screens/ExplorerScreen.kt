@@ -892,6 +892,7 @@ fun ExplorerScreen(
             title = "Rename",
             initialValue = renameTarget.name,
             confirmLabel = "Rename",
+            originalFileExtension = if (!renameTarget.isDirectory) ExplorerFormatters.extensionOf(renameTarget.name) else null,
             onDismiss = onDismissRenameDialog,
             onConfirm = onConfirmRename
         )
@@ -1983,26 +1984,43 @@ private fun TextInputDialog(
     initialValue: String,
     confirmLabel: String,
     placeholder: String = "",
+    originalFileExtension: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
     var value by remember { mutableStateOf(initialValue) }
+    val origExt = originalFileExtension?.lowercase()?.takeIf { it.isNotBlank() }
+    val newExt = ExplorerFormatters.extensionOf(value.trim()).lowercase()
+    val extChanged = origExt != null && value.isNotBlank() && newExt != origExt
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                singleLine = true,
-                placeholder = if (placeholder.isNotBlank()) ({ Text(placeholder) }) else null,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    singleLine = true,
+                    placeholder = if (placeholder.isNotBlank()) ({ Text(placeholder) }) else null,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (extChanged) {
+                    Text(
+                        text = if (newExt.isBlank()) {
+                            "Removing \".$origExt\" may stop this file from opening properly."
+                        } else {
+                            "Changing \".$origExt\" to \".$newExt\" may make this file unreadable."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
         },
         confirmButton = {
             TextButton(

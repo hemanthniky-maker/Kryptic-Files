@@ -57,6 +57,28 @@ data class TransferProgress(
     val bytesCopied: Long
 )
 
+data class MovedFileUndoRecord(
+    val fromPath: String,
+    val toPath: String
+)
+
+data class DirectTransferResult(
+    val count: Int,
+    val copiedPaths: List<String>,
+    val movedPairs: List<MovedFileUndoRecord>,
+    val pendingMediaStoreDeleteUris: List<Uri> = emptyList()
+)
+
+data class SafTransferResult(
+    val count: Int,
+    val failedDeletions: Int = 0
+)
+
+data class TrashMoveResult(
+    val count: Int,
+    val trashedEntryIds: List<String>
+)
+
 class StorageRepository(
     private val context: Context,
     private val pinnedRootDao: PinnedRootDao,
@@ -67,19 +89,32 @@ class StorageRepository(
     private val trashVaultDir: File
         get() = File(context.filesDir, "explorer_trash").apply { mkdirs() }
 
+    private fun sanitizeName(name: String): String {
+        val cleaned = name.trim().replace(Regex("""[\\/:*?"<>|\u0000]"""), "_")
+        require(cleaned.isNotBlank() && cleaned != "." && cleaned != "..") { "Invalid name." }
+        return cleaned
+    }
+
     private fun trashDirFor(sourceFile: File): File {
-        val primaryRoot = runCatching { android.os.Environment.getExternalStorageDirectory() }.getOrNull()
-        val samePrimary = primaryRoot != null && runCatching {
-            val s = sourceFile.canonicalPath
-            val r = primaryRoot.canonicalPath
-            s == r || s.startsWith("$r/")
-        }.getOrDefault(false)
-        if (samePrimary && primaryRoot != null) {
-            val dir = File(primaryRoot, ".kryptic_trash")
-            if (dir.exists() || dir.mkdirs()) {
-                val nomedia = File(dir, ".nomedia")
-                if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
-                if (dir.canWrite()) return dir
+        val srcCanon = runCatching { sourceFile.canonicalPath }.getOrDefault(sourceFile.absolutePath)
+        val matchingVol = DirectStorageHelper.listDirectVolumes(context)
+            .sortedByDescending { it.rootPath.length }
+            .firstOrNull { vol ->
+                val volCanon = runCatching { File(vol.rootPath).canonicalPath }.getOrDefault(vol.rootPath)
+                srcCanon == volCanon || srcCanon.startsWith("$volCanon${File.separator}")
+            }
+        val volumeRoot = matchingVol?.let { File(it.rootPath) }
+            ?: runCatching { android.os.Environment.getExternalStorageDirectory() }.getOrNull()
+        if (volumeRoot != null) {
+            val volCanon = runCatching { volumeRoot.canonicalPath }.getOrDefault(volumeRoot.absolutePath)
+            val onVolume = srcCanon == volCanon || srcCanon.startsWith("$volCanon${File.separator}")
+            if (onVolume) {
+                val dir = File(volumeRoot, ".kryptic_trash")
+                if (dir.exists() || dir.mkdirs()) {
+                    val nomedia = File(dir, ".nomedia")
+                    if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
+                    if (dir.canWrite()) return dir
+                }
             }
         }
         return trashVaultDir
@@ -206,8 +241,7 @@ class StorageRepository(
     suspend fun createFolder(treeUri: Uri, parentDocId: String, name: String): Result<Uri> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val safeName = name.trim().replace('/', '_')
-                require(safeName.isNotBlank()) { "Folder name cannot be empty." }
+                val safeName = sanitizeName(name)
                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
                 DocumentsContract.createDocument(
                     context.contentResolver,
@@ -221,8 +255,7 @@ class StorageRepository(
     suspend fun createTextFile(treeUri: Uri, parentDocId: String, name: String, content: String = ""): Result<Uri> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val safeName = name.trim().replace('/', '_')
-                require(safeName.isNotBlank()) { "File name cannot be empty." }
+                val safeName = sanitizeName(name)
                 val mime = ExplorerFormatters.guessMimeType(safeName)
                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
                 val created = DocumentsContract.createDocument(
@@ -243,8 +276,7 @@ class StorageRepository(
     suspend fun renameItem(item: ExplorerItem, newName: String): Result<Uri> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val safe = newName.trim().replace('/', '_')
-                require(safe.isNotBlank()) { "Name cannot be empty." }
+                val safe = sanitizeName(newName)
                 when (item.sourceKind) {
                     ExplorerSourceKind.DIRECT -> {
                         val renamed = DirectStorageHelper.rename(item, safe).getOrThrow()
@@ -286,33 +318,58 @@ class StorageRepository(
         destDirPath: String,
         conflict: ConflictResolution = ConflictResolution.KEEP_BOTH,
         onProgress: ((TransferProgress) -> Unit)? = null
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<DirectTransferResult> = withContext(Dispatchers.IO) {
         runCatching {
             val clip = _clipboard.value ?: error("Clipboard is empty.")
             val destDir = File(destDirPath)
             var processed = 0
             var totalBytes = 0L
+            val copiedPaths = mutableListOf<String>()
+            val movedPairs = mutableListOf<MovedFileUndoRecord>()
+            val pendingMediaDeletes = mutableListOf<Uri>()
             clip.items.forEachIndexed { idx, item ->
                 onProgress?.invoke(TransferProgress(item.name, idx, clip.items.size, totalBytes))
                 when (item.sourceKind) {
                     ExplorerSourceKind.DIRECT -> {
-                        DirectStorageHelper.copyOrMoveInto(
-                            src = File(item.documentId),
+                        val srcFile = File(item.documentId)
+                        val candidateBefore = File(destDir, srcFile.name)
+                        val overwrote = candidateBefore.exists() && conflict == ConflictResolution.REPLACE
+                        val skipped = candidateBefore.exists() && conflict == ConflictResolution.SKIP
+                        val target = DirectStorageHelper.copyOrMoveInto(
+                            src = srcFile,
                             destDir = destDir,
                             move = clip.mode == ClipboardMode.CUT,
                             conflict = conflict
                         )
+                        if (!skipped && !overwrote) {
+                            if (clip.mode == ClipboardMode.CUT) {
+                                movedPairs += MovedFileUndoRecord(srcFile.absolutePath, target.absolutePath)
+                            } else {
+                                copiedPaths += target.absolutePath
+                            }
+                        }
                     }
                     else -> {
-                        DirectStorageHelper.copyFromUriToDirect(
+                        val target = DirectStorageHelper.copyFromUriToDirect(
                             context = context,
                             srcUri = item.uri,
                             desiredName = item.name,
                             destDir = destDir,
                             conflict = conflict
                         )
-                        if (clip.mode == ClipboardMode.CUT && item.sourceKind == ExplorerSourceKind.SAF) {
-                            runCatching { DocumentsContract.deleteDocument(context.contentResolver, item.uri) }
+                        if (clip.mode == ClipboardMode.CUT) {
+                            if (item.sourceKind == ExplorerSourceKind.SAF) {
+                                runCatching { DocumentsContract.deleteDocument(context.contentResolver, item.uri) }
+                            } else if (item.sourceKind == ExplorerSourceKind.MEDIASTORE) {
+                                val removedDirect = runCatching {
+                                    context.contentResolver.delete(item.uri, null, null) > 0
+                                }.getOrDefault(false)
+                                if (!removedDirect) {
+                                    pendingMediaDeletes += item.uri
+                                }
+                            }
+                        } else {
+                            copiedPaths += target.absolutePath
                         }
                     }
                 }
@@ -320,34 +377,48 @@ class StorageRepository(
                 processed++
             }
             if (clip.mode == ClipboardMode.CUT) _clipboard.value = null
-            processed
+            DirectTransferResult(
+                count = processed,
+                copiedPaths = copiedPaths,
+                movedPairs = movedPairs,
+                pendingMediaStoreDeleteUris = pendingMediaDeletes
+            )
         }
     }
 
+    private data class CopyTreeResult(
+        val copiedBytes: Long,
+        val failedCount: Int
+    )
+
     /**
-     * Streams clipboard items (64 KB chunks) into destination SAF folder.
-     * Supports COPY and CUT (delete source after verified copy), with conflict resolution.
+     * Streams clipboard items (1 MB chunks) into destination SAF folder.
+     * Supports COPY and CUT (delete source only after 100% verified copy), with conflict resolution.
      */
     suspend fun pasteClipboard(
         destTreeUri: Uri,
         destParentDocId: String,
         conflict: ConflictResolution = ConflictResolution.KEEP_BOTH,
         onProgress: ((TransferProgress) -> Unit)? = null
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<SafTransferResult> = withContext(Dispatchers.IO) {
         runCatching {
             val clip = _clipboard.value ?: error("Clipboard is empty.")
             var processed = 0
             var totalBytes = 0L
+            var failedDeletions = 0
 
             clip.items.forEachIndexed { idx, item ->
                 onProgress?.invoke(TransferProgress(item.name, idx, clip.items.size, totalBytes))
+                var treeFailedCount = 0
                 if (item.isDirectory) {
-                    totalBytes += copyDirectoryRecursive(
+                    val res = copyDirectoryRecursive(
                         srcItem = item,
                         destTreeUri = destTreeUri,
                         destParentDocId = destParentDocId,
                         conflict = conflict
                     )
+                    totalBytes += res.copiedBytes
+                    treeFailedCount = res.failedCount
                 } else {
                     copySingleFileToSaf(
                         srcUri = item.uri,
@@ -360,8 +431,29 @@ class StorageRepository(
                     totalBytes += item.sizeBytes
                 }
 
-                if (clip.mode == ClipboardMode.CUT && item.sourceKind == ExplorerSourceKind.SAF) {
-                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, item.uri) }
+                if (clip.mode == ClipboardMode.CUT) {
+                    if (treeFailedCount == 0) {
+                        when (item.sourceKind) {
+                            ExplorerSourceKind.SAF -> {
+                                val deleted = runCatching {
+                                    DocumentsContract.deleteDocument(context.contentResolver, item.uri)
+                                }.getOrDefault(false)
+                                if (!deleted) failedDeletions++
+                            }
+                            ExplorerSourceKind.DIRECT -> {
+                                val deleted = runCatching { File(item.documentId).deleteRecursively() }.getOrDefault(false)
+                                if (!deleted) failedDeletions++
+                            }
+                            ExplorerSourceKind.MEDIASTORE -> {
+                                val deleted = runCatching {
+                                    context.contentResolver.delete(item.uri, null, null) > 0
+                                }.getOrDefault(false)
+                                if (!deleted) failedDeletions++
+                            }
+                        }
+                    } else {
+                        failedDeletions += treeFailedCount
+                    }
                 }
                 processed++
             }
@@ -369,7 +461,7 @@ class StorageRepository(
             if (clip.mode == ClipboardMode.CUT) {
                 _clipboard.value = null
             }
-            processed
+            SafTransferResult(count = processed, failedDeletions = failedDeletions)
         }
     }
 
@@ -378,11 +470,15 @@ class StorageRepository(
         destTreeUri: Uri,
         destParentDocId: String,
         conflict: ConflictResolution
-    ): Long {
-        val srcTree = srcItem.parentTreeUri ?: return 0L
-        val srcDocFile = DocumentFile.fromTreeUri(context, srcTree)?.findFile(srcItem.name)
-            ?: DocumentFile.fromSingleUri(context, srcItem.uri)
-            ?: return 0L
+    ): CopyTreeResult {
+        val srcTree = srcItem.parentTreeUri
+        val srcDocFile = when {
+            srcTree != null -> DocumentFile.fromTreeUri(context, srcItem.uri)
+                ?: DocumentFile.fromTreeUri(context, srcTree)?.findFile(srcItem.name)
+                ?: DocumentFile.fromSingleUri(context, srcItem.uri)
+            srcItem.sourceKind == ExplorerSourceKind.DIRECT -> DocumentFile.fromFile(File(srcItem.documentId))
+            else -> DocumentFile.fromSingleUri(context, srcItem.uri)
+        } ?: return CopyTreeResult(0L, 1)
 
         val destParentUri = DocumentsContract.buildDocumentUriUsingTree(destTreeUri, destParentDocId)
         val newFolderUri = DocumentsContract.createDocument(
@@ -390,16 +486,17 @@ class StorageRepository(
             destParentUri,
             DocumentsContract.Document.MIME_TYPE_DIR,
             srcItem.name
-        ) ?: return 0L
+        ) ?: return CopyTreeResult(0L, 1)
         val newFolderDocId = DocumentsContract.getDocumentId(newFolderUri)
 
         var copiedBytes = 0L
+        var failedCount = 0
         srcDocFile.listFiles().forEach { child ->
             val childName = child.name ?: return@forEach
             if (child.isDirectory) {
                 val childItem = ExplorerItem(
                     uri = child.uri,
-                    documentId = DocumentsContract.getDocumentId(child.uri),
+                    documentId = runCatching { DocumentsContract.getDocumentId(child.uri) }.getOrDefault(childName),
                     name = childName,
                     isDirectory = true,
                     mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
@@ -407,17 +504,25 @@ class StorageRepository(
                     lastModifiedMs = child.lastModified(),
                     fileType = ExplorerFileType.FOLDER,
                     extensionBadge = "",
-                    sourceKind = ExplorerSourceKind.SAF,
+                    sourceKind = srcItem.sourceKind,
                     parentTreeUri = srcTree
                 )
-                copiedBytes += copyDirectoryRecursive(childItem, destTreeUri, newFolderDocId, conflict)
+                val sub = copyDirectoryRecursive(childItem, destTreeUri, newFolderDocId, conflict)
+                copiedBytes += sub.copiedBytes
+                failedCount += sub.failedCount
             } else {
                 val mime = child.type ?: ExplorerFormatters.guessMimeType(childName)
-                copySingleFileToSaf(child.uri, childName, mime, destTreeUri, newFolderDocId, conflict)
-                copiedBytes += child.length()
+                val copyRes = runCatching {
+                    copySingleFileToSaf(child.uri, childName, mime, destTreeUri, newFolderDocId, conflict)
+                }
+                if (copyRes.isSuccess) {
+                    copiedBytes += child.length()
+                } else {
+                    failedCount++
+                }
             }
         }
-        return copiedBytes
+        return CopyTreeResult(copiedBytes, failedCount)
     }
 
     private fun copySingleFileToSaf(
@@ -477,32 +582,125 @@ class StorageRepository(
         return "${System.currentTimeMillis()}_$name"
     }
 
-    /**
-     * Tier-2 SAF Trash: streams file into local Trash vault and records original parent URI
-     * so users can Restore reliably or Permanently Delete.
-     */
-    suspend fun moveSafItemsToTrash(items: List<ExplorerItem>): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            var count = 0
-            items.forEach { item ->
-                if (item.sourceKind != ExplorerSourceKind.SAF) return@forEach
-                val id = UUID.randomUUID().toString()
-                var blobPath: String? = null
-                if (!item.isDirectory) {
-                    val destFile = File(trashVaultDir, "$id.bin")
-                    val buffer = ByteArray(1024 * 1024)
-                    context.contentResolver.openInputStream(item.uri)?.use { input ->
-                        FileOutputStream(destFile).use { out ->
+    private fun copySafTreeToLocalDir(treeDoc: DocumentFile, targetDir: File): Pair<Int, Int> {
+        targetDir.mkdirs()
+        var copiedFiles = 0
+        var errors = 0
+        val buf = ByteArray(1024 * 1024)
+        treeDoc.listFiles().forEach { child ->
+            val name = child.name ?: return@forEach
+            val dest = File(targetDir, name)
+            if (child.isDirectory) {
+                val (c, e) = copySafTreeToLocalDir(child, dest)
+                copiedFiles += c
+                errors += e
+            } else {
+                val ok = runCatching {
+                    context.contentResolver.openInputStream(child.uri)?.use { inp ->
+                        FileOutputStream(dest).use { out ->
                             while (true) {
-                                val r = input.read(buffer)
+                                val r = inp.read(buf)
                                 if (r <= 0) break
-                                out.write(buffer, 0, r)
+                                out.write(buf, 0, r)
                             }
                             out.flush()
                         }
-                    }
-                    blobPath = destFile.absolutePath
+                    } ?: error("Unreadable child $name")
+                }.isSuccess
+                if (ok) copiedFiles++ else errors++
+            }
+        }
+        return copiedFiles to errors
+    }
+
+    private fun restoreLocalDirToSaf(localDir: File, destTreeUri: Uri, destParentDocId: String, folderName: String) {
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(destTreeUri, destParentDocId)
+        val newDirUri = DocumentsContract.createDocument(
+            context.contentResolver,
+            parentUri,
+            DocumentsContract.Document.MIME_TYPE_DIR,
+            folderName
+        ) ?: error("Unable to create restored SAF folder $folderName")
+        val newDocId = DocumentsContract.getDocumentId(newDirUri)
+        val buf = ByteArray(1024 * 1024)
+        localDir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                restoreLocalDirToSaf(child, destTreeUri, newDocId, child.name)
+            } else {
+                val mime = ExplorerFormatters.guessMimeType(child.name)
+                val targetUri = DocumentsContract.createDocument(
+                    context.contentResolver,
+                    DocumentsContract.buildDocumentUriUsingTree(destTreeUri, newDocId),
+                    mime,
+                    child.name
+                ) ?: error("Unable to create ${child.name} in SAF folder")
+                FileInputStream(child).use { inp ->
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        while (true) {
+                            val r = inp.read(buf)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                        }
+                        out.flush()
+                    } ?: error("Cannot write restored SAF child ${child.name}")
                 }
+            }
+        }
+    }
+
+    /**
+     * Tier-2 SAF Trash: streams file or folder tree into local Trash vault and records original parent URI
+     * so users can Restore reliably or Permanently Delete without losing directory contents.
+     */
+    suspend fun moveSafItemsToTrash(items: List<ExplorerItem>): Result<TrashMoveResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            var count = 0
+            val trashedIds = mutableListOf<String>()
+            items.forEach { item ->
+                if (item.sourceKind != ExplorerSourceKind.SAF) return@forEach
+                val id = UUID.randomUUID().toString()
+                var blobFile: File? = null
+                var backupFailed = false
+
+                if (!item.isDirectory) {
+                    val destFile = File(trashVaultDir, "$id.bin")
+                    val buffer = ByteArray(1024 * 1024)
+                    val ok = runCatching {
+                        context.contentResolver.openInputStream(item.uri)?.use { input ->
+                            FileOutputStream(destFile).use { out ->
+                                while (true) {
+                                    val r = input.read(buffer)
+                                    if (r <= 0) break
+                                    out.write(buffer, 0, r)
+                                }
+                                out.flush()
+                            }
+                        } ?: error("Unreadable SAF file")
+                    }.isSuccess
+                    if (ok && destFile.exists()) {
+                        blobFile = destFile
+                    } else {
+                        runCatching { destFile.delete() }
+                        backupFailed = true
+                    }
+                } else {
+                    val folderDoc = DocumentFile.fromTreeUri(context, item.uri)
+                        ?: item.parentTreeUri?.let { DocumentFile.fromTreeUri(context, it)?.findFile(item.name) }
+                    if (folderDoc != null && folderDoc.isDirectory) {
+                        val destDir = File(trashVaultDir, id)
+                        val (_, errors) = copySafTreeToLocalDir(folderDoc, destDir)
+                        if (errors == 0 && destDir.exists()) {
+                            blobFile = destDir
+                        } else {
+                            runCatching { destDir.deleteRecursively() }
+                            backupFailed = true
+                        }
+                    } else {
+                        backupFailed = true
+                    }
+                }
+
+                if (backupFailed || blobFile == null) return@forEach
 
                 val parentDocId = item.parentTreeUri?.let { parentDocIdOf(item, it) }
                 val deleted = runCatching {
@@ -510,32 +708,39 @@ class StorageRepository(
                 }.getOrDefault(false)
 
                 if (deleted) {
-                    trashDao.upsert(
-                        TrashEntryEntity(
-                            id = id,
-                            originalUri = item.uri.toString(),
-                            originalParentTreeUri = item.parentTreeUri?.toString(),
-                            originalParentDocumentId = parentDocId,
-                            originalName = item.name,
-                            mimeType = item.mimeType,
-                            isDirectory = item.isDirectory,
-                            sizeBytes = item.sizeBytes,
-                            storageKind = "SAF_VAULT",
-                            blobPath = blobPath
+                    try {
+                        trashDao.upsert(
+                            TrashEntryEntity(
+                                id = id,
+                                originalUri = item.uri.toString(),
+                                originalParentTreeUri = item.parentTreeUri?.toString(),
+                                originalParentDocumentId = parentDocId,
+                                originalName = item.name,
+                                mimeType = item.mimeType,
+                                isDirectory = item.isDirectory,
+                                sizeBytes = item.sizeBytes,
+                                storageKind = "SAF_VAULT",
+                                blobPath = blobFile.absolutePath
+                            )
                         )
-                    )
-                    count++
+                        trashedIds += id
+                        count++
+                    } catch (e: Throwable) {
+                        blobFile.deleteRecursively()
+                        throw e
+                    }
                 } else {
-                    blobPath?.let { runCatching { File(it).delete() } }
+                    blobFile.deleteRecursively()
                 }
             }
-            count
+            TrashMoveResult(count = count, trashedEntryIds = trashedIds)
         }
     }
 
-    suspend fun moveDirectItemsToTrash(items: List<ExplorerItem>): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun moveDirectItemsToTrash(items: List<ExplorerItem>): Result<TrashMoveResult> = withContext(Dispatchers.IO) {
         runCatching {
             var count = 0
+            val trashedIds = mutableListOf<String>()
             val scanPaths = mutableListOf<String>()
             items.forEach { item ->
                 if (item.sourceKind != ExplorerSourceKind.DIRECT) return@forEach
@@ -606,9 +811,9 @@ class StorageRepository(
                             )
                         )
                         scanPaths += src.absolutePath
+                        trashedIds += id
                         count++
                     } catch (e: Throwable) {
-                        // Roll back move so blob isn't orphaned in .kryptic_trash
                         if (!blob.renameTo(src)) {
                             runCatching {
                                 if (blob.isDirectory) blob.copyRecursively(src, overwrite = false)
@@ -625,7 +830,7 @@ class StorageRepository(
                     MediaScannerConnection.scanFile(context, scanPaths.toTypedArray(), null, null)
                 }
             }
-            count
+            TrashMoveResult(count = count, trashedEntryIds = trashedIds)
         }
     }
 
@@ -674,6 +879,14 @@ class StorageRepository(
                 } else {
                     entry.originalParentDocumentId ?: DocumentsContract.getTreeDocumentId(treeUri)
                 }
+
+                if (entry.isDirectory && blobFile.isDirectory) {
+                    restoreLocalDirToSaf(blobFile, treeUri, parentDocId, entry.originalName)
+                    blobFile.deleteRecursively()
+                    trashDao.deleteById(entry.id)
+                    return@runCatching null
+                }
+
                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
                 val targetUri = DocumentsContract.createDocument(
                     context.contentResolver,
@@ -696,6 +909,24 @@ class StorageRepository(
                 blobFile.delete()
                 trashDao.deleteById(entry.id)
                 null
+            }
+        }
+
+    suspend fun restoreTrashEntriesByIds(entryIds: List<String>): Result<Pair<Int, List<File>>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (entryIds.isEmpty()) return@runCatching 0 to emptyList()
+                val idSet = entryIds.toSet()
+                val targets = trashDao.getAll().filter { it.id in idSet }
+                var restoredCount = 0
+                val restoredFiles = mutableListOf<File>()
+                targets.forEach { entry ->
+                    restoreTrashEntryWithFile(entry).onSuccess { restoredFile ->
+                        restoredCount++
+                        if (restoredFile != null) restoredFiles += restoredFile
+                    }
+                }
+                restoredCount to restoredFiles
             }
         }
 
@@ -733,10 +964,13 @@ class StorageRepository(
         var removed = 0
         val dirs = buildList {
             add(trashVaultDir)
+            DirectStorageHelper.listDirectVolumes(context).forEach { vol ->
+                File(vol.rootPath, ".kryptic_trash").takeIf { it.exists() && it.isDirectory }?.let { add(it) }
+            }
             runCatching {
                 File(android.os.Environment.getExternalStorageDirectory(), ".kryptic_trash")
             }.getOrNull()?.takeIf { it.exists() && it.isDirectory }?.let { add(it) }
-        }
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
         for (dir in dirs) {
             runCatching {
                 dir.listFiles()?.forEach { child ->

@@ -222,7 +222,8 @@ class SearchRepository(
                         val addIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
                         val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                         val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
-                        while (cursor.moveToNext() && batch.size < 15000) {
+                        var collectionCount = 0
+                        while (cursor.moveToNext() && collectionCount < maxFilesPerRoot) {
                             val id = cursor.getLong(idIdx)
                             val name = cursor.getString(nameIdx) ?: continue
                             val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: ExplorerFormatters.guessMimeType(name)
@@ -248,6 +249,7 @@ class SearchRepository(
                                 category = ExplorerFormatters.categorizeFile(name, mime, rel, false),
                                 sourceKind = "MEDIASTORE"
                             )
+                            collectionCount++
                         }
                     }
                 }

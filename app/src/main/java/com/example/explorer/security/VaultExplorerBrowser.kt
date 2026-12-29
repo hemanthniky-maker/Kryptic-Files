@@ -96,7 +96,7 @@ private enum class VaultBrowseTab(val label: String) {
 fun VaultEmbeddedExplorerBrowser(
     searchRepository: SearchRepository?,
     onBack: () -> Unit,
-    onMoveSelectedToVault: (List<File>) -> Unit
+    onMoveSelectedToVault: (List<ExplorerItem>) -> Unit
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -105,7 +105,7 @@ fun VaultEmbeddedExplorerBrowser(
     var currentDir by remember { mutableStateOf(rootDir) }
     var activeTab by remember { mutableStateOf(VaultBrowseTab.IMAGES) }
     var query by remember { mutableStateOf("") }
-    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var viewMode by remember { mutableStateOf(ExplorerViewMode.GRID) }
     var gridCols by remember { mutableStateOf(3) }
     var items by remember { mutableStateOf<List<ExplorerItem>>(emptyList()) }
@@ -148,7 +148,7 @@ fun VaultEmbeddedExplorerBrowser(
                 VaultBrowseTab.AUDIO -> loadCategory(ExplorerCategory.AUDIO)
                 VaultBrowseTab.DOCS -> loadCategory(ExplorerCategory.DOCUMENTS)
                 VaultBrowseTab.DOWNLOADS -> loadCategory(ExplorerCategory.DOWNLOADS)
-            }.filter { it.uri.scheme == "file" || it.sourceKind == ExplorerSourceKind.DIRECT }
+            }
         }
         items = loaded
         isLoading = false
@@ -162,7 +162,7 @@ fun VaultEmbeddedExplorerBrowser(
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     val selectableKeys = remember(displayed) {
-        displayed.map { if (it.isDirectory) null else it.documentId }
+        displayed.map { if (it.isDirectory) null else it.key }
     }
 
     Column(
@@ -187,7 +187,7 @@ fun VaultEmbeddedExplorerBrowser(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (selectedPaths.isEmpty()) "Add to Vault" else "${selectedPaths.size} selected",
+                    text = if (selectedKeys.isEmpty()) "Add to Vault" else "${selectedKeys.size} selected",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -211,8 +211,8 @@ fun VaultEmbeddedExplorerBrowser(
                     onSetGridColumns = { gridCols = it }
                 )
             }
-            if (selectedPaths.isNotEmpty()) {
-                IconButton(onClick = { selectedPaths = emptySet() }) {
+            if (selectedKeys.isNotEmpty()) {
+                IconButton(onClick = { selectedKeys = emptySet() }) {
                     Icon(Icons.Rounded.Close, contentDescription = "Clear selection")
                 }
             }
@@ -315,8 +315,8 @@ fun VaultEmbeddedExplorerBrowser(
                         .dragSelectGridOnLongPress(
                             gridState = gridState,
                             itemKeysByIndex = selectableKeys,
-                            selectedKeys = selectedPaths,
-                            onSelectionChange = { selectedPaths = it },
+                            selectedKeys = selectedKeys,
+                            onSelectionChange = { selectedKeys = it },
                             haptics = haptics
                         ),
                     contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 92.dp),
@@ -324,14 +324,14 @@ fun VaultEmbeddedExplorerBrowser(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     gridItems(displayed, key = { it.key }) { item ->
-                        val path = item.documentId
-                        val selected = path in selectedPaths
+                        val itemKey = item.key
+                        val selected = itemKey in selectedKeys
                         MediaThumbTile(
                             item = item,
                             selected = selected,
                             isSelectionMode = true,
                             onClick = {
-                                selectedPaths = if (selected) selectedPaths - path else selectedPaths + path
+                                selectedKeys = if (selected) selectedKeys - itemKey else selectedKeys + itemKey
                             },
                             onLongClick = {}
                         )
@@ -345,16 +345,16 @@ fun VaultEmbeddedExplorerBrowser(
                         .dragSelectOnLongPress(
                             listState = listState,
                             itemKeysByIndex = selectableKeys,
-                            selectedKeys = selectedPaths,
-                            onSelectionChange = { selectedPaths = it },
+                            selectedKeys = selectedKeys,
+                            onSelectionChange = { selectedKeys = it },
                             haptics = haptics
                         ),
                     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 92.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(displayed, key = { it.key }) { item ->
-                        val path = item.documentId
-                        val selected = path in selectedPaths
+                        val itemKey = item.key
+                        val selected = itemKey in selectedKeys
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -368,7 +368,7 @@ fun VaultEmbeddedExplorerBrowser(
                                         if (item.isDirectory) {
                                             currentDir = File(item.documentId)
                                         } else {
-                                            selectedPaths = if (selected) selectedPaths - path else selectedPaths + path
+                                            selectedKeys = if (selected) selectedKeys - itemKey else selectedKeys + itemKey
                                         }
                                     },
                                     onLongClick = {}
@@ -420,11 +420,11 @@ fun VaultEmbeddedExplorerBrowser(
                 }
             }
 
-            if (selectedPaths.isNotEmpty()) {
+            if (selectedKeys.isNotEmpty()) {
                 Button(
                     onClick = {
-                        val files = selectedPaths.map { File(it) }.filter { it.exists() && it.isFile }
-                        onMoveSelectedToVault(files)
+                        val selectedItems = items.filter { !it.isDirectory && it.key in selectedKeys }
+                        onMoveSelectedToVault(selectedItems)
                     },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
@@ -440,7 +440,7 @@ fun VaultEmbeddedExplorerBrowser(
                     Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Move to Vault (${selectedPaths.size})",
+                        text = "Move to Vault (${selectedKeys.size})",
                         fontWeight = FontWeight.SemiBold
                     )
                 }

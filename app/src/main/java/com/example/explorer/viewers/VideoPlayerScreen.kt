@@ -298,21 +298,17 @@ fun VideoPlayerScreen(
                 }
         )
 
-        // Minimal transparent top bar
+        // Dark translucent top bar
         AnimatedVisibility(
             visible = showControls,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
-                        )
-                    )
+                    .background(Color(0xEB0A0A0C))
                     .statusBarsPadding()
             ) {
                 Row(
@@ -360,20 +356,23 @@ fun VideoPlayerScreen(
                                         val ext = ExplorerFormatters.extensionOf(activeTitle).ifBlank { "mp4" }
                                         val res = mediaUtilitiesRepository.compressVideo(activeUri, ext, crf = 28)
                                         res.onSuccess { tmpFile ->
-                                            val base = activeTitle.substringBeforeLast('.').ifBlank { "video" }
-                                            val dir = DirectSaveHelper.resolveTargetDir(context, listOf(activeUri))
-                                            val savedRes = DirectSaveHelper.copyFileToLocalDir(
-                                                context = context,
-                                                sourceFile = tmpFile,
-                                                targetDir = dir,
-                                                desiredName = "${base}_compressed.mp4"
-                                            )
-                                            tmpFile.delete()
-                                            savedRes.onSuccess { saved ->
-                                                onFilesChanged?.invoke()
-                                                onNotify?.invoke("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
-                                            }.onFailure { err ->
-                                                onNotify?.invoke(err.message ?: "Save failed")
+                                            try {
+                                                val base = activeTitle.substringBeforeLast('.').ifBlank { "video" }
+                                                val dir = DirectSaveHelper.resolveTargetDir(context, listOf(activeUri))
+                                                val savedRes = DirectSaveHelper.copyFileToLocalDir(
+                                                    context = context,
+                                                    sourceFile = tmpFile,
+                                                    targetDir = dir,
+                                                    desiredName = "${base}_compressed.mp4"
+                                                )
+                                                savedRes.onSuccess { saved ->
+                                                    onFilesChanged?.invoke()
+                                                    onNotify?.invoke("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
+                                                }.onFailure { err ->
+                                                    onNotify?.invoke(err.message ?: "Save failed")
+                                                }
+                                            } finally {
+                                                tmpFile.delete()
                                             }
                                         }.onFailure { err ->
                                             onNotify?.invoke(err.message ?: "Video compression failed")
@@ -438,12 +437,18 @@ fun VideoPlayerScreen(
                             onClick = { overflowOpen = false; showSpeedDialog = true }
                         )
                     }
+                    }
                 }
-            }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
             }
         }
 
-        // Minimal floating bottom controls with ultra-slim seekbar
+        // Dark translucent bottom player controls
         AnimatedVisibility(
             visible = showControls,
             enter = fadeIn(),
@@ -453,15 +458,21 @@ fun VideoPlayerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
-                        )
-                    )
+                    .background(Color(0xEB0A0A0C))
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -540,6 +551,7 @@ fun VideoPlayerScreen(
                         Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(32.dp))
                     }
                 }
+                }
             }
         }
     }
@@ -612,20 +624,23 @@ fun VideoPlayerScreen(
                         val srcExt = ExplorerFormatters.extensionOf(activeTitle).ifBlank { "mp4" }
                         val res = mediaUtilitiesRepository.convertMedia(activeUri, srcExt, chosen)
                         res.onSuccess { tmpFile ->
-                            val base = activeTitle.substringBeforeLast('.').ifBlank { "media" }
-                            val dir = DirectSaveHelper.resolveTargetDir(context, listOf(activeUri))
-                            val savedRes = DirectSaveHelper.copyFileToLocalDir(
-                                context = context,
-                                sourceFile = tmpFile,
-                                targetDir = dir,
-                                desiredName = "${base}.$chosen"
-                            )
-                            tmpFile.delete()
-                            savedRes.onSuccess { saved ->
-                                onFilesChanged?.invoke()
-                                onNotify?.invoke("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
-                            }.onFailure { err ->
-                                onNotify?.invoke(err.message ?: "Save failed")
+                            try {
+                                val base = activeTitle.substringBeforeLast('.').ifBlank { "media" }
+                                val dir = DirectSaveHelper.resolveTargetDir(context, listOf(activeUri))
+                                val savedRes = DirectSaveHelper.copyFileToLocalDir(
+                                    context = context,
+                                    sourceFile = tmpFile,
+                                    targetDir = dir,
+                                    desiredName = "${base}.$chosen"
+                                )
+                                savedRes.onSuccess { saved ->
+                                    onFilesChanged?.invoke()
+                                    onNotify?.invoke("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
+                                }.onFailure { err ->
+                                    onNotify?.invoke(err.message ?: "Save failed")
+                                }
+                            } finally {
+                                tmpFile.delete()
                             }
                         }.onFailure { err ->
                             onNotify?.invoke(err.message ?: "Conversion failed")

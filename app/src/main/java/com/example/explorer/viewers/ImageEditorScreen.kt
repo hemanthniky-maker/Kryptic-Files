@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Rotate90DegreesCw
@@ -193,7 +194,6 @@ fun ImageEditorScreen(
     onSaved: (String) -> Unit,
     onSavedFile: ((File) -> Unit)? = null
 ) {
-    BackHandler(onBack = onBack)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -203,9 +203,12 @@ fun ImageEditorScreen(
 
     var activeTool by remember { mutableStateOf(EditorTool.FRAMING) }
     var editState by remember { mutableStateOf(PhotoEditState()) }
+    var lastSavedState by remember { mutableStateOf(PhotoEditState()) }
+    var sliderDragStartState by remember { mutableStateOf<PhotoEditState?>(null) }
     val undoStack = remember { mutableStateListOf<PhotoEditState>() }
     val redoStack = remember { mutableStateListOf<PhotoEditState>() }
     var showOriginalCompare by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
 
     var resolutionLabel by remember { mutableStateOf("Original") }
     var resolutionMaxPx by remember { mutableIntStateOf(0) }
@@ -228,28 +231,61 @@ fun ImageEditorScreen(
         ).apply { mkdirs() }
     }
 
+    val hasUnsavedChanges = editState != lastSavedState
+
+    BackHandler(enabled = !isSaving) {
+        if (hasUnsavedChanges) showDiscardDialog = true else onBack()
+    }
+
     fun performSave(targetDir: File) {
         if (isSaving) return
         isSaving = true
+        val snapshotToSave = editState
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val fullSrc = decodeEditableBitmap(
                         context.contentResolver,
                         uri,
-                        maxSide = if (resolutionMaxPx > 0) resolutionMaxPx else 4096
+                        maxSide = if (resolutionMaxPx > 0) resolutionMaxPx else 8192
                     )
-                    val rendered = renderEditedBitmap(fullSrc, editState, maxOutputSide = resolutionMaxPx)
+                    val rendered = renderEditedBitmap(fullSrc, snapshotToSave, maxOutputSide = resolutionMaxPx)
                     targetDir.mkdirs()
+                    val srcExt = title.substringAfterLast('.', "").lowercase()
+                    val usePng = srcExt == "png" || (rendered.hasAlpha() && srcExt != "webp")
+                    val useWebp = srcExt == "webp"
+                    val outExt = when {
+                        usePng -> "png"
+                        useWebp -> "webp"
+                        else -> "jpg"
+                    }
+                    val outMime = when (outExt) {
+                        "png" -> "image/png"
+                        "webp" -> "image/webp"
+                        else -> "image/jpeg"
+                    }
                     val baseName = title.substringBeforeLast('.').ifBlank { "photo" }
-                    val outFile = DirectSaveHelper.uniqueFile(targetDir, "${baseName}_edit.jpg")
+                    val outFile = DirectSaveHelper.uniqueFile(targetDir, "${baseName}_edit.$outExt")
                     FileOutputStream(outFile).use { out ->
-                        rendered.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                        val fmt = when (outExt) {
+                            "png" -> Bitmap.CompressFormat.PNG
+                            "webp" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                Bitmap.CompressFormat.WEBP_LOSSY
+                            } else {
+                                @Suppress("DEPRECATION")
+                                Bitmap.CompressFormat.WEBP
+                            }
+                            else -> Bitmap.CompressFormat.JPEG
+                        }
+                        rendered.compress(fmt, 92, out)
+                    }
+                    if (outExt == "jpg") {
+                        copyEditorExif(context.contentResolver, uri, outFile)
                     }
                     android.media.MediaScannerConnection.scanFile(
                         context,
                         arrayOf(outFile.absolutePath),
-                        arrayOf("image/jpeg"),
+                        arrayOf(outMime),
                         null
                     )
                     outFile
@@ -257,6 +293,7 @@ fun ImageEditorScreen(
             }
             isSaving = false
             result.onSuccess { outFile ->
+                lastSavedState = snapshotToSave
                 onSavedFile?.invoke(outFile)
                 val folderName = DirectSaveHelper.displayFolderName(targetDir)
                 onSaved("Saved ${outFile.name} to $folderName")
@@ -311,7 +348,9 @@ fun ImageEditorScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = onBack,
+                onClick = {
+                    if (hasUnsavedChanges) showDiscardDialog = true else onBack()
+                },
                 modifier = Modifier.testTag("image_editor_close")
             ) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close editor", tint = Color.White, modifier = Modifier.size(26.dp))
@@ -361,10 +400,21 @@ fun ImageEditorScreen(
                     }
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
+            IconButton(
+                onClick = { if (!isSaving) showFolderPicker = true },
+                enabled = hasChanges && !isSaving && sourceBitmap != null,
+                modifier = Modifier.testTag("image_editor_save_folder")
+            ) {
+                Icon(
+                    Icons.Rounded.FolderOpen,
+                    contentDescription = "Save to another folder",
+                    tint = if (hasChanges && !isSaving && sourceBitmap != null) Color.White else Color.White.copy(alpha = 0.35f)
+                )
+            }
             Button(
                 onClick = {
-                    if (!isSaving) showFolderPicker = true
+                    if (!isSaving) performSave(defaultSaveDir)
                 },
                 enabled = hasChanges && !isSaving && sourceBitmap != null,
                 shape = CircleShape,
@@ -573,29 +623,51 @@ fun ImageEditorScreen(
                             )
                         }
                     }
+                    fun finishSliderDrag() {
+                        sliderDragStartState?.let { prev ->
+                            if (prev != editState) {
+                                undoStack.add(prev)
+                                if (undoStack.size > 30) undoStack.removeAt(0)
+                                redoStack.clear()
+                            }
+                        }
+                        sliderDragStartState = null
+                    }
                     when (adjustSubTab) {
                         0 -> Slider(
                             value = editState.brightness,
-                            onValueChange = { editState = editState.copy(brightness = it) },
-                            onValueChangeFinished = { undoStack.add(editState) },
+                            onValueChange = {
+                                if (sliderDragStartState == null) sliderDragStartState = editState
+                                editState = editState.copy(brightness = it)
+                            },
+                            onValueChangeFinished = { finishSliderDrag() },
                             valueRange = -0.4f..0.4f
                         )
                         1 -> Slider(
                             value = editState.contrast,
-                            onValueChange = { editState = editState.copy(contrast = it) },
-                            onValueChangeFinished = { undoStack.add(editState) },
+                            onValueChange = {
+                                if (sliderDragStartState == null) sliderDragStartState = editState
+                                editState = editState.copy(contrast = it)
+                            },
+                            onValueChangeFinished = { finishSliderDrag() },
                             valueRange = 0.6f..1.8f
                         )
                         2 -> Slider(
                             value = editState.saturation,
-                            onValueChange = { editState = editState.copy(saturation = it) },
-                            onValueChangeFinished = { undoStack.add(editState) },
+                            onValueChange = {
+                                if (sliderDragStartState == null) sliderDragStartState = editState
+                                editState = editState.copy(saturation = it)
+                            },
+                            onValueChangeFinished = { finishSliderDrag() },
                             valueRange = 0f..2f
                         )
                         else -> Slider(
                             value = editState.warmth,
-                            onValueChange = { editState = editState.copy(warmth = it) },
-                            onValueChangeFinished = { undoStack.add(editState) },
+                            onValueChange = {
+                                if (sliderDragStartState == null) sliderDragStartState = editState
+                                editState = editState.copy(warmth = it)
+                            },
+                            onValueChangeFinished = { finishSliderDrag() },
                             valueRange = -0.45f..0.45f
                         )
                     }
@@ -722,8 +794,20 @@ fun ImageEditorScreen(
                     }
                     Slider(
                         value = editState.borderWidthFraction,
-                        onValueChange = { editState = editState.copy(borderWidthFraction = it) },
-                        onValueChangeFinished = { undoStack.add(editState) },
+                        onValueChange = {
+                            if (sliderDragStartState == null) sliderDragStartState = editState
+                            editState = editState.copy(borderWidthFraction = it)
+                        },
+                        onValueChangeFinished = {
+                            sliderDragStartState?.let { prev ->
+                                if (prev != editState) {
+                                    undoStack.add(prev)
+                                    if (undoStack.size > 30) undoStack.removeAt(0)
+                                    redoStack.clear()
+                                }
+                            }
+                            sliderDragStartState = null
+                        },
                         valueRange = 0f..0.08f
                     )
                 }
@@ -828,6 +912,61 @@ fun ImageEditorScreen(
                 TextButton(onClick = { showTextDialog = false }) { Text("Cancel") }
             }
         )
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("Discard unsaved edits?") },
+            text = { Text("Your image changes haven't been saved yet.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onBack()
+                    }
+                ) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showDiscardDialog = false }) { Text("Keep editing") }
+                    Button(
+                        onClick = {
+                            showDiscardDialog = false
+                            performSave(defaultSaveDir)
+                        }
+                    ) { Text("Save copy") }
+                }
+            }
+        )
+    }
+}
+
+private fun copyEditorExif(resolver: ContentResolver, sourceUri: Uri, destFile: File) {
+    runCatching {
+        val tags = listOf(
+            ExifInterface.TAG_DATETIME_ORIGINAL,
+            ExifInterface.TAG_DATETIME_DIGITIZED,
+            ExifInterface.TAG_MAKE,
+            ExifInterface.TAG_MODEL,
+            ExifInterface.TAG_F_NUMBER,
+            ExifInterface.TAG_EXPOSURE_TIME,
+            ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+            ExifInterface.TAG_FOCAL_LENGTH,
+            ExifInterface.TAG_GPS_LATITUDE,
+            ExifInterface.TAG_GPS_LATITUDE_REF,
+            ExifInterface.TAG_GPS_LONGITUDE,
+            ExifInterface.TAG_GPS_LONGITUDE_REF
+        )
+        val srcValues = resolver.openInputStream(sourceUri)?.use { inp ->
+            val srcExif = ExifInterface(inp)
+            tags.mapNotNull { t -> srcExif.getAttribute(t)?.let { t to it } }
+        }.orEmpty()
+        if (srcValues.isNotEmpty()) {
+            val dstExif = ExifInterface(destFile.absolutePath)
+            srcValues.forEach { (tag, valStr) -> dstExif.setAttribute(tag, valStr) }
+            dstExif.saveAttributes()
+        }
     }
 }
 
