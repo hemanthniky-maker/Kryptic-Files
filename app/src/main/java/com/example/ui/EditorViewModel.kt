@@ -27,6 +27,7 @@ import com.example.model.EditorTextOverlay
 import com.example.model.EditorToolTab
 import com.example.model.EditorTrack
 import com.example.model.EditorTrackType
+import com.example.model.EditorTransitionType
 import com.example.model.EditorUiState
 import com.example.model.NewProjectConfig
 import com.example.util.FileHelper
@@ -660,6 +661,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             } else when (it.activeSheet) {
                 EditorSheetType.AUDIO,
                 EditorSheetType.FADES,
+                EditorSheetType.SPEED,
                 EditorSheetType.TRIM -> it.activeSheet
                 else -> null
             }
@@ -1150,6 +1152,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         flushContinuousEditIfNeeded()
         val state = _uiState.value
         val project = state.project ?: return
+        if (state.activeAudioClip != null) {
+            splitAudioAtPlayhead()
+            return
+        }
+        if (state.activeText != null) {
+            splitTextAtPlayhead()
+            return
+        }
         // Prefer active clip if playhead is inside it, else topmost visible clip at playhead
         val activeClip = state.activeClip?.takeIf {
             state.playheadMs >= it.timelineStartMs && state.playheadMs < it.timelineEndMs && !project.isTrackLocked(it.trackId)
@@ -1238,6 +1248,269 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             activeClipId = secondPart.id
         )
         loadClipVisuals(secondPart)
+    }
+
+    fun splitAudioAtPlayhead() {
+        flushContinuousEditIfNeeded()
+        val state = _uiState.value
+        val project = state.project ?: return
+        val audio = state.activeAudioClip?.takeIf {
+            state.playheadMs >= it.startOffsetMs && state.playheadMs < it.timelineEndMs
+        } ?: project.audioTracks.firstOrNull {
+            !project.isTrackLocked(it.trackId) && state.playheadMs >= it.startOffsetMs && state.playheadMs < it.timelineEndMs
+        } ?: return
+
+        if (project.isTrackLocked(audio.trackId)) {
+            emit(EditorEvent.ShowMessage("Track is locked."))
+            return
+        }
+        val localEff = (state.playheadMs - audio.startOffsetMs).coerceIn(0L, audio.trimmedDurationMs)
+        val speed = audio.speed.coerceIn(0.25f, 4f)
+        val sourceSplitMs = audio.trimStartMs + (localEff * speed).toLong()
+        if (sourceSplitMs - audio.trimStartMs < 260L || audio.trimEndMs - sourceSplitMs < 260L) {
+            emit(EditorEvent.ShowMessage("Move playhead further inside the audio clip to split."))
+            return
+        }
+        val idx = project.audioTracks.indexOfFirst { it.id == audio.id }
+        if (idx < 0) return
+
+        val firstEffDur = ((sourceSplitMs - audio.trimStartMs) / speed).toLong().coerceAtLeast(250L)
+        val secondStartMs = audio.startOffsetMs + firstEffDur
+        val secondEffDur = ((audio.trimEndMs - sourceSplitMs) / speed).toLong().coerceAtLeast(250L)
+
+        // Unlink split halves safely so editing one half doesn't distort the video clip
+        val firstPart = audio.copy(
+            trimEndMs = sourceSplitMs,
+            fadeOutMs = audio.fadeOutMs.coerceAtMost(firstEffDur / 2L),
+            fadeInMs = audio.fadeInMs.coerceAtMost(firstEffDur / 2L),
+            linkGroupId = null
+        )
+        val secondPart = audio.copy(
+            id = UUID.randomUUID().toString(),
+            trimStartMs = sourceSplitMs,
+            trimEndMs = audio.trimEndMs,
+            startOffsetMs = secondStartMs,
+            fadeInMs = 0L,
+            fadeOutMs = audio.fadeOutMs.coerceAtMost(secondEffDur / 2L),
+            linkGroupId = null
+        )
+        _waveforms.value[audio.id]?.let { peaks ->
+            _waveforms.update { it + (secondPart.id to peaks) }
+        }
+        val updatedAudios = project.audioTracks.toMutableList().apply {
+            removeAt(idx)
+            add(idx, firstPart)
+            add(idx + 1, secondPart)
+        }
+        val unlinkedClips = if (audio.linkGroupId != null) {
+            project.clips.map { if (it.linkGroupId == audio.linkGroupId) it.copy(linkGroupId = null) else it }
+        } else project.clips
+
+        commitProject(
+            project.copy(clips = unlinkedClips, audioTracks = updatedAudios).ensureTracksAndClamp(),
+            activeClipId = null,
+            activeAudioClipId = secondPart.id,
+            activeTextId = null
+        )
+    }
+
+    fun splitTextAtPlayhead() {
+        flushContinuousEditIfNeeded()
+        val state = _uiState.value
+        val project = state.project ?: return
+        val ov = state.activeText?.takeIf {
+            state.playheadMs >= it.startMs && state.playheadMs < it.endMs
+        } ?: project.textOverlays.firstOrNull {
+            !project.isTrackLocked(it.trackId) && state.playheadMs >= it.startMs && state.playheadMs < it.endMs
+        } ?: return
+
+        if (project.isTrackLocked(ov.trackId)) {
+            emit(EditorEvent.ShowMessage("Track is locked."))
+            return
+        }
+        val splitMs = state.playheadMs
+        if (splitMs - ov.startMs < 260L || ov.endMs - splitMs < 260L) {
+            emit(EditorEvent.ShowMessage("Move playhead further inside the text clip to split."))
+            return
+        }
+        val idx = project.textOverlays.indexOfFirst { it.id == ov.id }
+        if (idx < 0) return
+
+        val firstPart = ov.copy(endMs = splitMs)
+        val secondPart = ov.copy(
+            id = UUID.randomUUID().toString(),
+            startMs = splitMs,
+            endMs = ov.endMs
+        )
+        val updatedTexts = project.textOverlays.toMutableList().apply {
+            removeAt(idx)
+            add(idx, firstPart)
+            add(idx + 1, secondPart)
+        }
+        commitProject(
+            project.copy(textOverlays = updatedTexts).ensureTracksAndClamp(),
+            activeClipId = null,
+            activeAudioClipId = null,
+            activeTextId = secondPart.id
+        )
+    }
+
+    fun setAudioSpeed(speed: Float, recordUndo: Boolean = false) {
+        val active = _uiState.value.activeAudioClip ?: return
+        val project = _uiState.value.project ?: return
+        if (project.isTrackLocked(active.trackId)) return
+        val clamped = speed.coerceIn(0.25f, 4f)
+        if (!recordUndo && continuousEditBaseline == null) {
+            continuousEditBaseline = project
+        }
+        val groupId = active.linkGroupId
+        val updatedAudios = project.audioTracks.map {
+            if (it.id == active.id) it.copy(speed = clamped) else it
+        }
+        val updatedClips = if (groupId != null) {
+            project.clips.map { c ->
+                if (c.linkGroupId == groupId && !c.isImage && !project.isTrackLocked(c.trackId)) {
+                    c.copy(speed = clamped)
+                } else c
+            }
+        } else project.clips
+        val nextProj = project.copy(
+            clips = updatedClips,
+            audioTracks = updatedAudios,
+            updatedAtMs = System.currentTimeMillis()
+        ).ensureTracksAndClamp()
+        if (recordUndo) {
+            commitProject(nextProj, activeClipId = null, activeAudioClipId = active.id)
+        } else {
+            _uiState.update {
+                it.copy(
+                    project = nextProj,
+                    playheadMs = it.playheadMs.coerceIn(0L, nextProj.totalDurationMs),
+                    hasUnsavedChanges = nextProj != lastSavedProject
+                )
+            }
+        }
+    }
+
+    fun setClipTransition(
+        clipId: String,
+        type: EditorTransitionType,
+        durationMs: Long,
+        applyToAll: Boolean = false
+    ) {
+        val project = _uiState.value.project ?: return
+        val target = project.clips.firstOrNull { it.id == clipId } ?: return
+        if (project.isTrackLocked(target.trackId)) return
+        val safeDur = durationMs.coerceIn(200L, 1_500L)
+        val updated = if (applyToAll) {
+            val byTrack = project.clips.groupBy { it.trackId }
+            project.clips.map { c ->
+                if (project.isTrackLocked(c.trackId)) return@map c
+                val sorted = byTrack[c.trackId].orEmpty().sortedBy { it.timelineStartMs }
+                val idx = sorted.indexOfFirst { it.id == c.id }
+                val prev = if (idx > 0) sorted[idx - 1] else null
+                val isFlush = prev != null && abs(c.timelineStartMs - prev.timelineEndMs) <= 10L
+                if (isFlush) {
+                    val maxAllowed = minOf(prev.effectiveDurationMs / 2L, c.effectiveDurationMs / 2L).coerceAtLeast(200L)
+                    c.copy(
+                        transitionInType = type,
+                        transitionInDurationMs = safeDur.coerceAtMost(maxAllowed)
+                    )
+                } else c
+            }
+        } else {
+            val maxAllowed = (target.effectiveDurationMs / 2L).coerceAtLeast(200L)
+            project.clips.map { c ->
+                if (c.id == clipId) {
+                    c.copy(
+                        transitionInType = type,
+                        transitionInDurationMs = safeDur.coerceAtMost(maxAllowed)
+                    )
+                } else c
+            }
+        }
+        commitProject(project.copy(clips = updated).ensureTracksAndClamp(), activeClipId = _uiState.value.activeClipId)
+    }
+
+    fun closeGap(
+        trackId: String,
+        gapStartMs: Long,
+        gapEndMs: Long,
+        rippleAllTracks: Boolean = false
+    ) {
+        flushContinuousEditIfNeeded()
+        val project = _uiState.value.project ?: return
+        val gapMs = (gapEndMs - gapStartMs).coerceAtLeast(0L)
+        if (gapMs <= 10L) return
+        val track = project.tracks.firstOrNull { it.id == trackId } ?: return
+        if (track.locked) {
+            emit(EditorEvent.ShowMessage("Track is locked."))
+            return
+        }
+
+        val updatedClips: List<EditorClip>
+        val updatedAudios: List<EditorAudioTrack>
+        val updatedTexts: List<EditorTextOverlay>
+
+        if (rippleAllTracks) {
+            updatedClips = project.clips.map { c ->
+                if (!project.isTrackLocked(c.trackId) && c.timelineStartMs >= gapEndMs - 10L) {
+                    c.copy(timelineStartMs = (c.timelineStartMs - gapMs).coerceAtLeast(0L))
+                } else c
+            }
+            updatedAudios = project.audioTracks.map { a ->
+                if (!project.isTrackLocked(a.trackId) && a.startOffsetMs >= gapEndMs - 10L) {
+                    a.copy(startOffsetMs = (a.startOffsetMs - gapMs).coerceAtLeast(0L))
+                } else a
+            }
+            updatedTexts = project.textOverlays.map { t ->
+                if (!project.isTrackLocked(t.trackId) && t.startMs >= gapEndMs - 10L) {
+                    val shift = gapMs.coerceAtMost(t.startMs)
+                    t.copy(startMs = t.startMs - shift, endMs = t.endMs - shift)
+                } else t
+            }
+        } else {
+            val shiftedLinkGroups = mutableSetOf<String>()
+            updatedClips = when (track.type) {
+                EditorTrackType.VIDEO -> project.clips.map { c ->
+                    if (c.trackId == trackId && c.timelineStartMs >= gapEndMs - 10L) {
+                        c.linkGroupId?.let { shiftedLinkGroups += it }
+                        c.copy(timelineStartMs = (c.timelineStartMs - gapMs).coerceAtLeast(0L))
+                    } else c
+                }
+                else -> project.clips
+            }
+            updatedAudios = when (track.type) {
+                EditorTrackType.AUDIO -> project.audioTracks.map { a ->
+                    if (a.trackId == trackId && a.startOffsetMs >= gapEndMs - 10L) {
+                        a.copy(startOffsetMs = (a.startOffsetMs - gapMs).coerceAtLeast(0L))
+                    } else a
+                }
+                EditorTrackType.VIDEO -> project.audioTracks.map { a ->
+                    if (a.linkGroupId in shiftedLinkGroups && !project.isTrackLocked(a.trackId)) {
+                        a.copy(startOffsetMs = (a.startOffsetMs - gapMs).coerceAtLeast(0L))
+                    } else a
+                }
+                else -> project.audioTracks
+            }
+            updatedTexts = when (track.type) {
+                EditorTrackType.TEXT -> project.textOverlays.map { t ->
+                    if (t.trackId == trackId && t.startMs >= gapEndMs - 10L) {
+                        val shift = gapMs.coerceAtMost(t.startMs)
+                        t.copy(startMs = t.startMs - shift, endMs = t.endMs - shift)
+                    } else t
+                }
+                else -> project.textOverlays
+            }
+        }
+        commitProject(
+            project.copy(
+                clips = updatedClips,
+                audioTracks = updatedAudios,
+                textOverlays = updatedTexts
+            ).ensureTracksAndClamp()
+        )
+        emit(EditorEvent.ShowMessage(if (rippleAllTracks) "Closed gap across tracks" else "Closed gap"))
     }
 
     fun duplicateActiveClip() {
@@ -1628,13 +1901,84 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setClipFades(fadeInMs: Long, fadeOutMs: Long, recordUndo: Boolean = false) {
         val active = _uiState.value.activeClip ?: return
+        setClipFadesById(active.id, fadeInMs, fadeOutMs, recordUndo)
+    }
+
+    fun setClipFadesById(clipId: String, fadeInMs: Long, fadeOutMs: Long, recordUndo: Boolean = false) {
         val project = _uiState.value.project ?: return
-        if (project.isTrackLocked(active.trackId)) return
-        val maxFade = (active.effectiveDurationMs / 2L).coerceAtLeast(0L)
-        updateClipById(active.id, recordUndo) {
+        val clip = project.clips.firstOrNull { it.id == clipId } ?: return
+        if (project.isTrackLocked(clip.trackId)) return
+        val maxFade = (clip.effectiveDurationMs / 2L).coerceAtLeast(0L)
+        updateClipById(clip.id, recordUndo) {
             it.copy(
                 fadeInMs = fadeInMs.coerceIn(0L, maxFade),
                 fadeOutMs = fadeOutMs.coerceIn(0L, maxFade)
+            )
+        }
+    }
+
+    fun setAudioFadesById(audioId: String, fadeInMs: Long, fadeOutMs: Long, recordUndo: Boolean = false) {
+        val project = _uiState.value.project ?: return
+        val audio = project.audioTracks.firstOrNull { it.id == audioId } ?: return
+        if (project.isTrackLocked(audio.trackId)) return
+        val maxFade = (audio.trimmedDurationMs / 2L).coerceAtLeast(0L)
+        updateAudioTrack(audio.id, recordUndo) {
+            it.copy(
+                fadeInMs = fadeInMs.coerceIn(0L, maxFade),
+                fadeOutMs = fadeOutMs.coerceIn(0L, maxFade)
+            )
+        }
+    }
+
+    fun resetActiveClipSpeed() {
+        setClipSpeed(1f, recordUndo = true)
+    }
+
+    fun resetActiveClipColor() {
+        val active = _uiState.value.activeClip ?: return
+        val project = _uiState.value.project ?: return
+        if (project.isTrackLocked(active.trackId)) return
+        updateClipById(active.id, true) { it.copy(colorGrade = EditorColorGrade()) }
+    }
+
+    fun resetActiveClipAudio() {
+        val active = _uiState.value.activeClip ?: return
+        val project = _uiState.value.project ?: return
+        if (project.isTrackLocked(active.trackId)) return
+        setClipVolume(1f, recordUndo = true)
+    }
+
+    fun resetActiveClipFades() {
+        val active = _uiState.value.activeClip ?: return
+        setClipFadesById(active.id, 0L, 0L, recordUndo = true)
+    }
+
+    fun resetActiveAudioSpeed() {
+        setAudioSpeed(1f, recordUndo = true)
+    }
+
+    fun resetActiveAudioVolume() {
+        val active = _uiState.value.activeAudioClip ?: return
+        updateAudioTrack(active.id, recordUndo = true) { it.copy(volume = 0.85f, muted = false) }
+    }
+
+    fun resetActiveAudioFades() {
+        val active = _uiState.value.activeAudioClip ?: return
+        setAudioFadesById(active.id, 0L, 0L, recordUndo = true)
+    }
+
+    fun resetActiveTextStyle() {
+        val active = _uiState.value.activeText ?: return
+        updateTextOverlay(active.id, recordUndo = true) {
+            it.copy(
+                fontKey = "nunito_sans",
+                colorHex = 0xFFFFFFFFL,
+                hasBackgroundPill = true,
+                pillColorHex = 0xFF08080AL,
+                pillOpacity = 0.75f,
+                pillCornerRadiusFactor = 0.36f,
+                pillPaddingHFactor = 0.55f,
+                pillPaddingVFactor = 0.28f
             )
         }
     }
@@ -1859,6 +2203,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     scale = src.scale,
                     rotationDeg = src.rotationDeg,
                     fontSizeSp = src.fontSizeSp,
+                    fontKey = src.fontKey,
                     colorHex = src.colorHex,
                     hasBackgroundPill = src.hasBackgroundPill,
                     pillColorHex = src.pillColorHex,

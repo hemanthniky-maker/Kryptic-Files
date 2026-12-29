@@ -37,7 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -49,12 +49,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -72,18 +74,26 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.example.R
-import com.example.model.EditorAudioTrack
 import com.example.model.EditorClip
 import com.example.model.EditorColorGrade
+import com.example.model.EditorFonts
 import com.example.model.EditorProject
 import com.example.model.EditorTextOverlay
+import com.example.model.EditorTransitionType
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private sealed interface StageHitTarget {
+    data class TextTarget(val overlay: EditorTextOverlay) : StageHitTarget
+    data class ClipTarget(val clip: EditorClip) : StageHitTarget
+}
 
 @Composable
 fun KrypticEditorViewport(
@@ -95,6 +105,7 @@ fun KrypticEditorViewport(
     snapEnabled: Boolean,
     trackPlayers: Map<String, ExoPlayer>,
     onClearAllSelection: () -> Unit,
+    onSelectClip: (String) -> Unit,
     onUpdateClipTransform: (recordUndo: Boolean, transform: (EditorClip) -> EditorClip) -> Unit,
     onSelectText: (String?) -> Unit,
     onUpdateText: (String, Boolean, (EditorTextOverlay) -> EditorTextOverlay) -> Unit,
@@ -135,6 +146,7 @@ fun KrypticEditorViewport(
         val fitH = (fitW / previewRatio).coerceAtMost(availH).coerceAtLeast(48.dp)
 
         var stageSize by remember { mutableStateOf(IntSize.Zero) }
+        val textOverlaySizes = remember { mutableStateMapOf<String, IntSize>() }
         var isTransformingLayer by remember { mutableStateOf(false) }
         var isTransformingText by remember { mutableStateOf(false) }
         var showSnapCenterXGuide by remember { mutableStateOf(false) }
@@ -144,15 +156,38 @@ fun KrypticEditorViewport(
         val density = LocalDensity.current
         val primaryColor = MaterialTheme.colorScheme.primary
         val activeByTrackId = remember(activeVisuals) { activeVisuals.associateBy { it.trackId } }
+        val textTrackOrder = remember(project.textTracks) {
+            project.textTracks.associate { it.id to it.orderIndex }
+        }
+        val visibleTexts = remember(project.textOverlays, project.tracks, playheadMs, textTrackOrder) {
+            project.textOverlays
+                .filter {
+                    project.isTrackVisible(it.trackId) &&
+                        playheadMs in it.startMs..it.endMs &&
+                        it.text.isNotBlank()
+                }
+                .sortedBy { textTrackOrder[it.trackId] ?: 0 }
+        }
         val activeClipVisibleNow = remember(activeVisuals, activeClip?.id) {
             activeClip != null && activeVisuals.any { it.id == activeClip.id }
         }
+        val activeTextVisibleNow = remember(visibleTexts, activeTextId) {
+            activeTextId != null && visibleTexts.any { it.id == activeTextId }
+        }
+
         val latestProject by rememberUpdatedState(project)
+        val latestActiveVisuals by rememberUpdatedState(activeVisuals)
+        val latestVisibleTexts by rememberUpdatedState(visibleTexts)
         val latestActiveClip by rememberUpdatedState(activeClip)
-        val latestActiveVisible by rememberUpdatedState(activeClipVisibleNow)
+        val latestActiveTextId by rememberUpdatedState(activeTextId)
+        val latestActiveClipVisible by rememberUpdatedState(activeClipVisibleNow)
+        val latestActiveTextVisible by rememberUpdatedState(activeTextVisibleNow)
         val latestSnapEnabled by rememberUpdatedState(snapEnabled)
         val latestStageSize by rememberUpdatedState(stageSize)
+        val latestOnSelectClip by rememberUpdatedState(onSelectClip)
+        val latestOnSelectText by rememberUpdatedState(onSelectText)
         val latestOnUpdateTransform by rememberUpdatedState(onUpdateClipTransform)
+        val latestOnUpdateText by rememberUpdatedState(onUpdateText)
         val latestOnClearAll by rememberUpdatedState(onClearAllSelection)
         val latestOnCommit by rememberUpdatedState(onCommitContinuousEdit)
 
@@ -160,6 +195,7 @@ fun KrypticEditorViewport(
             Stroke(width = 3.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f))
         }
         val stageShape = remember { RoundedCornerShape(8.dp) }
+        val minHitPadPx = with(density) { 14.dp.toPx() }
 
         Box(
             modifier = Modifier
@@ -170,6 +206,9 @@ fun KrypticEditorViewport(
                 .testTag("editor_viewport_stage")
         ) {
             // Render visible VIDEO tracks bottom-to-top so overlay tracks composite cleanly
+            var topDipOverlayColor: Color? = null
+            var topDipOverlayAlpha = 0f
+
             project.videoTracks.forEach { track ->
                 key(track.id) {
                     val clip = activeByTrackId[track.id]
@@ -190,8 +229,44 @@ fun KrypticEditorViewport(
                         (playheadMs - clip.timelineStartMs).coerceIn(0L, clip.effectiveDurationMs)
                     } else 0L
                     val fadeMult = clip?.let { computeFadeMultiplier(it, localEffMs) } ?: 1f
+
+                    // Live transition-in interpolation for clip start
+                    val transType = clip?.transitionInType ?: EditorTransitionType.NONE
+                    val transDurMs = (clip?.transitionInDurationMs ?: 500L).coerceIn(200L, 1_500L)
+                    val transProgress = if (clip != null && transType != EditorTransitionType.NONE && localEffMs < transDurMs) {
+                        (localEffMs.toFloat() / transDurMs.toFloat()).coerceIn(0f, 1f)
+                    } else 1f
+
+                    val transAlpha = when (transType) {
+                        EditorTransitionType.CROSSFADE -> transProgress
+                        EditorTransitionType.ZOOM -> 0.2f + 0.8f * transProgress
+                        else -> 1f
+                    }
+                    val transSlideX = when (transType) {
+                        EditorTransitionType.SLIDE_LEFT -> stageSize.width.toFloat() * (1f - transProgress)
+                        EditorTransitionType.SLIDE_RIGHT -> -stageSize.width.toFloat() * (1f - transProgress)
+                        else -> 0f
+                    }
+                    val transScale = if (transType == EditorTransitionType.ZOOM) {
+                        1f + 0.35f * (1f - transProgress)
+                    } else 1f
+
+                    if (clip != null && track.visible && transProgress < 1f) {
+                        when (transType) {
+                            EditorTransitionType.DIP_BLACK -> {
+                                topDipOverlayColor = Color.Black
+                                topDipOverlayAlpha = maxOf(topDipOverlayAlpha, 1f - transProgress)
+                            }
+                            EditorTransitionType.DIP_WHITE -> {
+                                topDipOverlayColor = Color.White
+                                topDipOverlayAlpha = maxOf(topDipOverlayAlpha, 1f - transProgress)
+                            }
+                            else -> Unit
+                        }
+                    }
+
                     val alphaVal = if (clip != null && track.visible) {
-                        (clip.opacity.coerceIn(0.15f, 1f) * fadeMult).coerceIn(0f, 1f)
+                        (clip.opacity.coerceIn(0.15f, 1f) * fadeMult * transAlpha).coerceIn(0f, 1f)
                     } else 0f
 
                     val rotScale = remember(stageSize, clip?.width, clip?.height, isQuarterTurn) {
@@ -209,13 +284,22 @@ fun KrypticEditorViewport(
                         }
                     }
 
+                    val wipeClipMod = if (transType == EditorTransitionType.WIPE_LEFT && transProgress < 1f) {
+                        Modifier.drawWithContent {
+                            clipRect(left = 0f, top = 0f, right = size.width * transProgress, bottom = size.height) {
+                                this@drawWithContent.drawContent()
+                            }
+                        }
+                    } else Modifier
+
                     val layerTransformMod = Modifier
                         .fillMaxSize()
+                        .then(wipeClipMod)
                         .graphicsLayer {
-                            translationX = tx
+                            translationX = tx + transSlideX
                             translationY = ty
-                            scaleX = userScale
-                            scaleY = userScale
+                            scaleX = userScale * transScale
+                            scaleY = userScale * transScale
                             rotationZ = freeRotZ
                         }
 
@@ -313,38 +397,35 @@ fun KrypticEditorViewport(
                         }
                     }
 
-                    if (isSelectedClip && track.visible && (!clip!!.isTransformDefault || isTransformingLayer)) {
-                        val effectiveSrcW = if (isQuarterTurn) clip.height else clip.width
+                    // Show selection outline hugging the actual fitted media rect (even at default transform)
+                    if (isSelectedClip && track.visible) {
+                        val effectiveSrcW = if (isQuarterTurn) clip!!.height else clip!!.width
                         val effectiveSrcH = if (isQuarterTurn) clip.width else clip.height
                         Box(
-                            modifier = layerTransformMod.drawWithContent {
-                                drawContent()
-                                val sw = size.width
-                                val sh = size.height
-                                if (sw > 1f && sh > 1f) {
-                                    val contentRatio = (effectiveSrcW.coerceAtLeast(1).toFloat() /
-                                        effectiveSrcH.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 10f)
-                                    val stageRatio = sw / sh
-                                    val drawW: Float
-                                    val drawH: Float
-                                    if (contentRatio > stageRatio) {
-                                        drawW = sw
-                                        drawH = sw / contentRatio
-                                    } else {
-                                        drawH = sh
-                                        drawW = sh * contentRatio
-                                    }
-                                    val left = (sw - drawW) * 0.5f
-                                    val top = (sh - drawH) * 0.5f
-                                    drawRoundRect(
-                                        color = primaryColor.copy(alpha = 0.85f),
-                                        topLeft = Offset(left, top),
-                                        size = androidx.compose.ui.geometry.Size(drawW, drawH),
-                                        cornerRadius = CornerRadius(10f, 10f),
-                                        style = dashStroke
-                                    )
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationX = tx
+                                    translationY = ty
+                                    scaleX = userScale
+                                    scaleY = userScale
+                                    rotationZ = freeRotZ
                                 }
-                            }
+                                .drawWithContent {
+                                    drawContent()
+                                    val sw = size.width
+                                    val sh = size.height
+                                    if (sw > 1f && sh > 1f) {
+                                        val rect = computeFittedMediaRect(sw, sh, effectiveSrcW, effectiveSrcH)
+                                        drawRoundRect(
+                                            color = primaryColor.copy(alpha = if (isTransformingLayer) 1f else 0.85f),
+                                            topLeft = Offset(rect.left, rect.top),
+                                            size = Size(rect.width, rect.height),
+                                            cornerRadius = CornerRadius(10f, 10f),
+                                            style = dashStroke
+                                        )
+                                    }
+                                }
                         )
                     }
                 }
@@ -366,114 +447,14 @@ fun KrypticEditorViewport(
                 }
             }
 
-            // Direct canvas interaction layer (beneath text overlays): drag/pinch/rotate selected clip or tap to deselect
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        val touchSlop = viewConfiguration.touchSlop
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            var pastSlop = false
-                            var didTransform = false
-                            var zoomAccum = 1f
-                            var panAccum = Offset.Zero
-                            var rotAccum = 0f
-
-                            val targetClip = latestActiveClip
-                            val canManipulate = targetClip != null &&
-                                latestActiveVisible &&
-                                !latestProject.isTrackLocked(targetClip.trackId)
-
-                            var workingScale = targetClip?.scale ?: 1f
-                            var workingOx = targetClip?.offsetXFraction ?: 0f
-                            var workingOy = targetClip?.offsetYFraction ?: 0f
-                            var workingRot = targetClip?.freeRotationDeg ?: 0f
-
-                            do {
-                                val event = awaitPointerEvent()
-                                val canceled = event.changes.any { it.isConsumed }
-                                if (canceled) break
-
-                                val zoomChange = event.calculateZoom()
-                                val rotChange = event.calculateRotation()
-                                val panChange = event.calculatePan()
-
-                                if (!pastSlop) {
-                                    zoomAccum *= zoomChange
-                                    rotAccum += rotChange
-                                    panAccum += panChange
-                                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                                    val zoomMotion = abs(1f - zoomAccum) * centroidSize
-                                    val rotMotion = abs(rotAccum) * Math.PI.toFloat() * centroidSize / 180f
-                                    val panMotion = panAccum.getDistance()
-                                    if (zoomMotion > touchSlop || rotMotion > touchSlop || panMotion > touchSlop) {
-                                        pastSlop = true
-                                        if (canManipulate) {
-                                            isTransformingLayer = true
-                                        }
-                                    }
-                                }
-
-                                if (pastSlop && canManipulate) {
-                                    val sw = latestStageSize.width.toFloat().coerceAtLeast(1f)
-                                    val sh = latestStageSize.height.toFloat().coerceAtLeast(1f)
-                                    if (abs(zoomChange - 1f) > 0.001f || abs(rotChange) > 0.05f || panChange != Offset.Zero) {
-                                        didTransform = true
-                                        workingScale = (workingScale * zoomChange).coerceIn(0.20f, 4.0f)
-                                        workingOx = (workingOx + panChange.x / sw).coerceIn(-1f, 1f)
-                                        workingOy = (workingOy + panChange.y / sh).coerceIn(-1f, 1f)
-                                        workingRot = normalizeSignedDeg(workingRot + rotChange)
-
-                                        val snapX = latestSnapEnabled && abs(workingOx) < 0.028f
-                                        val snapY = latestSnapEnabled && abs(workingOy) < 0.028f
-                                        val outOx = if (snapX) 0f else workingOx
-                                        val outOy = if (snapY) 0f else workingOy
-
-                                        var outRot = workingRot
-                                        var snappedRot = false
-                                        if (latestSnapEnabled) {
-                                            for (cardinal in listOf(0f, 90f, -90f, 180f, -180f)) {
-                                                if (abs(workingRot - cardinal) < 2.8f) {
-                                                    outRot = cardinal
-                                                    snappedRot = true
-                                                    break
-                                                }
-                                            }
-                                        }
-
-                                        showSnapCenterXGuide = snapX
-                                        showSnapCenterYGuide = snapY
-                                        showAngleSnapGuide = snappedRot
-
-                                        latestOnUpdateTransform(false) { c ->
-                                            c.copy(
-                                                offsetXFraction = outOx,
-                                                offsetYFraction = outOy,
-                                                scale = workingScale,
-                                                freeRotationDeg = outRot
-                                            )
-                                        }
-                                    }
-                                    event.changes.forEach { ch ->
-                                        if (ch.positionChanged()) ch.consume()
-                                    }
-                                }
-                            } while (event.changes.any { it.pressed })
-
-                            isTransformingLayer = false
-                            showSnapCenterXGuide = false
-                            showSnapCenterYGuide = false
-                            showAngleSnapGuide = false
-
-                            if (didTransform) {
-                                latestOnCommit()
-                            } else if (!pastSlop) {
-                                latestOnClearAll()
-                            }
-                        }
-                    }
-            )
+            // Dip to Black / White transition overlay
+            if (topDipOverlayColor != null && topDipOverlayAlpha > 0.005f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(topDipOverlayColor!!.copy(alpha = topDipOverlayAlpha.coerceIn(0f, 1f)))
+                )
+            }
 
             // Alignment guides while transforming active clip or text layer
             if (isTransformingText || isTransformingLayer) {
@@ -507,116 +488,207 @@ fun KrypticEditorViewport(
                 }
             }
 
-            // Visible text track overlays ordered by track orderIndex (free pan, pinch scale, 2-finger rotate)
+            // Purely visual text overlays (no pointerInput inside transformed Surface!)
             if (stageSize.width > 0 && stageSize.height > 0) {
                 val stageW = stageSize.width.toFloat()
                 val stageH = stageSize.height.toFloat()
                 val previewScale = minOf(stageW, stageH) / 360f
                 val maxTextWidthDp = with(density) { (stageW * 0.84f).toDp() }
-                val textTrackOrder = remember(project.textTracks) {
-                    project.textTracks.associate { it.id to it.orderIndex }
-                }
-                val visibleTexts = project.textOverlays
-                    .filter {
-                        project.isTrackVisible(it.trackId) &&
-                            playheadMs in it.startMs..it.endMs &&
-                            it.text.isNotBlank()
-                    }
-                    .sortedBy { textTrackOrder[it.trackId] ?: 0 }
 
                 visibleTexts.forEach { ov ->
-                    var overlaySize by remember(ov.id) { mutableStateOf(IntSize.Zero) }
-                    val latestOv by rememberUpdatedState(ov)
-                    val latestOnUpdateText by rememberUpdatedState(onUpdateText)
-                    val latestCommit by rememberUpdatedState(onCommitContinuousEdit)
-                    val isSelected = ov.id == activeTextId
+                    key(ov.id) {
+                        val overlaySize = textOverlaySizes[ov.id] ?: IntSize.Zero
+                        val isSelected = ov.id == activeTextId
+                        val fontFamily = remember(ov.fontKey) { EditorFonts.composeFontFamily(ov.fontKey) }
 
-                    val textPx = (ov.fontSizeSp * previewScale * 0.92f).coerceIn(11f, stageH * 0.14f)
-                    val textSp = with(density) { textPx.toSp() }
-                    val padHDp = with(density) { (textPx * ov.pillPaddingHFactor.coerceIn(0.1f, 1.6f)).toDp() }
-                    val padVDp = with(density) { (textPx * ov.pillPaddingVFactor.coerceIn(0.05f, 1.0f)).toDp() }
-                    val pillRadiusDp = with(density) { (textPx * ov.pillCornerRadiusFactor.coerceIn(0f, 1.0f)).toDp() }
-                    val pillRadiusPx = with(density) { pillRadiusDp.toPx() }
-                    val pillBgColor = if (ov.hasBackgroundPill) {
-                        Color(ov.pillColorHex).copy(alpha = ov.pillOpacity.coerceIn(0f, 1f))
-                    } else Color.Transparent
+                        val textPx = (ov.fontSizeSp * previewScale * 0.92f).coerceIn(11f, stageH * 0.14f)
+                        val textSp = with(density) { textPx.toSp() }
+                        val padHDp = with(density) { (textPx * ov.pillPaddingHFactor.coerceIn(0.1f, 1.6f)).toDp() }
+                        val padVDp = with(density) { (textPx * ov.pillPaddingVFactor.coerceIn(0.05f, 1.0f)).toDp() }
+                        val pillRadiusDp = with(density) { (textPx * ov.pillCornerRadiusFactor.coerceIn(0f, 1.0f)).toDp() }
+                        val pillRadiusPx = with(density) { pillRadiusDp.toPx() }
+                        val pillBgColor = if (ov.hasBackgroundPill) {
+                            Color(ov.pillColorHex).copy(alpha = ov.pillOpacity.coerceIn(0f, 1f))
+                        } else Color.Transparent
 
-                    val centerXPx = stageW * ov.normalizedX.coerceIn(0.08f, 0.92f)
-                    val centerYPx = stageH * ov.normalizedY.coerceIn(0.08f, 0.92f)
-                    val leftXPx = (centerXPx - overlaySize.width / 2f).roundToInt()
-                    val topYPx = (centerYPx - overlaySize.height / 2f).roundToInt()
+                        val centerXPx = stageW * ov.normalizedX.coerceIn(0.08f, 0.92f)
+                        val centerYPx = stageH * ov.normalizedY.coerceIn(0.08f, 0.92f)
+                        val leftXPx = (centerXPx - overlaySize.width / 2f).roundToInt()
+                        val topYPx = (centerYPx - overlaySize.height / 2f).roundToInt()
 
-                    Surface(
-                        color = pillBgColor,
-                        shape = RoundedCornerShape(pillRadiusDp),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .offset { IntOffset(leftXPx, topYPx) }
-                            .widthIn(max = maxTextWidthDp)
-                            .onSizeChanged { overlaySize = it }
-                            .graphicsLayer {
-                                scaleX = ov.scale.coerceIn(0.4f, 3.0f)
-                                scaleY = ov.scale.coerceIn(0.4f, 3.0f)
-                                rotationZ = ov.rotationDeg.coerceIn(-180f, 180f)
-                            }
-                            .then(
-                                if (isSelected) {
-                                    Modifier.drawWithContent {
-                                        drawContent()
-                                        drawRoundRect(
-                                            color = primaryColor,
-                                            cornerRadius = CornerRadius(pillRadiusPx, pillRadiusPx),
-                                            style = dashStroke
-                                        )
-                                    }
-                                } else Modifier
+                        Surface(
+                            color = pillBgColor,
+                            shape = RoundedCornerShape(pillRadiusDp),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(leftXPx, topYPx) }
+                                .widthIn(max = maxTextWidthDp)
+                                .onSizeChanged { textOverlaySizes[ov.id] = it }
+                                .graphicsLayer {
+                                    scaleX = ov.scale.coerceIn(0.4f, 3.0f)
+                                    scaleY = ov.scale.coerceIn(0.4f, 3.0f)
+                                    rotationZ = ov.rotationDeg.coerceIn(-180f, 180f)
+                                }
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.drawWithContent {
+                                            drawContent()
+                                            drawRoundRect(
+                                                color = primaryColor,
+                                                cornerRadius = CornerRadius(pillRadiusPx, pillRadiusPx),
+                                                style = dashStroke
+                                            )
+                                        }
+                                    } else Modifier
+                                )
+                        ) {
+                            Text(
+                                text = ov.text,
+                                fontFamily = fontFamily,
+                                color = Color(ov.colorHex),
+                                fontSize = textSp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                lineHeight = textSp * 1.15f,
+                                modifier = Modifier.padding(horizontal = padHDp, vertical = padVDp)
                             )
-                            .pointerInput(ov.id, stageW, stageH) {
-                                val touchSlop = viewConfiguration.touchSlop
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false)
-                                    val canManipulate = !latestProject.isTrackLocked(latestOv.trackId)
-                                    var pastSlop = false
-                                    var didTransform = false
-                                    var zoomAccum = 1f
-                                    var rotAccum = 0f
-                                    var panAccum = Offset.Zero
+                        }
+                    }
+                }
+            }
 
-                                    var workX = latestOv.normalizedX
-                                    var workY = latestOv.normalizedY
-                                    var workScale = latestOv.scale
-                                    var workRot = latestOv.rotationDeg
+            // Single unified UNTRANSFORMED stage-space gesture overlay for selecting, dragging, scaling & rotating
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val sw = latestStageSize.width.toFloat().coerceAtLeast(1f)
+                            val sh = latestStageSize.height.toFloat().coerceAtLeast(1f)
 
-                                    do {
-                                        val event = awaitPointerEvent()
-                                        if (event.changes.any { it.isConsumed }) break
-                                        val zoomChange = event.calculateZoom()
-                                        val rotChange = event.calculateRotation()
-                                        val panChange = event.calculatePan()
+                            // Hit-test visible text overlays top-to-bottom first, then video/photo clips top-to-bottom
+                            val initialHit = hitTestStage(
+                                point = down.position,
+                                stageW = sw,
+                                stageH = sh,
+                                visibleTexts = latestVisibleTexts,
+                                textSizes = textOverlaySizes,
+                                activeVisuals = latestActiveVisuals,
+                                project = latestProject,
+                                minPadPx = minHitPadPx
+                            )
 
-                                        if (!pastSlop) {
-                                            zoomAccum *= zoomChange
-                                            rotAccum += rotChange
-                                            panAccum += panChange
-                                            val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                                            val zoomMotion = abs(1f - zoomAccum) * centroidSize
-                                            val rotMotion = abs(rotAccum) * Math.PI.toFloat() * centroidSize / 180f
-                                            val panMotion = panAccum.getDistance()
-                                            if (zoomMotion > touchSlop || rotMotion > touchSlop || panMotion > touchSlop) {
-                                                pastSlop = true
-                                                onSelectText(latestOv.id)
-                                                if (canManipulate) {
-                                                    isTransformingText = true
+                            var target: StageHitTarget? = initialHit
+                            var activeManipTarget: StageHitTarget? = initialHit
+
+                            // Track working transform values in pure stage space
+                            var workScale = 1f
+                            var workX = 0f
+                            var workY = 0f
+                            var workRot = 0f
+
+                            fun loadWorkingState(t: StageHitTarget) {
+                                when (t) {
+                                    is StageHitTarget.TextTarget -> {
+                                        val latest = latestProject.textOverlays.firstOrNull { it.id == t.overlay.id } ?: t.overlay
+                                        workScale = latest.scale
+                                        workX = latest.normalizedX
+                                        workY = latest.normalizedY
+                                        workRot = latest.rotationDeg
+                                    }
+                                    is StageHitTarget.ClipTarget -> {
+                                        val latest = latestProject.clips.firstOrNull { it.id == t.clip.id } ?: t.clip
+                                        workScale = latest.scale
+                                        workX = latest.offsetXFraction
+                                        workY = latest.offsetYFraction
+                                        workRot = latest.freeRotationDeg
+                                    }
+                                }
+                            }
+
+                            initialHit?.let { loadWorkingState(it) }
+
+                            var pastSlop = false
+                            var didTransform = false
+                            var zoomAccum = 1f
+                            var rotAccum = 0f
+                            var panAccum = Offset.Zero
+
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.any { it.isConsumed }) break
+
+                                val pressedCount = event.changes.count { it.pressed }
+                                // If 2 fingers touch anywhere on stage, allow manipulating the currently selected element
+                                if (pressedCount >= 2 && !didTransform) {
+                                    val fallback = when {
+                                        latestActiveTextId != null && latestActiveTextVisible ->
+                                            latestVisibleTexts.firstOrNull { it.id == latestActiveTextId }?.let { StageHitTarget.TextTarget(it) }
+                                        latestActiveClip != null && latestActiveClipVisible ->
+                                            latestActiveClip?.let { StageHitTarget.ClipTarget(it) }
+                                        else -> null
+                                    }
+                                    if (activeManipTarget == null && fallback != null) {
+                                        activeManipTarget = fallback
+                                        target = fallback
+                                        loadWorkingState(fallback)
+                                    }
+                                }
+
+                                val zoomChange = event.calculateZoom()
+                                val rotChange = event.calculateRotation()
+                                val panChange = event.calculatePan()
+
+                                if (!pastSlop) {
+                                    zoomAccum *= zoomChange
+                                    rotAccum += rotChange
+                                    panAccum += panChange
+                                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                    val zoomMotion = abs(1f - zoomAccum) * centroidSize
+                                    val rotMotion = abs(rotAccum) * Math.PI.toFloat() * centroidSize / 180f
+                                    val panMotion = panAccum.getDistance()
+                                    if (zoomMotion > touchSlop || rotMotion > touchSlop || panMotion > touchSlop) {
+                                        pastSlop = true
+                                        val hit = activeManipTarget
+                                        if (hit != null) {
+                                            when (hit) {
+                                                is StageHitTarget.TextTarget -> {
+                                                    if (latestActiveTextId != hit.overlay.id) {
+                                                        latestOnSelectText(hit.overlay.id)
+                                                    }
+                                                    if (!latestProject.isTrackLocked(hit.overlay.trackId)) {
+                                                        isTransformingText = true
+                                                    }
+                                                }
+                                                is StageHitTarget.ClipTarget -> {
+                                                    if (latestActiveClip?.id != hit.clip.id) {
+                                                        latestOnSelectClip(hit.clip.id)
+                                                    }
+                                                    if (!latestProject.isTrackLocked(hit.clip.trackId)) {
+                                                        isTransformingLayer = true
+                                                    }
                                                 }
                                             }
+                                            loadWorkingState(hit)
                                         }
+                                    }
+                                }
 
-                                        if (pastSlop && canManipulate) {
-                                            if (abs(zoomChange - 1f) > 0.001f || abs(rotChange) > 0.05f || panChange != Offset.Zero) {
-                                                didTransform = true
+                                val currentTarget = activeManipTarget
+                                if (pastSlop && currentTarget != null) {
+                                    val unlocked = when (currentTarget) {
+                                        is StageHitTarget.TextTarget -> !latestProject.isTrackLocked(currentTarget.overlay.trackId)
+                                        is StageHitTarget.ClipTarget -> !latestProject.isTrackLocked(currentTarget.clip.trackId)
+                                    }
+                                    if (unlocked && (abs(zoomChange - 1f) > 0.001f || abs(rotChange) > 0.05f || panChange != Offset.Zero)) {
+                                        didTransform = true
+                                        when (currentTarget) {
+                                            is StageHitTarget.TextTarget -> {
                                                 workScale = (workScale * zoomChange).coerceIn(0.4f, 3.0f)
-                                                workX = (workX + panChange.x / stageW.coerceAtLeast(1f)).coerceIn(0.08f, 0.92f)
-                                                workY = (workY + panChange.y / stageH.coerceAtLeast(1f)).coerceIn(0.08f, 0.92f)
+                                                workX = (workX + panChange.x / sw).coerceIn(0.08f, 0.92f)
+                                                workY = (workY + panChange.y / sh).coerceIn(0.08f, 0.92f)
                                                 workRot = normalizeSignedDeg(workRot + rotChange)
 
                                                 val snapX = latestSnapEnabled && abs(workX - 0.50f) < 0.025f
@@ -635,12 +707,11 @@ fun KrypticEditorViewport(
                                                         }
                                                     }
                                                 }
-
                                                 showSnapCenterXGuide = snapX
                                                 showSnapCenterYGuide = snapY
                                                 showAngleSnapGuide = snappedRot
 
-                                                latestOnUpdateText(latestOv.id, false) {
+                                                latestOnUpdateText(currentTarget.overlay.id, false) {
                                                     it.copy(
                                                         normalizedX = outX,
                                                         normalizedY = outY,
@@ -649,37 +720,70 @@ fun KrypticEditorViewport(
                                                     )
                                                 }
                                             }
-                                            event.changes.forEach { ch ->
-                                                if (ch.positionChanged()) ch.consume()
+                                            is StageHitTarget.ClipTarget -> {
+                                                workScale = (workScale * zoomChange).coerceIn(0.20f, 4.0f)
+                                                workX = (workX + panChange.x / sw).coerceIn(-1f, 1f)
+                                                workY = (workY + panChange.y / sh).coerceIn(-1f, 1f)
+                                                workRot = normalizeSignedDeg(workRot + rotChange)
+
+                                                val snapX = latestSnapEnabled && abs(workX) < 0.028f
+                                                val snapY = latestSnapEnabled && abs(workY) < 0.028f
+                                                val outOx = if (snapX) 0f else workX
+                                                val outOy = if (snapY) 0f else workY
+
+                                                var outRot = workRot
+                                                var snappedRot = false
+                                                if (latestSnapEnabled) {
+                                                    for (cardinal in listOf(0f, 90f, -90f, 180f, -180f)) {
+                                                        if (abs(workRot - cardinal) < 2.8f) {
+                                                            outRot = cardinal
+                                                            snappedRot = true
+                                                            break
+                                                        }
+                                                    }
+                                                }
+                                                showSnapCenterXGuide = snapX
+                                                showSnapCenterYGuide = snapY
+                                                showAngleSnapGuide = snappedRot
+
+                                                latestOnUpdateTransform(false) { c ->
+                                                    if (c.id == currentTarget.clip.id) {
+                                                        c.copy(
+                                                            offsetXFraction = outOx,
+                                                            offsetYFraction = outOy,
+                                                            scale = workScale,
+                                                            freeRotationDeg = outRot
+                                                        )
+                                                    } else c
+                                                }
                                             }
                                         }
-                                    } while (event.changes.any { it.pressed })
-
-                                    isTransformingText = false
-                                    showSnapCenterXGuide = false
-                                    showSnapCenterYGuide = false
-                                    showAngleSnapGuide = false
-
-                                    if (didTransform) {
-                                        latestCommit()
-                                    } else if (!pastSlop) {
-                                        onSelectText(latestOv.id)
+                                    }
+                                    event.changes.forEach { ch ->
+                                        if (ch.positionChanged()) ch.consume()
                                     }
                                 }
+                            } while (event.changes.any { it.pressed })
+
+                            isTransformingText = false
+                            isTransformingLayer = false
+                            showSnapCenterXGuide = false
+                            showSnapCenterYGuide = false
+                            showAngleSnapGuide = false
+
+                            if (didTransform) {
+                                latestOnCommit()
+                            } else if (!pastSlop) {
+                                when (val hit = target) {
+                                    is StageHitTarget.TextTarget -> latestOnSelectText(hit.overlay.id)
+                                    is StageHitTarget.ClipTarget -> latestOnSelectClip(hit.clip.id)
+                                    null -> latestOnClearAll()
+                                }
                             }
-                    ) {
-                        Text(
-                            text = ov.text,
-                            color = Color(ov.colorHex),
-                            fontSize = textSp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            lineHeight = textSp * 1.15f,
-                            modifier = Modifier.padding(horizontal = padHDp, vertical = padVDp)
-                        )
+                        }
                     }
-                }
-            }
+                    .testTag("editor_viewport_gesture_overlay")
+            )
 
             // Live transform HUD pill during drag/pinch/rotate for active clip or active text
             val hudText = project.textOverlays.firstOrNull { it.id == activeTextId }
@@ -719,6 +823,87 @@ fun KrypticEditorViewport(
             }
         }
     }
+}
+
+private data class SimpleRect(val left: Float, val top: Float, val width: Float, val height: Float)
+
+private fun computeFittedMediaRect(
+    stageW: Float,
+    stageH: Float,
+    effectiveSrcW: Int,
+    effectiveSrcH: Int
+): SimpleRect {
+    val contentRatio = (effectiveSrcW.coerceAtLeast(1).toFloat() /
+        effectiveSrcH.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 10f)
+    val stageRatio = stageW / stageH.coerceAtLeast(1f)
+    val drawW: Float
+    val drawH: Float
+    if (contentRatio > stageRatio) {
+        drawW = stageW
+        drawH = stageW / contentRatio
+    } else {
+        drawH = stageH
+        drawW = stageH * contentRatio
+    }
+    val left = (stageW - drawW) * 0.5f
+    val top = (stageH - drawH) * 0.5f
+    return SimpleRect(left, top, drawW, drawH)
+}
+
+private fun hitTestStage(
+    point: Offset,
+    stageW: Float,
+    stageH: Float,
+    visibleTexts: List<EditorTextOverlay>,
+    textSizes: Map<String, IntSize>,
+    activeVisuals: List<EditorClip>,
+    project: EditorProject,
+    minPadPx: Float
+): StageHitTarget? {
+    // 1. Check text overlays top-to-bottom (inverse transform around overlay center)
+    for (ov in visibleTexts.asReversed()) {
+        val sz = textSizes[ov.id] ?: continue
+        if (sz.width <= 0 || sz.height <= 0) continue
+        val cx = stageW * ov.normalizedX.coerceIn(0.08f, 0.92f)
+        val cy = stageH * ov.normalizedY.coerceIn(0.08f, 0.92f)
+        val dx = point.x - cx
+        val dy = point.y - cy
+        val rad = Math.toRadians((-ov.rotationDeg).toDouble())
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
+        val scale = ov.scale.coerceIn(0.4f, 3.0f)
+        val localX = (dx * cosA - dy * sinA) / scale
+        val localY = (dx * sinA + dy * cosA) / scale
+        val halfW = sz.width * 0.5f + minPadPx
+        val halfH = sz.height * 0.5f + minPadPx
+        if (abs(localX) <= halfW && abs(localY) <= halfH) {
+            return StageHitTarget.TextTarget(ov)
+        }
+    }
+
+    // 2. Check visible video/photo clips top-to-bottom (inverse transform against fitted media rect)
+    for (clip in activeVisuals.asReversed()) {
+        if (!project.isTrackVisible(clip.trackId)) continue
+        val cx = stageW * 0.5f + clip.offsetXFraction * stageW
+        val cy = stageH * 0.5f + clip.offsetYFraction * stageH
+        val dx = point.x - cx
+        val dy = point.y - cy
+        val rad = Math.toRadians((-clip.freeRotationDeg).toDouble())
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
+        val scale = clip.scale.coerceIn(0.20f, 4.0f)
+        val localX = (dx * cosA - dy * sinA) / scale
+        val localY = (dx * sinA + dy * cosA) / scale
+
+        val isQuarter = clip.rotationDeg % 180 != 0
+        val effW = if (isQuarter) clip.height else clip.width
+        val effH = if (isQuarter) clip.width else clip.height
+        val rect = computeFittedMediaRect(stageW, stageH, effW, effH)
+        if (abs(localX) <= rect.width * 0.5f && abs(localY) <= rect.height * 0.5f) {
+            return StageHitTarget.ClipTarget(clip)
+        }
+    }
+    return null
 }
 
 private fun normalizeSignedDeg(deg: Float): Float {
@@ -806,8 +991,8 @@ private fun buildAndroidColorMatrix(grade: EditorColorGrade): ColorMatrix {
     if (abs(avgBandHue) > 0.01f) {
         val deg = (avgBandHue * 25f).coerceIn(-25f, 25f)
         val rad = Math.toRadians(deg.toDouble())
-        val cosA = kotlin.math.cos(rad).toFloat()
-        val sinA = kotlin.math.sin(rad).toFloat()
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
         val hueMat = ColorMatrix(
             floatArrayOf(
                 0.213f + cosA * 0.787f - sinA * 0.213f, 0.715f - cosA * 0.715f - sinA * 0.715f, 0.072f - cosA * 0.072f + sinA * 0.928f, 0f, 0f,

@@ -112,6 +112,17 @@ object EditorColorPresets {
     )
 }
 
+enum class EditorTransitionType(val label: String) {
+    NONE("None"),
+    CROSSFADE("Crossfade"),
+    DIP_BLACK("Dip Black"),
+    DIP_WHITE("Dip White"),
+    SLIDE_LEFT("Slide L"),
+    SLIDE_RIGHT("Slide R"),
+    WIPE_LEFT("Wipe L"),
+    ZOOM("Zoom")
+}
+
 data class EditorClip(
     val id: String = UUID.randomUUID().toString(),
     val trackId: String = DEFAULT_VIDEO_TRACK_ID,
@@ -144,7 +155,9 @@ data class EditorClip(
     val linkGroupId: String? = null,
     val hasDetachedAudio: Boolean = false,
     val isReversed: Boolean = false,
-    val reversedCachePath: String? = null
+    val reversedCachePath: String? = null,
+    val transitionInType: EditorTransitionType = EditorTransitionType.NONE,
+    val transitionInDurationMs: Long = 500L
 ) {
     val isTransformDefault: Boolean
         get() = offsetXFraction == 0f &&
@@ -153,7 +166,15 @@ data class EditorClip(
             freeRotationDeg == 0f &&
             rotationDeg == 0 &&
             !flipH &&
-            !flipV
+            !flipV &&
+            abs(opacity - 1f) < 0.005f
+
+    val isSpeedModified: Boolean get() = !isImage && abs(speed - 1f) > 0.01f
+    val isColorModified: Boolean get() = !colorGrade.isNeutral
+    val isAudioModified: Boolean get() = muted || abs(volume - 1f) > 0.01f
+    val isFadesModified: Boolean get() = fadeInMs > 0L || fadeOutMs > 0L
+    val isTrimModified: Boolean get() = if (isImage) false else (trimStartMs > 0L || trimEndMs < sourceDurationMs)
+    val isDurationModified: Boolean get() = isImage && effectiveDurationMs != 4_000L
     val effectivePlaybackPath: String
         get() = if (isReversed && !reversedCachePath.isNullOrBlank()) reversedCachePath else cachePath
 
@@ -187,6 +208,7 @@ data class EditorTextOverlay(
     val scale: Float = 1f,          // 0.4 .. 3.0
     val rotationDeg: Float = 0f,    // -180 .. 180
     val fontSizeSp: Float = 22f,
+    val fontKey: String = "nunito_sans",
     val colorHex: Long = 0xFFFFFFFFL,
     val hasBackgroundPill: Boolean = true,
     val pillColorHex: Long = 0xFF08080AL,
@@ -203,7 +225,18 @@ data class EditorTextOverlay(
         get() = abs(normalizedX - 0.5f) < 0.002f &&
             abs(normalizedY - 0.78f) < 0.002f &&
             abs(scale - 1f) < 0.005f &&
-            abs(rotationDeg) < 0.1f
+            abs(rotationDeg) < 0.1f &&
+            abs(fontSizeSp - 22f) < 0.2f
+
+    val isStyleModified: Boolean
+        get() = fontKey != "nunito_sans" ||
+            colorHex != 0xFFFFFFFFL ||
+            !hasBackgroundPill ||
+            pillColorHex != 0xFF08080AL ||
+            abs(pillOpacity - 0.75f) > 0.01f ||
+            abs(pillCornerRadiusFactor - 0.36f) > 0.01f ||
+            abs(pillPaddingHFactor - 0.55f) > 0.01f ||
+            abs(pillPaddingVFactor - 0.28f) > 0.01f
 
     companion object {
         const val DEFAULT_TEXT_TRACK_ID = "track_t1"
@@ -241,6 +274,11 @@ data class EditorAudioTrack(
 
     val timelineEndMs: Long
         get() = startOffsetMs + trimmedDurationMs
+
+    val isSpeedModified: Boolean get() = abs(speed - 1f) > 0.01f
+    val isVolumeModified: Boolean get() = muted || abs(volume - 0.85f) > 0.01f
+    val isFadesModified: Boolean get() = fadeInMs > 0L || fadeOutMs > 0L
+    val isTrimModified: Boolean get() = trimStartMs > 0L || trimEndMs < durationMs
 
     companion object {
         const val DEFAULT_AUDIO_TRACK_ID = "track_a1"
@@ -436,6 +474,7 @@ data class EditorProject(
                 freeRotationDeg = temp.freeRotationDeg.coerceIn(-180f, 180f),
                 fadeInMs = temp.fadeInMs.coerceIn(0L, maxFade),
                 fadeOutMs = temp.fadeOutMs.coerceIn(0L, maxFade),
+                transitionInDurationMs = temp.transitionInDurationMs.coerceIn(200L, maxFade.coerceAtLeast(200L).coerceAtMost(1500L)),
                 colorGrade = safeGrade
             )
         }
@@ -609,7 +648,7 @@ data class EditorUiState(
     }
 
     fun isSheetEligible(sheet: EditorSheetType): Boolean = when (sheet) {
-        EditorSheetType.SPEED -> activeClip != null && !activeClip!!.isImage
+        EditorSheetType.SPEED -> (activeClip != null && !activeClip!!.isImage) || activeAudioClip != null
         EditorSheetType.DURATION -> activeClip != null && activeClip!!.isImage
         EditorSheetType.COLOR -> activeClip != null
         EditorSheetType.TRANSFORM -> activeClip != null

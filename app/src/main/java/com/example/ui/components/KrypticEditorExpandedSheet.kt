@@ -111,6 +111,11 @@ fun KrypticEditorExpandedToolSheet(
     onUpdateActiveClipTransform: (Boolean, (EditorClip) -> EditorClip) -> Unit,
     onResetActiveClipTransform: () -> Unit,
     onResetActiveTextTransform: () -> Unit,
+    onResetSpeed: () -> Unit = {},
+    onResetColor: () -> Unit = {},
+    onResetAudio: () -> Unit = {},
+    onResetFades: () -> Unit = {},
+    onResetTextStyle: () -> Unit = {},
     onRotate90: () -> Unit,
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
@@ -141,7 +146,7 @@ fun KrypticEditorExpandedToolSheet(
     val tabTitles: List<String> = when (sheet) {
         EditorSheetType.COLOR -> listOf("Adjust", "White balance", "HSL", "Detail", "Presets")
         EditorSheetType.TRANSFORM -> listOf("Position", "Scale & Angle", "Opacity")
-        EditorSheetType.TEXT_STYLE -> listOf("Colors", "Pill Style")
+        EditorSheetType.TEXT_STYLE -> listOf("Fonts", "Colors", "Pill Style")
         EditorSheetType.TRIM -> if (resolvedAudio != null && activeAudioClip != null) listOf("Trim", "Position") else emptyList()
         EditorSheetType.SPEED,
         EditorSheetType.DURATION,
@@ -151,6 +156,35 @@ fun KrypticEditorExpandedToolSheet(
         EditorSheetType.TEXT_TIMING -> emptyList()
     }
     val safeTabIdx = if (tabTitles.isEmpty()) 0 else subTabIndex.coerceIn(0, tabTitles.lastIndex)
+
+    val canResetCurrentSheet: (() -> Unit)? = when (sheet) {
+        EditorSheetType.SPEED -> when {
+            activeClip != null && activeClip.isSpeedModified -> onResetSpeed
+            activeAudioClip != null && activeAudioClip.isSpeedModified -> onResetSpeed
+            else -> null
+        }
+        EditorSheetType.COLOR -> if (activeClip != null && activeClip.isColorModified) onResetColor else null
+        EditorSheetType.TRANSFORM -> if (activeClip != null && !activeClip.isTransformDefault) onResetActiveClipTransform else null
+        EditorSheetType.AUDIO -> when {
+            activeAudioClip != null && activeAudioClip.isVolumeModified -> onResetAudio
+            activeClip != null && activeClip.isAudioModified -> onResetAudio
+            else -> null
+        }
+        EditorSheetType.FADES -> when {
+            activeAudioClip != null && activeAudioClip.isFadesModified -> onResetFades
+            activeClip != null && activeClip.isFadesModified -> onResetFades
+            else -> null
+        }
+        EditorSheetType.TRIM -> when {
+            activeAudioClip != null && activeAudioClip.isTrimModified -> { { onResetClipTrim(activeAudioClip.id) } }
+            activeClip != null && activeClip.isTrimModified -> { { onResetClipTrim(activeClip.id) } }
+            else -> null
+        }
+        EditorSheetType.DURATION -> if (activeClip != null && activeClip.isDurationModified) { { onSetImageDuration(4_000L, true) } } else null
+        EditorSheetType.TEXT_STYLE -> if (activeText != null && activeText.isStyleModified) onResetTextStyle else null
+        EditorSheetType.TEXT_TRANSFORM -> if (activeText != null && !activeText.isTransformDefault) onResetActiveTextTransform else null
+        EditorSheetType.TEXT_TIMING -> null
+    }
 
     Surface(
         color = sheetBg,
@@ -297,16 +331,45 @@ fun KrypticEditorExpandedToolSheet(
                     }
                 }
 
-                IconButton(
-                    onClick = onDone,
-                    modifier = Modifier.testTag("editor_expanded_sheet_done")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Done",
-                        tint = onSurface,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    if (canResetCurrentSheet != null && sheet != EditorSheetType.TRANSFORM && sheet != EditorSheetType.TEXT_TRANSFORM) {
+                        Row(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = canResetCurrentSheet)
+                                .padding(horizontal = 8.dp)
+                                .testTag("editor_sheet_reset_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Reset ${sheet.label}",
+                                tint = primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = primary
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onDone,
+                        modifier = Modifier.testTag("editor_expanded_sheet_done")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Done",
+                            tint = onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 
@@ -355,12 +418,13 @@ fun KrypticEditorExpandedToolSheet(
                 HorizontalDivider(color = outlineVariant.copy(alpha = 0.16f))
             }
 
-            // Scrollable Slider / Studio Controls Body
+            // Scrollable Slider / Studio Controls Body (Fonts tab manages its own LazyColumn scroll)
+            val isFontPickerTab = sheet == EditorSheetType.TEXT_STYLE && safeTabIdx == 0
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
+                    .then(if (isFontPickerTab) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -388,8 +452,8 @@ fun KrypticEditorExpandedToolSheet(
                         )
                     }
 
-                    EditorSheetType.SPEED -> if (activeClip != null && !activeClip.isImage) {
-                        ExpandedEditContent(
+                    EditorSheetType.SPEED -> when {
+                        activeClip != null && !activeClip.isImage -> ExpandedEditContent(
                             subTab = 1,
                             clip = activeClip,
                             isReversing = activeClip.id in reversingClipIds,
@@ -401,6 +465,33 @@ fun KrypticEditorExpandedToolSheet(
                             onSetFades = onSetFades,
                             onCommitContinuousEdit = onCommitContinuousEdit
                         )
+                        activeAudioClip != null -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f).forEach { preset ->
+                                    SheetPillButton(
+                                        label = String.format(Locale.US, "%.2gx", preset),
+                                        selected = abs(activeAudioClip.speed - preset) < 0.02f,
+                                        onClick = { onSetSpeed(preset, true) }
+                                    )
+                                }
+                            }
+                            KrypticSheetSlider(
+                                label = "Playback Speed",
+                                valueText = String.format(Locale.US, "%.2fx", activeAudioClip.speed),
+                                value = activeAudioClip.speed,
+                                range = 0.25f..4f,
+                                isCenterZero = false,
+                                onValueChange = { v -> onSetSpeed(v, false) },
+                                onValueChangeFinished = onCommitContinuousEdit,
+                                onReset = { onSetSpeed(1f, true) }
+                            )
+                        }
+                        else -> Unit
                     }
 
                     EditorSheetType.DURATION -> if (activeClip != null && activeClip.isImage) {
@@ -522,7 +613,11 @@ fun KrypticEditorExpandedToolSheet(
 
                     EditorSheetType.TEXT_STYLE -> if (activeText != null) {
                         ExpandedTextContent(
-                            subTab = if (safeTabIdx == 0) 2 else 3,
+                            subTab = when (safeTabIdx) {
+                                0 -> 4 // Fonts (206 bundled Google Fonts)
+                                1 -> 2 // Colors (Full-spectrum HSV)
+                                else -> 3 // Pill Style
+                            },
                             project = project,
                             activeText = activeText,
                             onEditTextRequest = { onEditTextRequest(activeText) },
@@ -1173,66 +1268,42 @@ private fun ExpandedTextContent(
             )
         }
 
-        2 -> { // Colors
-            Text("Text Color", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf(0xFFFFFFFFL, 0xFFFDA811L, 0xFF56D4C2L, 0xFFFF6B57L, 0xFF101012L, 0xFFFFE564L).forEach { hex ->
-                    val selected = activeText.colorHex == hex
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(Color(hex))
-                            .border(
-                                width = if (selected) 2.5.dp else 1.dp,
-                                color = if (selected) Color.White else Color.White.copy(alpha = 0.25f),
-                                shape = CircleShape
-                            )
-                            .clickable { onUpdateText(activeText.id, true) { it.copy(colorHex = hex) } }
-                    )
-                }
-            }
-            Text("Background Pill Color", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SheetPillButton(
-                    label = if (activeText.hasBackgroundPill) "Pill ON" else "Pill OFF",
-                    selected = activeText.hasBackgroundPill,
-                    onClick = { onUpdateText(activeText.id, true) { it.copy(hasBackgroundPill = !it.hasBackgroundPill) } }
+        4 -> { // Fonts (206 bundled Google Fonts)
+            KrypticFontPicker(
+                selectedFontKey = activeText.fontKey,
+                onSelectFont = { key ->
+                    onUpdateText(activeText.id, true) { it.copy(fontKey = key) }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        2 -> { // Full-spectrum Colors for both Text and Background Pill
+            KrypticFullSpectrumColorPicker(
+                label = "Text Color",
+                colorHex = activeText.colorHex,
+                presetHexes = listOf(0xFFFFFFFFL, 0xFFFDA811L, 0xFF56D4C2L, 0xFFFF6B57L, 0xFF101012L, 0xFFFFE564L),
+                showAlphaSlider = false,
+                onColorChange = { hex, rec -> onUpdateText(activeText.id, rec) { it.copy(colorHex = hex) } },
+                onCommit = onCommitContinuousEdit
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+            SheetPillButton(
+                label = if (activeText.hasBackgroundPill) "Background Pill ON" else "Background Pill OFF",
+                selected = activeText.hasBackgroundPill,
+                onClick = { onUpdateText(activeText.id, true) { it.copy(hasBackgroundPill = !it.hasBackgroundPill) } }
+            )
+            if (activeText.hasBackgroundPill) {
+                KrypticFullSpectrumColorPicker(
+                    label = "Background Pill Color",
+                    colorHex = activeText.pillColorHex,
+                    presetHexes = listOf(0xFF08080AL, 0xFF141820L, 0xFFFFFFFFL, 0xFFFDA811L, 0xFF0F3D37L, 0xFF4A1818L, 0xFF2B1B3DL),
+                    showAlphaSlider = true,
+                    alphaValue = activeText.pillOpacity,
+                    onAlphaChange = { a -> onUpdateText(activeText.id, false) { it.copy(pillOpacity = a) } },
+                    onColorChange = { hex, rec -> onUpdateText(activeText.id, rec) { it.copy(pillColorHex = hex) } },
+                    onCommit = onCommitContinuousEdit
                 )
-                if (activeText.hasBackgroundPill) {
-                    listOf(
-                        0xFF08080AL, 0xFF141820L, 0xFFFFFFFFL, 0xFFFDA811L,
-                        0xFF0F3D37L, 0xFF4A1818L, 0xFF2B1B3DL
-                    ).forEach { hex ->
-                        val selected = activeText.pillColorHex == hex
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color(hex))
-                                .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) Color.White else Color.White.copy(alpha = 0.25f),
-                                    shape = CircleShape
-                                )
-                                .clickable { onUpdateText(activeText.id, true) { it.copy(pillColorHex = hex) } }
-                        )
-                    }
-                }
             }
         }
 

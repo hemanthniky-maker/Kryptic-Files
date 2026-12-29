@@ -272,12 +272,12 @@ fun KrypticEditorToolBottomRail(
                             // Mode 1: Video clip selected
                             val isReversing = activeClip.id in reversingClipIds
                             DynamicBarItem("Split", Icons.Rounded.ContentCut, false, isLocked, "bar_split", barGuard(onSplit))
-                            DynamicBarItem("Speed", Icons.Rounded.Speed, isToolSheetExpanded && activeSheet == EditorSheetType.SPEED, isLocked, "bar_speed", barGuard { onOpenSheet(EditorSheetType.SPEED) })
-                            DynamicBarItem("Color", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.COLOR, isLocked, "bar_color", barGuard { onOpenSheet(EditorSheetType.COLOR) })
-                            DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TRANSFORM, isLocked, "bar_transform", barGuard { onOpenSheet(EditorSheetType.TRANSFORM) })
-                            DynamicBarItem("Audio", Icons.AutoMirrored.Rounded.VolumeUp, isToolSheetExpanded && activeSheet == EditorSheetType.AUDIO, isLocked, "bar_audio", barGuard { onOpenSheet(EditorSheetType.AUDIO) })
-                            DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_fades", barGuard { onOpenSheet(EditorSheetType.FADES) })
-                            DynamicBarItem("Trim", Icons.Rounded.Timer, isToolSheetExpanded && activeSheet == EditorSheetType.TRIM, isLocked, "bar_trim", barGuard { onOpenSheet(EditorSheetType.TRIM) })
+                            DynamicBarItem("Speed", Icons.Rounded.Speed, isToolSheetExpanded && activeSheet == EditorSheetType.SPEED, isLocked, "bar_speed", barGuard { onOpenSheet(EditorSheetType.SPEED) }, hasDot = activeClip.isSpeedModified)
+                            DynamicBarItem("Color", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.COLOR, isLocked, "bar_color", barGuard { onOpenSheet(EditorSheetType.COLOR) }, hasDot = activeClip.isColorModified)
+                            DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TRANSFORM, isLocked, "bar_transform", barGuard { onOpenSheet(EditorSheetType.TRANSFORM) }, hasDot = !activeClip.isTransformDefault)
+                            DynamicBarItem("Audio", Icons.AutoMirrored.Rounded.VolumeUp, isToolSheetExpanded && activeSheet == EditorSheetType.AUDIO, isLocked, "bar_audio", barGuard { onOpenSheet(EditorSheetType.AUDIO) }, hasDot = activeClip.isAudioModified)
+                            DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_fades", barGuard { onOpenSheet(EditorSheetType.FADES) }, hasDot = activeClip.isFadesModified)
+                            DynamicBarItem("Trim", Icons.Rounded.Timer, isToolSheetExpanded && activeSheet == EditorSheetType.TRIM, isLocked, "bar_trim", barGuard { onOpenSheet(EditorSheetType.TRIM) }, hasDot = activeClip.isTrimModified)
                             DynamicBarItem(
                                 label = when {
                                     isReversing -> "Rev…"
@@ -294,26 +294,28 @@ fun KrypticEditorToolBottomRail(
                             if (activeClip.linkGroupId != null) {
                                 DynamicBarItem("Unlink", Icons.Rounded.LinkOff, false, isLocked, "bar_unlink", barGuard { onUnlinkClip(activeClip.id) })
                             }
-                            DynamicBarItem("Copy", Icons.Rounded.ContentCopy, false, isLocked, "bar_copy", barGuard(onDuplicateClip))
+                            DynamicBarItem("Duplicate", Icons.Rounded.ContentCopy, false, isLocked, "bar_duplicate", barGuard(onDuplicateClip))
                             DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_delete", barGuard(onDeleteClip), isDestructive = true)
                         }
 
                         activeClip != null && activeClip.isImage -> {
                             // Mode 2: Photo clip selected (no video-only Speed/Reverse/Audio/Unlink)
                             DynamicBarItem("Split", Icons.Rounded.ContentCut, false, isLocked, "bar_split", barGuard(onSplit))
-                            DynamicBarItem("Duration", Icons.Rounded.Schedule, isToolSheetExpanded && activeSheet == EditorSheetType.DURATION, isLocked, "bar_duration", barGuard { onOpenSheet(EditorSheetType.DURATION) })
-                            DynamicBarItem("Color", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.COLOR, isLocked, "bar_color", barGuard { onOpenSheet(EditorSheetType.COLOR) })
-                            DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TRANSFORM, isLocked, "bar_transform", barGuard { onOpenSheet(EditorSheetType.TRANSFORM) })
-                            DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_fades", barGuard { onOpenSheet(EditorSheetType.FADES) })
-                            DynamicBarItem("Copy", Icons.Rounded.ContentCopy, false, isLocked, "bar_copy", barGuard(onDuplicateClip))
+                            DynamicBarItem("Duration", Icons.Rounded.Schedule, isToolSheetExpanded && activeSheet == EditorSheetType.DURATION, isLocked, "bar_duration", barGuard { onOpenSheet(EditorSheetType.DURATION) }, hasDot = activeClip.isDurationModified)
+                            DynamicBarItem("Color", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.COLOR, isLocked, "bar_color", barGuard { onOpenSheet(EditorSheetType.COLOR) }, hasDot = activeClip.isColorModified)
+                            DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TRANSFORM, isLocked, "bar_transform", barGuard { onOpenSheet(EditorSheetType.TRANSFORM) }, hasDot = !activeClip.isTransformDefault)
+                            DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_fades", barGuard { onOpenSheet(EditorSheetType.FADES) }, hasDot = activeClip.isFadesModified)
+                            DynamicBarItem("Duplicate", Icons.Rounded.ContentCopy, false, isLocked, "bar_duplicate", barGuard(onDuplicateClip))
                             DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_delete", barGuard(onDeleteClip), isDestructive = true)
                         }
 
                         activeAudioClip != null -> {
-                            // Mode 3: Audio clip selected
-                            DynamicBarItem("Volume", Icons.AutoMirrored.Rounded.VolumeUp, isToolSheetExpanded && activeSheet == EditorSheetType.AUDIO, isLocked, "bar_audio_volume", barGuard { onOpenSheet(EditorSheetType.AUDIO) })
-                            DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_audio_fades", barGuard { onOpenSheet(EditorSheetType.FADES) })
-                            DynamicBarItem("Trim", Icons.Rounded.Timer, isToolSheetExpanded && activeSheet == EditorSheetType.TRIM, isLocked, "bar_audio_trim", barGuard { onOpenSheet(EditorSheetType.TRIM) })
+                            // Mode 3: Audio clip selected (includes Split and Speed)
+                            DynamicBarItem("Split", Icons.Rounded.ContentCut, false, isLocked, "bar_audio_split", barGuard(onSplit))
+                            DynamicBarItem("Speed", Icons.Rounded.Speed, isToolSheetExpanded && activeSheet == EditorSheetType.SPEED, isLocked, "bar_audio_speed", barGuard { onOpenSheet(EditorSheetType.SPEED) }, hasDot = activeAudioClip.isSpeedModified)
+                            DynamicBarItem("Volume", Icons.AutoMirrored.Rounded.VolumeUp, isToolSheetExpanded && activeSheet == EditorSheetType.AUDIO, isLocked, "bar_audio_volume", barGuard { onOpenSheet(EditorSheetType.AUDIO) }, hasDot = activeAudioClip.isVolumeModified)
+                            DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_audio_fades", barGuard { onOpenSheet(EditorSheetType.FADES) }, hasDot = activeAudioClip.isFadesModified)
+                            DynamicBarItem("Trim", Icons.Rounded.Timer, isToolSheetExpanded && activeSheet == EditorSheetType.TRIM, isLocked, "bar_audio_trim", barGuard { onOpenSheet(EditorSheetType.TRIM) }, hasDot = activeAudioClip.isTrimModified)
                             if (activeAudioClip.linkGroupId != null) {
                                 DynamicBarItem("Unlink", Icons.Rounded.LinkOff, false, isLocked, "bar_audio_unlink", barGuard { onUnlinkAudio(activeAudioClip.id) })
                             }
@@ -325,17 +327,18 @@ fun KrypticEditorToolBottomRail(
                                 testTag = "bar_audio_mute",
                                 onClick = barGuard { onToggleAudioMute(activeAudioClip.id) }
                             )
-                            DynamicBarItem("Copy", Icons.Rounded.ContentCopy, false, isLocked, "bar_audio_copy", barGuard { onDuplicateAudio(activeAudioClip.id) })
+                            DynamicBarItem("Duplicate", Icons.Rounded.ContentCopy, false, isLocked, "bar_audio_duplicate", barGuard { onDuplicateAudio(activeAudioClip.id) })
                             DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_audio_delete", barGuard { onDeleteAudio(activeAudioClip.id) }, isDestructive = true)
                         }
 
                         activeText != null -> {
-                            // Mode 4: Text or Subtitle (.srt) selected
+                            // Mode 4: Text or Subtitle (.srt) selected (Split supported; no Speed for static text)
+                            DynamicBarItem("Split", Icons.Rounded.ContentCut, false, isLocked, "bar_text_split", barGuard(onSplit))
                             DynamicBarItem("Edit", Icons.Rounded.Edit, false, isLocked, "bar_text_edit", barGuard { onEditText(activeText) })
-                            DynamicBarItem("Style", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_STYLE, isLocked, "bar_text_style", barGuard { onOpenSheet(EditorSheetType.TEXT_STYLE) })
-                            DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_TRANSFORM, isLocked, "bar_text_transform", barGuard { onOpenSheet(EditorSheetType.TEXT_TRANSFORM) })
+                            DynamicBarItem("Style", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_STYLE, isLocked, "bar_text_style", barGuard { onOpenSheet(EditorSheetType.TEXT_STYLE) }, hasDot = activeText.isStyleModified)
+                            DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_TRANSFORM, isLocked, "bar_text_transform", barGuard { onOpenSheet(EditorSheetType.TEXT_TRANSFORM) }, hasDot = !activeText.isTransformDefault)
                             DynamicBarItem("Timing", Icons.Rounded.Schedule, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_TIMING, isLocked, "bar_text_timing", barGuard { onOpenSheet(EditorSheetType.TEXT_TIMING) })
-                            DynamicBarItem("Copy", Icons.Rounded.ContentCopy, false, isLocked, "bar_text_copy", barGuard { onDuplicateText(activeText.id) })
+                            DynamicBarItem("Duplicate", Icons.Rounded.ContentCopy, false, isLocked, "bar_text_duplicate", barGuard { onDuplicateText(activeText.id) })
                             DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_text_delete", barGuard { onDeleteText(activeText.id) }, isDestructive = true)
                         }
                     }
@@ -353,6 +356,7 @@ private fun DynamicBarItem(
     dimmed: Boolean,
     testTag: String,
     onClick: () -> Unit,
+    hasDot: Boolean = false,
     isBusy: Boolean = false,
     isDestructive: Boolean = false
 ) {
@@ -381,23 +385,40 @@ private fun DynamicBarItem(
         Box(
             modifier = Modifier
                 .width(36.dp)
-                .height(24.dp)
-                .clip(CircleShape)
-                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
+                .height(24.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (isBusy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(15.dp),
-                    strokeWidth = 1.8.dp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = baseTint,
-                    modifier = Modifier.size(18.dp)
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(24.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 1.8.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = baseTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (hasDot && !selected && !isBusy) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 1.dp, end = 4.dp)
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
                 )
             }
         }
@@ -496,6 +517,7 @@ fun KrypticEditorExportBottomSheet(
     settings: EditorExportSettings,
     exportState: EditorExportState,
     onUpdateSettings: ((EditorExportSettings) -> EditorExportSettings) -> Unit,
+    onChooseExportFolder: () -> Unit,
     onStartExport: () -> Unit,
     onCancelExport: () -> Unit,
     onDismiss: () -> Unit,
@@ -504,7 +526,6 @@ fun KrypticEditorExportBottomSheet(
     onSendToDismantle: (Uri) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showFolderPicker by remember { mutableStateOf(false) }
 
     val (estW, estH) = remember(project, settings) {
         EditorExporter.estimateOutputDimensions(project, settings)
@@ -545,7 +566,7 @@ fun KrypticEditorExportBottomSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = { showFolderPicker = true }) {
+                        IconButton(onClick = onChooseExportFolder, modifier = Modifier.testTag("export_choose_folder_button")) {
                             Icon(
                                 imageVector = Icons.Rounded.FolderOpen,
                                 contentDescription = "Choose export folder",
@@ -745,30 +766,6 @@ fun KrypticEditorExportBottomSheet(
                 }
             }
         }
-    }
-
-    if (showFolderPicker) {
-        val startDir = remember(settings.exportFolderPath) {
-            val custom = settings.exportFolderPath?.let { File(it) }
-            if (custom != null && custom.exists() && custom.isDirectory) custom
-            else {
-                @Suppress("DEPRECATION")
-                File(
-                    android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MOVIES),
-                    "Kryptic Files"
-                ).takeIf { it.exists() } ?: DirectSaveHelper.defaultDownloadsDir()
-            }
-        }
-        InAppFolderPickerDialog(
-            title = "Export folder",
-            initialDir = startDir,
-            confirmLabel = "Use folder",
-            onDismiss = { showFolderPicker = false },
-            onSelectFolder = { dir ->
-                showFolderPicker = false
-                onUpdateSettings { it.copy(exportFolderPath = dir.absolutePath) }
-            }
-        )
     }
 }
 

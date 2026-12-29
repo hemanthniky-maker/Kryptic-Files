@@ -7,12 +7,14 @@ import com.example.data.EditorStorage
 import com.example.model.EditorAudioTrack
 import com.example.model.EditorClip
 import com.example.model.EditorColorGrade
+import com.example.model.EditorFonts
 import com.example.model.EditorProject
 import com.example.model.EditorSheetType
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorToolTab
 import com.example.model.EditorTrack
 import com.example.model.EditorTrackType
+import com.example.model.EditorTransitionType
 import com.example.model.HslBandShift
 import com.example.ui.EditorViewModel
 import kotlinx.coroutines.runBlocking
@@ -649,5 +651,116 @@ class EditorViewModelRobolectricTest {
         assertEquals(2f, vm.uiState.value.timelineZoomPxPerSec, 0.01f)
         vm.setTimelineZoom(1000f)
         assertEquals(1000f, vm.uiState.value.timelineZoomPxPerSec, 0.01f)
+    }
+
+    @Test
+    fun `split audio and text at playhead and set audio speed work accurately`() {
+        val vm = openTestProject(baseProject())
+
+        // Audio aud1 starts at 1000ms, trim [1000..5000) -> timeline [1000..5000)
+        vm.selectAudioClip("aud1")
+        vm.openSheet(EditorSheetType.SPEED)
+        assertEquals(EditorSheetType.SPEED, vm.uiState.value.activeSheet)
+        vm.setAudioSpeed(2.0f, recordUndo = true)
+        var aud = vm.uiState.value.project!!.audioTracks.single()
+        assertEquals(2.0f, aud.speed, 0.001f)
+        assertEquals(2_000L, aud.trimmedDurationMs)
+
+        // Reset audio speed back to 1.0x
+        vm.resetActiveAudioSpeed()
+        aud = vm.uiState.value.project!!.audioTracks.single()
+        assertEquals(1.0f, aud.speed, 0.001f)
+        assertEquals(4_000L, aud.trimmedDurationMs)
+
+        // Split audio at 3000ms -> two segments [1000..3000) and [3000..5000)
+        vm.setPlayheadMs(3_000L)
+        vm.splitAtPlayhead()
+        val splitAudios = vm.uiState.value.project!!.audioTracks.sortedBy { it.startOffsetMs }
+        assertEquals(2, splitAudios.size)
+        assertEquals(1_000L, splitAudios[0].startOffsetMs)
+        assertEquals(3_000L, splitAudios[0].timelineEndMs)
+        assertEquals(3_000L, splitAudios[1].startOffsetMs)
+        assertEquals(5_000L, splitAudios[1].timelineEndMs)
+
+        // Text txt1 [1000..4000) -> Speed sheet must NOT open for text
+        vm.selectTextOverlay("txt1")
+        vm.openSheet(EditorSheetType.SPEED)
+        assertNull(vm.uiState.value.activeSheet)
+
+        // Split text at 2500ms -> two text overlays [1000..2500) and [2500..4000)
+        vm.setPlayheadMs(2_500L)
+        vm.splitAtPlayhead()
+        val splitTexts = vm.uiState.value.project!!.textOverlays
+            .filter { it.text == "Title" }
+            .sortedBy { it.startMs }
+        assertEquals(2, splitTexts.size)
+        assertEquals(1_000L, splitTexts[0].startMs)
+        assertEquals(2_500L, splitTexts[0].endMs)
+        assertEquals(2_500L, splitTexts[1].startMs)
+        assertEquals(4_000L, splitTexts[1].endMs)
+    }
+
+    @Test
+    fun `transitions close gap and ripple all tracks work properly`() {
+        val vm = openTestProject(baseProject())
+
+        // Base project has clip1 [0..4000) and img1 [6000..10000) on v1 (gap [4000..6000))
+        vm.setClipTransition("img1", EditorTransitionType.CROSSFADE, 600L, applyToAll = false)
+        var img = vm.uiState.value.project!!.clips.first { it.id == "img1" }
+        assertEquals(EditorTransitionType.CROSSFADE, img.transitionInType)
+        assertEquals(600L, img.transitionInDurationMs)
+
+        // Single-track close gap shifts img1 left by 2000ms without moving audio at 1000ms or text at 4200ms
+        vm.closeGap(trackId = "v1", gapStartMs = 4_000L, gapEndMs = 6_000L, rippleAllTracks = false)
+        var p = vm.uiState.value.project!!
+        img = p.clips.first { it.id == "img1" }
+        assertEquals(4_000L, img.timelineStartMs)
+        assertEquals(4_200L, p.textOverlays.first { it.id == "txt2" }.startMs)
+
+        // Undo then test rippleAllTracks = true
+        vm.undo()
+        vm.addTextOverlay("AfterGap")
+        val afterGapId = vm.uiState.value.project!!.textOverlays.last { it.text == "AfterGap" }.id
+        vm.moveTextOverlay(afterGapId, "t1", requestedStartMs = 7_500L, newDurationMs = 1_000L, recordUndo = false)
+        vm.closeGap(trackId = "v1", gapStartMs = 4_000L, gapEndMs = 6_000L, rippleAllTracks = true)
+        p = vm.uiState.value.project!!
+        assertEquals(4_000L, p.clips.first { it.id == "img1" }.timelineStartMs)
+        // AfterGap started at 7500ms (>= gapEndMs 6000ms) -> shifted left by 2000ms to 5500ms
+        assertEquals(5_500L, p.textOverlays.first { it.id == afterGapId }.startMs)
+        // txt2 started at 4200ms (overlapping the gap, < gapEndMs) -> left untouched so it won't collide with txt1
+        assertEquals(4_200L, p.textOverlays.first { it.id == "txt2" }.startMs)
+        // aud1 started at 1000ms (before gapEndMs) -> unchanged
+        assertEquals(1_000L, p.audioTracks.single().startOffsetMs)
+    }
+
+    @Test
+    fun `bundled fonts catalog has 200 plus fonts and storage persists font and transition fields`() {
+        assertTrue(
+            "Expected at least 200 bundled fonts, found ${EditorFonts.ALL.size}",
+            EditorFonts.ALL.size >= 200
+        )
+
+        val original = baseProject().let { proj ->
+            proj.copy(
+                id = "proj_roundtrip_new_fields",
+                clips = proj.clips.map { c ->
+                    if (c.id == "img1") c.copy(
+                        transitionInType = EditorTransitionType.SLIDE_LEFT,
+                        transitionInDurationMs = 750L
+                    ) else c
+                },
+                textOverlays = proj.textOverlays.map { t ->
+                    if (t.id == "txt1") t.copy(fontKey = "montserrat") else t
+                }
+            )
+        }
+        runBlocking { EditorStorage.saveDraft(app, original) }
+        val loaded = runBlocking { EditorStorage.loadDraft(app, original.id) }
+        assertNotNull(loaded)
+        val loadedImg = loaded!!.clips.first { it.id == "img1" }
+        assertEquals(EditorTransitionType.SLIDE_LEFT, loadedImg.transitionInType)
+        assertEquals(750L, loadedImg.transitionInDurationMs)
+        val loadedTxt = loaded.textOverlays.first { it.id == "txt1" }
+        assertEquals("montserrat", loadedTxt.fontKey)
     }
 }

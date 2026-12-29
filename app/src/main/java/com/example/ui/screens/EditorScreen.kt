@@ -101,6 +101,7 @@ import com.example.model.EditorSheetType
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorToolTab
 import com.example.model.EditorTrackType
+import com.example.model.EditorTransitionType
 import com.example.model.EditorUiState
 import com.example.model.ExportResolution
 import com.example.model.NewProjectConfig
@@ -220,6 +221,20 @@ fun EditorScreen(
     onOpenUri: (Uri) -> Unit,
     onShareUri: (Uri) -> Unit,
     onSendToDismantle: (Uri) -> Unit,
+    onSetAudioSpeed: (Float, Boolean) -> Unit = { _, _ -> },
+    onSetClipFadesById: (String, Long, Long) -> Unit = { _, _, _ -> },
+    onSetAudioFadesById: (String, Long, Long) -> Unit = { _, _, _ -> },
+    onCloseGap: (String, Long, Long, Boolean) -> Unit = { _, _, _, _ -> },
+    onSetClipTransition: (String, EditorTransitionType, Long, Boolean) -> Unit = { _, _, _, _ -> },
+    onResetClipSpeed: () -> Unit = {},
+    onResetClipColor: () -> Unit = {},
+    onResetClipAudio: () -> Unit = {},
+    onResetClipFades: () -> Unit = {},
+    onResetAudioSpeed: () -> Unit = {},
+    onResetAudioVolume: () -> Unit = {},
+    onResetAudioFades: () -> Unit = {},
+    onResetTextStyle: () -> Unit = {},
+    onChooseExportFolder: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = uiState.project
@@ -562,6 +577,7 @@ fun EditorScreen(
             snapEnabled = uiState.snapEnabled,
             trackPlayers = trackPlayers,
             onClearAllSelection = onClearAllSelection,
+            onSelectClip = onSelectClip,
             onUpdateClipTransform = onUpdateActiveClipTransform,
             onSelectText = onSelectText,
             onUpdateText = onUpdateText,
@@ -583,12 +599,7 @@ fun EditorScreen(
             onRedo = onRedo,
             onTogglePlaying = onTogglePlaying,
             onToggleSnap = onToggleSnap,
-            onTogglePreviewMuted = onTogglePreviewMuted,
-            onPickClips = onPickClips,
-            onPickAudioTrack = onPickAudioTrack,
-            onPickSrt = onPickSrt,
-            onAddTextQuick = { onAddText("Title") },
-            onAddTrack = onAddTrack
+            onTogglePreviewMuted = onTogglePreviewMuted
         )
     }
 
@@ -639,7 +650,12 @@ fun EditorScreen(
             onToggleTrackVisibility = onToggleTrackVisibility,
             onToggleTrackMute = onToggleTrackMute,
             onToggleTrackLock = onToggleTrackLock,
-            onZoomChange = onSetZoom
+            onZoomChange = onSetZoom,
+            isFadesSheetOpen = uiState.isToolSheetExpanded && uiState.activeSheet == EditorSheetType.FADES,
+            onSetClipFades = onSetClipFadesById,
+            onSetAudioFades = onSetAudioFadesById,
+            onCloseGap = onCloseGap,
+            onSetClipTransition = onSetClipTransition
         )
     }
 
@@ -662,7 +678,13 @@ fun EditorScreen(
                 onTrimActive = onTrimActive,
                 onResetClipTrim = onResetClipTrim,
                 onSetImageDuration = onSetImageDuration,
-                onSetSpeed = onSetSpeed,
+                onSetSpeed = { spd, rec ->
+                    if (uiState.activeAudioClip != null && uiState.activeClip == null) {
+                        onSetAudioSpeed(spd, rec)
+                    } else {
+                        onSetSpeed(spd, rec)
+                    }
+                },
                 onToggleReverse = onToggleReverse,
                 onSetFades = onSetFades,
                 onApplyPreset = onApplyPreset,
@@ -671,6 +693,17 @@ fun EditorScreen(
                 onUpdateActiveClipTransform = onUpdateActiveClipTransform,
                 onResetActiveClipTransform = onResetActiveClipTransform,
                 onResetActiveTextTransform = onResetActiveTextTransform,
+                onResetSpeed = {
+                    if (uiState.activeAudioClip != null && uiState.activeClip == null) onResetAudioSpeed() else onResetClipSpeed()
+                },
+                onResetColor = onResetClipColor,
+                onResetAudio = {
+                    if (uiState.activeAudioClip != null && uiState.activeClip == null) onResetAudioVolume() else onResetClipAudio()
+                },
+                onResetFades = {
+                    if (uiState.activeAudioClip != null && uiState.activeClip == null) onResetAudioFades() else onResetClipFades()
+                },
+                onResetTextStyle = onResetTextStyle,
                 onRotate90 = onRotate90,
                 onFlipH = onFlipH,
                 onFlipV = onFlipV,
@@ -836,6 +869,7 @@ fun EditorScreen(
             settings = uiState.exportSettings,
             exportState = uiState.exportState,
             onUpdateSettings = onUpdateExportSettings,
+            onChooseExportFolder = onChooseExportFolder,
             onStartExport = onStartExport,
             onCancelExport = onCancelExport,
             onDismiss = onDismissExportSheet,
@@ -917,25 +951,23 @@ private fun MergedControlBar(
     onRedo: () -> Unit,
     onTogglePlaying: () -> Unit,
     onToggleSnap: () -> Unit,
-    onTogglePreviewMuted: () -> Unit,
-    onPickClips: () -> Unit,
-    onPickAudioTrack: () -> Unit,
-    onPickSrt: () -> Unit,
-    onAddTextQuick: () -> Unit,
-    onAddTrack: (EditorTrackType) -> Unit
+    onTogglePreviewMuted: () -> Unit
 ) {
-    var addMenuOpen by remember { mutableStateOf(false) }
-
+    // 3 balanced slots keeping the Play/Pause button mathematically centered
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // Left slot: Undo / Redo + current timecode edge
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start
+        ) {
             IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.testTag("editor_undo")) {
                 Icon(
                     Icons.AutoMirrored.Rounded.Undo,
@@ -954,39 +986,49 @@ private fun MergedControlBar(
             }
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        // Center slot: Play/Pause dead center with compact timecodes hugging symmetrically
+        Box(
+            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = formatTimecode(playheadMs),
-                style = KrypticMonoStyle.copy(fontSize = 11.sp),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            IconButton(onClick = onTogglePlaying, modifier = Modifier.testTag("editor_play_pause")) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primary,
-                    shape = CircleShape,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = formatTimecode(playheadMs),
+                    style = KrypticMonoStyle.copy(fontSize = 10.5.sp),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                IconButton(onClick = onTogglePlaying, modifier = Modifier.testTag("editor_play_pause")) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = CircleShape,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
+                Text(
+                    text = formatShortTime(totalDurationMs),
+                    style = KrypticMonoStyle.copy(fontSize = 10.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Text(
-                text = formatShortTime(totalDurationMs),
-                style = KrypticMonoStyle.copy(fontSize = 10.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // Right slot: Snap/Free pill + Mute toggle
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End
+        ) {
             Box(
                 modifier = Modifier
                     .height(48.dp)
@@ -1022,86 +1064,6 @@ private fun MergedControlBar(
                     modifier = Modifier.size(19.dp),
                     tint = if (isPreviewMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-
-            Box {
-                IconButton(onClick = { addMenuOpen = true }, modifier = Modifier.testTag("timeline_add_clip")) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                        shape = CircleShape,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Add media or track",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
-                }
-                DropdownMenu(
-                    expanded = addMenuOpen,
-                    onDismissRequest = { addMenuOpen = false }
-                ) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.MovieCreation, contentDescription = null) },
-                        text = { Text("Add video or photo") },
-                        onClick = {
-                            addMenuOpen = false
-                            onPickClips()
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
-                        text = { Text("Import audio file") },
-                        onClick = {
-                            addMenuOpen = false
-                            onPickAudioTrack()
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Subtitles, contentDescription = null) },
-                        text = { Text("Import subtitles (.srt)") },
-                        onClick = {
-                            addMenuOpen = false
-                            onPickSrt()
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Title, contentDescription = null) },
-                        text = { Text("Add text overlay") },
-                        onClick = {
-                            addMenuOpen = false
-                            onAddTextQuick()
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                        text = { Text("New Video track") },
-                        onClick = {
-                            addMenuOpen = false
-                            onAddTrack(EditorTrackType.VIDEO)
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
-                        text = { Text("New Audio track") },
-                        onClick = {
-                            addMenuOpen = false
-                            onAddTrack(EditorTrackType.AUDIO)
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Title, contentDescription = null) },
-                        text = { Text("New Text track") },
-                        onClick = {
-                            addMenuOpen = false
-                            onAddTrack(EditorTrackType.TEXT)
-                        }
-                    )
-                }
             }
         }
     }

@@ -19,8 +19,10 @@ import com.example.R
 import com.example.explorer.storage.DirectSaveHelper
 import com.example.model.EditorClip
 import com.example.model.EditorExportSettings
+import com.example.model.EditorFonts
 import com.example.model.EditorProject
 import com.example.model.EditorTextOverlay
+import com.example.model.EditorTransitionType
 import com.example.util.FileHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -230,9 +232,7 @@ object EditorExporter {
 
         val scaleFactor = minOf(width, height) / 360f
         val textPx = (overlay.fontSizeSp * scaleFactor * 0.92f).coerceIn(22f, height * 0.14f)
-        val typeface = runCatching {
-            ResourcesCompat.getFont(context, R.font.nunito_sans)
-        }.getOrNull() ?: Typeface.DEFAULT_BOLD
+        val typeface = EditorFonts.androidTypeface(context, overlay.fontKey)
 
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = overlay.colorHex.toInt()
@@ -639,6 +639,14 @@ object EditorExporter {
         if (clip.fadeInMs > 50L) {
             val d = fmtFloat((clip.fadeInMs / 1000f).coerceAtMost(effSec / 2f))
             steps += "fade=t=in:st=0:d=$d:alpha=1"
+        }
+        if (clip.transitionInType != EditorTransitionType.NONE && clip.transitionInDurationMs >= 100L) {
+            val td = fmtFloat((clip.transitionInDurationMs / 1000f).coerceAtMost(effSec / 2f))
+            steps += when (clip.transitionInType) {
+                EditorTransitionType.DIP_BLACK -> "fade=t=in:st=0:d=$td:color=black"
+                EditorTransitionType.DIP_WHITE -> "fade=t=in:st=0:d=$td:color=white"
+                else -> "fade=t=in:st=0:d=$td:alpha=1"
+            }
         }
         if (clip.fadeOutMs > 50L) {
             val dVal = (clip.fadeOutMs / 1000f).coerceAtMost(effSec / 2f)

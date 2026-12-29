@@ -113,6 +113,7 @@ import com.example.model.EditorProject
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorTrack
 import com.example.model.EditorTrackType
+import com.example.model.EditorTransitionType
 import com.example.ui.EditorViewModel
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.withTimeoutOrNull
@@ -262,6 +263,11 @@ fun KrypticEditorTimeline(
     onToggleTrackMute: (String) -> Unit,
     onToggleTrackLock: (String) -> Unit,
     onZoomChange: (Float) -> Unit,
+    isFadesSheetOpen: Boolean = false,
+    onSetClipFades: (clipId: String, fadeInMs: Long, fadeOutMs: Long) -> Unit = { _, _, _ -> },
+    onSetAudioFades: (audioId: String, fadeInMs: Long, fadeOutMs: Long) -> Unit = { _, _, _ -> },
+    onCloseGap: (trackId: String, gapStartMs: Long, gapEndMs: Long, rippleAllTracks: Boolean) -> Unit = { _, _, _, _ -> },
+    onSetClipTransition: (clipId: String, type: EditorTransitionType, durationMs: Long, applyToAll: Boolean) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -333,6 +339,7 @@ fun KrypticEditorTimeline(
     var menuTrack by remember { mutableStateOf<EditorTrack?>(null) }
     var showAddTrackMenu by remember { mutableStateOf(false) }
     var timelineEditTextTarget by remember { mutableStateOf<EditorTextOverlay?>(null) }
+    var selectedGap by remember { mutableStateOf<TimelineGapKey?>(null) }
 
     LaunchedEffect(playheadMs, isPlaying, viewportWidthPx, isPinching) {
         if (isPlaying && !isPinching && viewportWidthPx > 0) {
@@ -846,7 +853,10 @@ fun KrypticEditorTimeline(
                                 )
                                 .pointerInput(track.id) {
                                     detectTapGestures {
-                                        if (!pinchSessionActive) latestOnClearAllSelection()
+                                        if (!pinchSessionActive) {
+                                            selectedGap = null
+                                            latestOnClearAllSelection()
+                                        }
                                     }
                                 }
                                 .onGloballyPositioned { coords ->
@@ -859,10 +869,16 @@ fun KrypticEditorTimeline(
                                     val laneClips = project.clips
                                         .filter { it.trackId == track.id }
                                         .sortedBy { it.timelineStartMs }
-                                    laneClips.forEach { clip ->
+                                    laneClips.forEachIndexed { idx, clip ->
                                         val isBeingDragged = dragPreview?.itemId == clip.id
-                                        val startDp = ((clip.timelineStartMs / 1000f) * dpPerSec).dp
-                                        val widthDp = ((clip.effectiveDurationMs / 1000f) * dpPerSec).coerceAtLeast(22f).dp
+                                        val nextClip = laneClips.getOrNull(idx + 1)
+                                        val startDpVal = (clip.timelineStartMs / 1000f) * dpPerSec
+                                        val rawWidthDpVal = (clip.effectiveDurationMs / 1000f) * dpPerSec
+                                        val maxWidthBeforeNext = nextClip?.let {
+                                            (((it.timelineStartMs - clip.timelineStartMs) / 1000f) * dpPerSec).coerceAtLeast(1f)
+                                        } ?: rawWidthDpVal
+                                        val startDp = startDpVal.dp
+                                        val widthDp = rawWidthDpVal.coerceAtMost(maxWidthBeforeNext).coerceAtLeast(2f).dp
                                         val isSelected = clip.id == activeClipId
 
                                         TimelineVideoClipItem(
@@ -872,6 +888,7 @@ fun KrypticEditorTimeline(
                                             pxPerMsProvider = { latestPxPerMs },
                                             isPinchingProvider = { pinchSessionActive },
                                             isSelected = isSelected,
+                                            isFadesSheetOpen = isFadesSheetOpen,
                                             isTrackLocked = track.locked,
                                             isTrackMuted = track.muted,
                                             isDraggingSource = isBeingDragged,
@@ -881,8 +898,13 @@ fun KrypticEditorTimeline(
                                             primary = primary,
                                             tertiary = tertiary,
                                             surfaceHigh = surfaceHigh,
-                                            onSelect = { onSelectClip(clip.id) },
+                                            onSelect = {
+                                                selectedGap = null
+                                                onSelectClip(clip.id)
+                                            },
                                             onUnlink = { onUnlinkClip(clip.id) },
+                                            onSetFades = { fIn, fOut -> onSetClipFades(clip.id, fIn, fOut) },
+                                            onCommitFades = onCommitContinuousEdit,
                                             onLeftTrim = { deltaSourceMs ->
                                                 onTrimClipByDelta(clip.id, true, deltaSourceMs)
                                             },
@@ -963,16 +985,63 @@ fun KrypticEditorTimeline(
                                             onDelete = { onDeleteClip(clip.id) }
                                         )
                                     }
+
+                                    // Empty gaps strictly between consecutive video clips
+                                    for (i in 1 until laneClips.size) {
+                                        val prev = laneClips[i - 1]
+                                        val next = laneClips[i]
+                                        val gapMs = next.timelineStartMs - prev.timelineEndMs
+                                        if (gapMs > 10L) {
+                                            val gapKey = TimelineGapKey(track.id, prev.timelineEndMs, next.timelineStartMs)
+                                            TimelineGapOverlay(
+                                                gapKey = gapKey,
+                                                startDp = ((prev.timelineEndMs / 1000f) * dpPerSec).dp,
+                                                widthDp = ((gapMs / 1000f) * dpPerSec).dp,
+                                                isSelected = selectedGap == gapKey,
+                                                isLocked = track.locked,
+                                                onSelectGap = {
+                                                    latestOnClearAllSelection()
+                                                    selectedGap = gapKey
+                                                },
+                                                onDismissGap = { if (selectedGap == gapKey) selectedGap = null },
+                                                onCloseGap = { rippleAll ->
+                                                    onCloseGap(track.id, prev.timelineEndMs, next.timelineStartMs, rippleAll)
+                                                }
+                                            )
+                                        } else if (abs(gapMs) <= 10L && dpPerSec >= 18f) {
+                                            val prevWidthDp = (prev.effectiveDurationMs / 1000f) * dpPerSec
+                                            val nextWidthDp = (next.effectiveDurationMs / 1000f) * dpPerSec
+                                            if (prevWidthDp >= 26f && nextWidthDp >= 26f) {
+                                                TimelineTransitionSeamConnector(
+                                                    clipId = next.id,
+                                                    seamCenterDp = ((next.timelineStartMs / 1000f) * dpPerSec).dp,
+                                                    currentType = next.transitionInType,
+                                                    currentDurationMs = next.transitionInDurationMs,
+                                                    isLocked = track.locked,
+                                                    primary = primary,
+                                                    onApplyTransition = { type, durMs, applyAll ->
+                                                        onSetClipTransition(next.id, type, durMs, applyAll)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
 
                                 EditorTrackType.AUDIO -> {
                                     val laneAudio = project.audioTracks
                                         .filter { it.trackId == track.id }
                                         .sortedBy { it.startOffsetMs }
-                                    laneAudio.forEach { audioClip ->
+                                    laneAudio.forEachIndexed { idx, audioClip ->
                                         val isBeingDragged = dragPreview?.itemId == audioClip.id
-                                        val startDp = ((audioClip.startOffsetMs / 1000f) * dpPerSec).dp
-                                        val widthDp = ((audioClip.trimmedDurationMs / 1000f) * dpPerSec).coerceAtLeast(22f).dp
+                                        val nextAudio = laneAudio.getOrNull(idx + 1)
+                                        val startDpVal = (audioClip.startOffsetMs / 1000f) * dpPerSec
+                                        val rawWidthDpVal = (audioClip.trimmedDurationMs / 1000f) * dpPerSec
+                                        val maxWidthBeforeNext = nextAudio?.let {
+                                            (((it.startOffsetMs - audioClip.startOffsetMs) / 1000f) * dpPerSec).coerceAtLeast(1f)
+                                        } ?: rawWidthDpVal
+                                        val startDp = startDpVal.dp
+                                        val widthDp = rawWidthDpVal.coerceAtMost(maxWidthBeforeNext).coerceAtLeast(2f).dp
                                         val isSelected = audioClip.id == activeAudioClipId
 
                                         TimelineAudioClipItem(
@@ -982,6 +1051,7 @@ fun KrypticEditorTimeline(
                                             pxPerMsProvider = { latestPxPerMs },
                                             isPinchingProvider = { pinchSessionActive },
                                             isSelected = isSelected,
+                                            isFadesSheetOpen = isFadesSheetOpen,
                                             isTrackLocked = track.locked,
                                             isTrackMuted = track.muted,
                                             isDraggingSource = isBeingDragged,
@@ -989,8 +1059,13 @@ fun KrypticEditorTimeline(
                                             primary = primary,
                                             tertiary = tertiary,
                                             surfaceHigh = surfaceHigh,
-                                            onSelect = { onSelectAudioClip(audioClip.id) },
+                                            onSelect = {
+                                                selectedGap = null
+                                                onSelectAudioClip(audioClip.id)
+                                            },
                                             onUnlink = { onUnlinkAudio(audioClip.id) },
+                                            onSetFades = { fIn, fOut -> onSetAudioFades(audioClip.id, fIn, fOut) },
+                                            onCommitFades = onCommitContinuousEdit,
                                             onLeftTrim = { deltaMs ->
                                                 onTrimAudioClipByDelta(audioClip.id, true, deltaMs)
                                             },
@@ -1064,16 +1139,47 @@ fun KrypticEditorTimeline(
                                             onDelete = { onDeleteAudioTrack(audioClip.id) }
                                         )
                                     }
+
+                                    // Empty gaps strictly between consecutive audio clips
+                                    for (i in 1 until laneAudio.size) {
+                                        val prev = laneAudio[i - 1]
+                                        val next = laneAudio[i]
+                                        val gapMs = next.startOffsetMs - prev.timelineEndMs
+                                        if (gapMs > 10L) {
+                                            val gapKey = TimelineGapKey(track.id, prev.timelineEndMs, next.startOffsetMs)
+                                            TimelineGapOverlay(
+                                                gapKey = gapKey,
+                                                startDp = ((prev.timelineEndMs / 1000f) * dpPerSec).dp,
+                                                widthDp = ((gapMs / 1000f) * dpPerSec).dp,
+                                                isSelected = selectedGap == gapKey,
+                                                isLocked = track.locked,
+                                                onSelectGap = {
+                                                    latestOnClearAllSelection()
+                                                    selectedGap = gapKey
+                                                },
+                                                onDismissGap = { if (selectedGap == gapKey) selectedGap = null },
+                                                onCloseGap = { rippleAll ->
+                                                    onCloseGap(track.id, prev.timelineEndMs, next.startOffsetMs, rippleAll)
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
 
                                 EditorTrackType.TEXT -> {
                                     val laneTexts = project.textOverlays
                                         .filter { it.trackId == track.id }
                                         .sortedBy { it.startMs }
-                                    laneTexts.forEach { ov ->
+                                    laneTexts.forEachIndexed { idx, ov ->
                                         val isBeingDragged = dragPreview?.itemId == ov.id
-                                        val startDp = ((ov.startMs / 1000f) * dpPerSec).dp
-                                        val widthDp = ((ov.durationMs / 1000f) * dpPerSec).coerceAtLeast(28f).dp
+                                        val nextOv = laneTexts.getOrNull(idx + 1)
+                                        val startDpVal = (ov.startMs / 1000f) * dpPerSec
+                                        val rawWidthDpVal = (ov.durationMs / 1000f) * dpPerSec
+                                        val maxWidthBeforeNext = nextOv?.let {
+                                            (((it.startMs - ov.startMs) / 1000f) * dpPerSec).coerceAtLeast(1f)
+                                        } ?: rawWidthDpVal
+                                        val startDp = startDpVal.dp
+                                        val widthDp = rawWidthDpVal.coerceAtMost(maxWidthBeforeNext).coerceAtLeast(2f).dp
                                         val isSelected = ov.id == activeTextId
 
                                         TimelineTextClipItem(
@@ -1088,7 +1194,10 @@ fun KrypticEditorTimeline(
                                             primary = primary,
                                             secondary = secondary,
                                             surfaceHigh = surfaceHigh,
-                                            onSelect = { onSelectText(ov.id) },
+                                            onSelect = {
+                                                selectedGap = null
+                                                onSelectText(ov.id)
+                                            },
                                             onLeftTrim = { deltaMs ->
                                                 onTrimTextByDelta(ov.id, true, deltaMs)
                                             },
@@ -1165,6 +1274,31 @@ fun KrypticEditorTimeline(
                                             },
                                             onDelete = { onDeleteText(ov.id) }
                                         )
+                                    }
+
+                                    // Empty gaps strictly between consecutive text clips
+                                    for (i in 1 until laneTexts.size) {
+                                        val prev = laneTexts[i - 1]
+                                        val next = laneTexts[i]
+                                        val gapMs = next.startMs - prev.endMs
+                                        if (gapMs > 10L) {
+                                            val gapKey = TimelineGapKey(track.id, prev.endMs, next.startMs)
+                                            TimelineGapOverlay(
+                                                gapKey = gapKey,
+                                                startDp = ((prev.endMs / 1000f) * dpPerSec).dp,
+                                                widthDp = ((gapMs / 1000f) * dpPerSec).dp,
+                                                isSelected = selectedGap == gapKey,
+                                                isLocked = track.locked,
+                                                onSelectGap = {
+                                                    latestOnClearAllSelection()
+                                                    selectedGap = gapKey
+                                                },
+                                                onDismissGap = { if (selectedGap == gapKey) selectedGap = null },
+                                                onCloseGap = { rippleAll ->
+                                                    onCloseGap(track.id, prev.endMs, next.startMs, rippleAll)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1397,11 +1531,9 @@ private fun Modifier.timelineClipBodyGestures(
                     totalDrag += delta
                     if (totalDrag.getDistance() > touchSlop) {
                         movedPastSlop = true
-                        if (!isTrackLockedProvider() && !change.isConsumed) {
+                        // Strict select-first drag: swiping an unselected clip always scrolls the timeline
+                        if (isSelectedProvider() && !isTrackLockedProvider() && !change.isConsumed) {
                             change.consume()
-                            if (!isSelectedProvider()) {
-                                onSelect()
-                            }
                             isDragging = true
                             onDragStart()
                             onDragMove(totalDrag)
@@ -1466,6 +1598,7 @@ private fun TimelineVideoClipItem(
     pxPerMsProvider: () -> Float,
     isPinchingProvider: () -> Boolean,
     isSelected: Boolean,
+    isFadesSheetOpen: Boolean,
     isTrackLocked: Boolean,
     isTrackMuted: Boolean,
     isDraggingSource: Boolean,
@@ -1477,6 +1610,8 @@ private fun TimelineVideoClipItem(
     surfaceHigh: Color,
     onSelect: () -> Unit,
     onUnlink: () -> Unit,
+    onSetFades: (Long, Long) -> Unit,
+    onCommitFades: () -> Unit,
     onLeftTrim: (deltaSourceMs: Long) -> Unit,
     onRightTrim: (deltaSourceMs: Long) -> Unit,
     onTrimEndSnap: (isLeft: Boolean) -> Unit,
@@ -1507,6 +1642,19 @@ private fun TimelineVideoClipItem(
 
     val handleHitWidth = if (widthDp >= 96.dp) 28.dp else if (widthDp >= 52.dp) 20.dp else 10.dp
     val handleVisualWidth = if (widthDp >= 64.dp) 18.dp else if (widthDp >= 40.dp) 12.dp else 7.dp
+    val cornerRadiusDp = when {
+        widthDp >= 36.dp -> 10.dp
+        widthDp >= 16.dp -> 5.dp
+        else -> 2.dp
+    }
+    val borderStrokeDp = when {
+        !isSelected -> if (widthDp >= 16.dp) 1.dp else 0.5.dp
+        widthDp >= 36.dp -> 2.5.dp
+        widthDp >= 16.dp -> 1.5.dp
+        else -> 1.dp
+    }
+    val showFadeHandles = isSelected && !isTrackLocked && (widthDp >= 100.dp || (isFadesSheetOpen && widthDp >= 44.dp))
+    val yieldTrimToFades = isSelected && isFadesSheetOpen && widthDp >= 44.dp
 
     Box(
         modifier = Modifier
@@ -1514,11 +1662,11 @@ private fun TimelineVideoClipItem(
             .width(widthDp)
             .fillMaxHeight()
             .alpha(if (isDraggingSource) 0.4f else 1f)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(cornerRadiusDp))
             .background(surfaceHigh)
             .then(
-                if (isSelected) Modifier.border(2.5.dp, primary, RoundedCornerShape(10.dp))
-                else Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                if (isSelected) Modifier.border(borderStrokeDp, primary, RoundedCornerShape(cornerRadiusDp))
+                else Modifier.border(borderStrokeDp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(cornerRadiusDp))
             )
             .testTag("timeline_clip_${clip.id}")
     ) {
@@ -1765,15 +1913,31 @@ private fun TimelineVideoClipItem(
             )
         }
 
-        // Enlarged Edge Trim Handles (only when selected & unlocked)
-        if (isSelected && !isTrackLocked && widthDp >= 32.dp) {
+        // Fade ramp curves + top-corner fade handles (top 30% zone, non-conflicting with trim bars)
+        TimelineFadeOverlayAndHandles(
+            itemId = clip.id,
+            widthDp = widthDp,
+            durationMs = clip.effectiveDurationMs,
+            fadeInMs = clip.fadeInMs,
+            fadeOutMs = clip.fadeOutMs,
+            accentColor = primary,
+            showHandles = showFadeHandles,
+            enlargeHandles = isFadesSheetOpen,
+            pxPerMsProvider = pxPerMsProvider,
+            onFadesChange = onSetFades,
+            onFadesCommit = onCommitFades
+        )
+
+        // Enlarged Edge Trim Handles (only when selected, unlocked, wide enough, and not yielded to Fades mode)
+        if (isSelected && !isTrackLocked && widthDp >= 36.dp && !yieldTrimToFades) {
             TrimHandleEdge(
                 isLeft = true,
                 hitWidth = handleHitWidth,
                 visualWidth = handleVisualWidth,
                 accentColor = primary,
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
+                    .align(Alignment.BottomStart)
+                    .fillMaxHeight(if (showFadeHandles) 0.68f else 1f)
                     .pointerInput(clip.id) {
                         detectHorizontalDragGestures(
                             onDragStart = { leftDragAccum = 0f },
@@ -1812,7 +1976,8 @@ private fun TimelineVideoClipItem(
                 visualWidth = handleVisualWidth,
                 accentColor = primary,
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
+                    .align(Alignment.BottomEnd)
+                    .fillMaxHeight(if (showFadeHandles) 0.68f else 1f)
                     .pointerInput(clip.id) {
                         detectHorizontalDragGestures(
                             onDragStart = { rightDragAccum = 0f },
@@ -1856,6 +2021,7 @@ private fun TimelineAudioClipItem(
     pxPerMsProvider: () -> Float,
     isPinchingProvider: () -> Boolean,
     isSelected: Boolean,
+    isFadesSheetOpen: Boolean,
     isTrackLocked: Boolean,
     isTrackMuted: Boolean,
     isDraggingSource: Boolean,
@@ -1865,6 +2031,8 @@ private fun TimelineAudioClipItem(
     surfaceHigh: Color,
     onSelect: () -> Unit,
     onUnlink: () -> Unit,
+    onSetFades: (Long, Long) -> Unit,
+    onCommitFades: () -> Unit,
     onLeftTrim: (deltaMs: Long) -> Unit,
     onRightTrim: (deltaMs: Long) -> Unit,
     onTrimCommit: (isLeft: Boolean) -> Unit,
@@ -1894,7 +2062,20 @@ private fun TimelineAudioClipItem(
 
     val handleHitWidth = if (widthDp >= 88.dp) 26.dp else if (widthDp >= 48.dp) 18.dp else 10.dp
     val handleVisualWidth = if (widthDp >= 60.dp) 16.dp else 10.dp
+    val cornerRadiusDp = when {
+        widthDp >= 36.dp -> 8.dp
+        widthDp >= 16.dp -> 4.dp
+        else -> 2.dp
+    }
+    val borderStrokeDp = when {
+        !isSelected -> if (widthDp >= 16.dp) 1.dp else 0.5.dp
+        widthDp >= 36.dp -> 2.5.dp
+        widthDp >= 16.dp -> 1.5.dp
+        else -> 1.dp
+    }
     val effectivelyMuted = audioClip.muted || isTrackMuted
+    val showFadeHandles = isSelected && !isTrackLocked && (widthDp >= 100.dp || (isFadesSheetOpen && widthDp >= 44.dp))
+    val yieldTrimToFades = isSelected && isFadesSheetOpen && widthDp >= 44.dp
 
     Box(
         modifier = Modifier
@@ -1902,14 +2083,14 @@ private fun TimelineAudioClipItem(
             .width(widthDp)
             .fillMaxHeight()
             .alpha(if (isDraggingSource) 0.4f else 1f)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(cornerRadiusDp))
             .background(
                 if (effectivelyMuted) surfaceHigh.copy(alpha = 0.55f)
                 else tertiary.copy(alpha = 0.16f)
             )
             .then(
-                if (isSelected) Modifier.border(2.5.dp, tertiary, RoundedCornerShape(8.dp))
-                else Modifier.border(1.dp, tertiary.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                if (isSelected) Modifier.border(borderStrokeDp, tertiary, RoundedCornerShape(cornerRadiusDp))
+                else Modifier.border(borderStrokeDp, tertiary.copy(alpha = 0.45f), RoundedCornerShape(cornerRadiusDp))
             )
             .testTag("timeline_audio_${audioClip.id}")
     ) {
@@ -2134,14 +2315,30 @@ private fun TimelineAudioClipItem(
             )
         }
 
-        if (isSelected && !isTrackLocked && widthDp >= 34.dp) {
+        // Fade ramp curves + top-corner fade handles on audio clips
+        TimelineFadeOverlayAndHandles(
+            itemId = audioClip.id,
+            widthDp = widthDp,
+            durationMs = audioClip.trimmedDurationMs,
+            fadeInMs = audioClip.fadeInMs,
+            fadeOutMs = audioClip.fadeOutMs,
+            accentColor = tertiary,
+            showHandles = showFadeHandles,
+            enlargeHandles = isFadesSheetOpen,
+            pxPerMsProvider = pxPerMsProvider,
+            onFadesChange = onSetFades,
+            onFadesCommit = onCommitFades
+        )
+
+        if (isSelected && !isTrackLocked && widthDp >= 36.dp && !yieldTrimToFades) {
             TrimHandleEdge(
                 isLeft = true,
                 hitWidth = handleHitWidth,
                 visualWidth = handleVisualWidth,
                 accentColor = tertiary,
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
+                    .align(Alignment.BottomStart)
+                    .fillMaxHeight(if (showFadeHandles) 0.68f else 1f)
                     .pointerInput(audioClip.id) {
                         detectHorizontalDragGestures(
                             onDragStart = { leftDragAccum = 0f },
@@ -2177,7 +2374,8 @@ private fun TimelineAudioClipItem(
                 visualWidth = handleVisualWidth,
                 accentColor = tertiary,
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
+                    .align(Alignment.BottomEnd)
+                    .fillMaxHeight(if (showFadeHandles) 0.68f else 1f)
                     .pointerInput(audioClip.id) {
                         detectHorizontalDragGestures(
                             onDragStart = { rightDragAccum = 0f },
@@ -2254,19 +2452,30 @@ private fun TimelineTextClipItem(
     val handleHitWidth = if (widthDp >= 78.dp) 22.dp else 14.dp
     val handleVisualWidth = if (widthDp >= 54.dp) 14.dp else 9.dp
 
+    val textCornerDp = when {
+        widthDp >= 36.dp -> 7.dp
+        widthDp >= 16.dp -> 4.dp
+        else -> 2.dp
+    }
+    val textBorderDp = when {
+        !isSelected -> if (widthDp >= 16.dp) 1.dp else 0.5.dp
+        widthDp >= 36.dp -> 2.dp
+        else -> 1.dp
+    }
+
     Box(
         modifier = Modifier
             .offset(x = startDp)
             .width(widthDp)
             .fillMaxHeight()
             .alpha(if (isDraggingSource) 0.4f else 1f)
-            .clip(RoundedCornerShape(7.dp))
+            .clip(RoundedCornerShape(textCornerDp))
             .background(
                 if (isSelected) secondary.copy(alpha = 0.24f) else surfaceHigh
             )
             .then(
-                if (isSelected) Modifier.border(2.dp, primary, RoundedCornerShape(7.dp))
-                else Modifier.border(1.dp, secondary.copy(alpha = 0.4f), RoundedCornerShape(7.dp))
+                if (isSelected) Modifier.border(textBorderDp, primary, RoundedCornerShape(textCornerDp))
+                else Modifier.border(textBorderDp, secondary.copy(alpha = 0.4f), RoundedCornerShape(textCornerDp))
             )
             .testTag("timeline_text_${overlay.id}")
     ) {

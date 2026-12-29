@@ -50,11 +50,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -170,6 +175,14 @@ object KrypticRoutes {
     const val RESULT = "result"
 
     val rootTabs = setOf(EXPLORER, EDITOR, DISMANTLE)
+}
+
+private enum class EditorExplorerPickMode {
+    NONE,
+    CLIPS,
+    AUDIO,
+    SUBTITLES,
+    EXPORT_FOLDER
 }
 
 private data class RootTabItem(
@@ -288,12 +301,17 @@ private fun KrypticApp(
     var pendingStartAfterPermission by remember { mutableStateOf(false) }
     var pendingDeleteIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingDriveTargetIds by remember { mutableStateOf<List<String>>(emptyList()) }
-    var pendingEditorClipPick by remember { mutableStateOf(false) }
+    var editorPickMode by remember { mutableStateOf(EditorExplorerPickMode.NONE) }
+    var reopenExportAfterFolderPick by remember { mutableStateOf(false) }
 
     fun navigateToRootTab(route: String) {
         if (currentRoute == route) return
         if (route == KrypticRoutes.EDITOR) {
-            pendingEditorClipPick = false
+            editorPickMode = EditorExplorerPickMode.NONE
+            if (reopenExportAfterFolderPick) {
+                reopenExportAfterFolderPick = false
+                editorViewModel.openExportSheet()
+            }
         }
         if (route == KrypticRoutes.EXPLORER) {
             explorerViewModel.refreshCurrentLocation()
@@ -309,18 +327,57 @@ private fun KrypticApp(
 
     fun sendMediaUrisToEditor(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        pendingEditorClipPick = false
+        editorPickMode = EditorExplorerPickMode.NONE
+        reopenExportAfterFolderPick = false
         explorerViewModel.openSubRoute(ExplorerSubRoute.None)
         editorViewModel.openOrAddClips(uris)
         navigateToRootTab(KrypticRoutes.EDITOR)
     }
 
-    fun openExploreForEditorClipPick() {
-        pendingEditorClipPick = true
-        if (explorerHasFullAccess) {
-            explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.VIDEOS))
-        } else {
-            explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+    fun openExplorerForEditorPick(mode: EditorExplorerPickMode) {
+        editorPickMode = mode
+        when (mode) {
+            EditorExplorerPickMode.CLIPS -> {
+                if (explorerHasFullAccess) {
+                    explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.VIDEOS))
+                } else {
+                    explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                }
+            }
+            EditorExplorerPickMode.AUDIO -> {
+                if (explorerHasFullAccess) {
+                    explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.AUDIO))
+                } else {
+                    explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                }
+            }
+            EditorExplorerPickMode.SUBTITLES -> {
+                if (explorerHasFullAccess) {
+                    explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.DOCUMENTS))
+                } else {
+                    explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                }
+            }
+            EditorExplorerPickMode.EXPORT_FOLDER -> {
+                reopenExportAfterFolderPick = true
+                editorViewModel.dismissExportSheet()
+                explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                if (explorerHasFullAccess) {
+                    val savedPath = editorState.exportSettings.exportFolderPath
+                    val targetDir = when {
+                        !savedPath.isNullOrBlank() && java.io.File(savedPath).isDirectory -> savedPath
+                        else -> {
+                            val moviesDir = android.os.Environment.getExternalStoragePublicDirectory(
+                                android.os.Environment.DIRECTORY_MOVIES
+                            )
+                            val krypticDir = java.io.File(moviesDir, "Kryptic Files")
+                            if (krypticDir.isDirectory) krypticDir.absolutePath else moviesDir.absolutePath
+                        }
+                    }
+                    explorerViewModel.openDirectPath(targetDir)
+                }
+            }
+            EditorExplorerPickMode.NONE -> return
         }
         navigateToRootTab(KrypticRoutes.EXPLORER)
     }
@@ -869,9 +926,34 @@ private fun KrypticApp(
                         explorerViewModel.openSubfolder(item)
                         return
                     }
-                    if (pendingEditorClipPick && (item.isVideo || item.isImage)) {
-                        sendMediaUrisToEditor(listOf(item.uri))
-                        return
+                    when (editorPickMode) {
+                        EditorExplorerPickMode.CLIPS -> {
+                            if (item.isVideo || item.isImage) {
+                                sendMediaUrisToEditor(listOf(item.uri))
+                                return
+                            }
+                        }
+                        EditorExplorerPickMode.AUDIO -> {
+                            if (item.fileType == ExplorerFileType.AUDIO) {
+                                editorPickMode = EditorExplorerPickMode.NONE
+                                explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                                editorViewModel.addAudioTrack(item.uri)
+                                navigateToRootTab(KrypticRoutes.EDITOR)
+                                return
+                            }
+                        }
+                        EditorExplorerPickMode.SUBTITLES -> {
+                            val ext = item.name.substringAfterLast('.', "").lowercase()
+                            if (ext == "srt" || ext == "vtt") {
+                                editorPickMode = EditorExplorerPickMode.NONE
+                                explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                                editorViewModel.importSrt(item.uri)
+                                navigateToRootTab(KrypticRoutes.EDITOR)
+                                return
+                            }
+                        }
+                        EditorExplorerPickMode.EXPORT_FOLDER,
+                        EditorExplorerPickMode.NONE -> Unit
                     }
                     explorerViewModel.recordRecentOpen(item)
                     if (!explorerOpenInternally) {
@@ -1019,7 +1101,29 @@ private fun KrypticApp(
                 }
 
                 Column(modifier = Modifier.fillMaxSize()) {
-                    AnimatedVisibility(visible = pendingEditorClipPick) {
+                    AnimatedVisibility(visible = editorPickMode != EditorExplorerPickMode.NONE) {
+                        val activeDirectPath = (explorerState.location as? ExplorerLocation.DirectFolder)?.currentPath
+                        val bannerIcon = when (editorPickMode) {
+                            EditorExplorerPickMode.CLIPS -> Icons.Rounded.MovieCreation
+                            EditorExplorerPickMode.AUDIO -> Icons.Rounded.AudioFile
+                            EditorExplorerPickMode.SUBTITLES -> Icons.Rounded.Subtitles
+                            EditorExplorerPickMode.EXPORT_FOLDER -> Icons.Rounded.FolderOpen
+                            EditorExplorerPickMode.NONE -> Icons.Rounded.MovieCreation
+                        }
+                        val bannerTitle = when (editorPickMode) {
+                            EditorExplorerPickMode.CLIPS -> "Select clips for Video Editor"
+                            EditorExplorerPickMode.AUDIO -> "Select audio for Video Editor"
+                            EditorExplorerPickMode.SUBTITLES -> "Select subtitles (.srt / .vtt)"
+                            EditorExplorerPickMode.EXPORT_FOLDER -> "Choose folder for video exports"
+                            EditorExplorerPickMode.NONE -> ""
+                        }
+                        val bannerSubtitle = when (editorPickMode) {
+                            EditorExplorerPickMode.CLIPS -> "Tap any video/photo to add, or long-press for multi-select"
+                            EditorExplorerPickMode.AUDIO -> "Tap any audio file to add it to the timeline"
+                            EditorExplorerPickMode.SUBTITLES -> "Tap any .srt or .vtt file to import captions"
+                            EditorExplorerPickMode.EXPORT_FOLDER -> activeDirectPath ?: "Open a folder below, then tap Use this folder"
+                            EditorExplorerPickMode.NONE -> ""
+                        }
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             shape = RoundedCornerShape(14.dp),
@@ -1042,74 +1146,176 @@ private fun KrypticApp(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.MovieCreation,
+                                        imageVector = bannerIcon,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Select clips for Video Editor",
+                                            text = bannerTitle,
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "Tap any video/photo to add, or long-press for multi-select",
+                                            text = bannerSubtitle,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    IconButton(onClick = { pendingEditorClipPick = false }) {
+                                    IconButton(
+                                        onClick = {
+                                            val wasExportFolder = editorPickMode == EditorExplorerPickMode.EXPORT_FOLDER
+                                            editorPickMode = EditorExplorerPickMode.NONE
+                                            if (wasExportFolder) {
+                                                navigateToRootTab(KrypticRoutes.EDITOR)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("editor_explorer_pick_cancel")
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Cancel clip selection",
+                                            contentDescription = "Cancel editor selection",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (explorerHasFullAccess) {
-                                        FilterChip(
-                                            selected = (explorerSubRoute as? ExplorerSubRoute.Category)?.category == ExplorerCategory.VIDEOS,
+                                if (editorPickMode == EditorExplorerPickMode.EXPORT_FOLDER) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            enabled = !activeDirectPath.isNullOrBlank(),
                                             onClick = {
-                                                explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.VIDEOS))
+                                                val chosen = activeDirectPath ?: return@Button
+                                                editorViewModel.updateExportSettings {
+                                                    it.copy(exportFolderPath = chosen)
+                                                }
+                                                editorPickMode = EditorExplorerPickMode.NONE
+                                                navigateToRootTab(KrypticRoutes.EDITOR)
                                             },
-                                            label = { Text("Videos") }
-                                        )
-                                        FilterChip(
-                                            selected = (explorerSubRoute as? ExplorerSubRoute.Category)?.category == ExplorerCategory.IMAGES,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("editor_use_export_folder_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Use this folder")
+                                        }
+                                        TextButton(
                                             onClick = {
-                                                explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.IMAGES))
+                                                editorViewModel.updateExportSettings {
+                                                    it.copy(exportFolderPath = null)
+                                                }
+                                                editorPickMode = EditorExplorerPickMode.NONE
+                                                navigateToRootTab(KrypticRoutes.EDITOR)
                                             },
-                                            label = { Text("Photos") }
-                                        )
+                                            modifier = Modifier.testTag("editor_reset_export_folder_button")
+                                        ) {
+                                            Text("Default")
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (explorerHasFullAccess) {
+                                            when (editorPickMode) {
+                                                EditorExplorerPickMode.CLIPS -> {
+                                                    FilterChip(
+                                                        selected = (explorerSubRoute as? ExplorerSubRoute.Category)?.category == ExplorerCategory.VIDEOS,
+                                                        onClick = {
+                                                            explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.VIDEOS))
+                                                        },
+                                                        label = { Text("Videos") }
+                                                    )
+                                                    FilterChip(
+                                                        selected = (explorerSubRoute as? ExplorerSubRoute.Category)?.category == ExplorerCategory.IMAGES,
+                                                        onClick = {
+                                                            explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.IMAGES))
+                                                        },
+                                                        label = { Text("Photos") }
+                                                    )
+                                                    FilterChip(
+                                                        selected = explorerSubRoute == ExplorerSubRoute.None,
+                                                        onClick = {
+                                                            explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                                                        },
+                                                        label = { Text("Folders") }
+                                                    )
+                                                }
+                                                EditorExplorerPickMode.AUDIO -> {
+                                                    FilterChip(
+                                                        selected = (explorerSubRoute as? ExplorerSubRoute.Category)?.category == ExplorerCategory.AUDIO,
+                                                        onClick = {
+                                                            explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.AUDIO))
+                                                        },
+                                                        label = { Text("Audio") }
+                                                    )
+                                                    FilterChip(
+                                                        selected = explorerSubRoute == ExplorerSubRoute.None,
+                                                        onClick = {
+                                                            explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                                                        },
+                                                        label = { Text("Folders") }
+                                                    )
+                                                }
+                                                EditorExplorerPickMode.SUBTITLES -> {
+                                                    FilterChip(
+                                                        selected = (explorerSubRoute as? ExplorerSubRoute.Category)?.category == ExplorerCategory.DOCUMENTS,
+                                                        onClick = {
+                                                            explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.DOCUMENTS))
+                                                        },
+                                                        label = { Text("Docs") }
+                                                    )
+                                                    FilterChip(
+                                                        selected = explorerSubRoute == ExplorerSubRoute.None,
+                                                        onClick = {
+                                                            explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                                                        },
+                                                        label = { Text("Folders") }
+                                                    )
+                                                }
+                                                else -> Unit
+                                            }
+                                        }
                                         FilterChip(
-                                            selected = explorerSubRoute == ExplorerSubRoute.None,
+                                            selected = false,
                                             onClick = {
-                                                explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                                                when (editorPickMode) {
+                                                    EditorExplorerPickMode.CLIPS -> {
+                                                        editorPickerLauncher.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                                        )
+                                                    }
+                                                    EditorExplorerPickMode.AUDIO -> {
+                                                        editorAudioPickerLauncher.launch(arrayOf("audio/*"))
+                                                    }
+                                                    EditorExplorerPickMode.SUBTITLES -> {
+                                                        editorSrtPickerLauncher.launch(
+                                                            arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")
+                                                        )
+                                                    }
+                                                    else -> Unit
+                                                }
                                             },
-                                            label = { Text("Folders") }
+                                            label = { Text("Device Picker") }
                                         )
                                     }
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = {
-                                            editorPickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                            )
-                                        },
-                                        label = { Text("Device Picker") }
-                                    )
                                 }
                             }
                         }
@@ -1732,17 +1938,17 @@ private fun KrypticApp(
                     filmstrips = editorFilmstrips,
                     waveforms = editorWaveforms,
                     draftThumbnails = editorDraftThumbnails,
-                    onPickClips = ::openExploreForEditorClipPick,
+                    onPickClips = { openExplorerForEditorPick(EditorExplorerPickMode.CLIPS) },
                     onPickAudioTrack = {
                         if (explorerHasFullAccess) {
-                            showEditorAudioPicker = true
+                            openExplorerForEditorPick(EditorExplorerPickMode.AUDIO)
                         } else {
                             editorAudioPickerLauncher.launch(arrayOf("audio/*"))
                         }
                     },
                     onPickSrt = {
                         if (explorerHasFullAccess) {
-                            showEditorSrtPicker = true
+                            openExplorerForEditorPick(EditorExplorerPickMode.SUBTITLES)
                         } else {
                             editorSrtPickerLauncher.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*"))
                         }
@@ -1844,7 +2050,21 @@ private fun KrypticApp(
                     onSendToDismantle = { uri ->
                         editorViewModel.dismissExportSheet()
                         viewModel.onVideosPicked(listOf(uri), append = false)
-                    }
+                    },
+                    onSetAudioSpeed = editorViewModel::setAudioSpeed,
+                    onSetClipFadesById = { id, fIn, fOut -> editorViewModel.setClipFadesById(id, fIn, fOut, false) },
+                    onSetAudioFadesById = { id, fIn, fOut -> editorViewModel.setAudioFadesById(id, fIn, fOut, false) },
+                    onCloseGap = editorViewModel::closeGap,
+                    onSetClipTransition = editorViewModel::setClipTransition,
+                    onResetClipSpeed = editorViewModel::resetActiveClipSpeed,
+                    onResetClipColor = editorViewModel::resetActiveClipColor,
+                    onResetClipAudio = editorViewModel::resetActiveClipAudio,
+                    onResetClipFades = editorViewModel::resetActiveClipFades,
+                    onResetAudioSpeed = editorViewModel::resetActiveAudioSpeed,
+                    onResetAudioVolume = editorViewModel::resetActiveAudioVolume,
+                    onResetAudioFades = editorViewModel::resetActiveAudioFades,
+                    onResetTextStyle = editorViewModel::resetActiveTextStyle,
+                    onChooseExportFolder = { openExplorerForEditorPick(EditorExplorerPickMode.EXPORT_FOLDER) }
                 )
             }
 

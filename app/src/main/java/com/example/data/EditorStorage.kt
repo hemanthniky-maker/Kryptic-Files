@@ -17,6 +17,7 @@ import com.example.model.EditorProject
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorTrack
 import com.example.model.EditorTrackType
+import com.example.model.EditorTransitionType
 import com.example.model.HslBandShift
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -490,6 +491,8 @@ object EditorStorage {
                         })
                         put("presetName", c.colorGrade.presetName)
                     })
+                    put("transitionInType", c.transitionInType.name)
+                    put("transitionInDurationMs", c.transitionInDurationMs)
                 })
             }
         })
@@ -506,6 +509,7 @@ object EditorStorage {
                     put("scale", t.scale.toDouble())
                     put("rotationDeg", t.rotationDeg.toDouble())
                     put("fontSizeSp", t.fontSizeSp.toDouble())
+                    put("fontKey", t.fontKey)
                     put("colorHex", t.colorHex)
                     put("hasBackgroundPill", t.hasBackgroundPill)
                     put("pillColorHex", t.pillColorHex)
@@ -605,6 +609,10 @@ object EditorStorage {
                     hasDetachedAudio = c.optBoolean("hasDetachedAudio", false),
                     isReversed = hasRev,
                     reversedCachePath = if (hasRev) revPath else null,
+                    transitionInType = runCatching {
+                        EditorTransitionType.valueOf(c.optString("transitionInType", EditorTransitionType.NONE.name))
+                    }.getOrDefault(EditorTransitionType.NONE),
+                    transitionInDurationMs = c.optLong("transitionInDurationMs", 500L),
                     colorGrade = if (g != null) {
                         val bandsArr = g.optJSONArray("hslBands")
                         val decodedBands = List(HslBandShift.BAND_COUNT) { idx ->
@@ -653,6 +661,7 @@ object EditorStorage {
                     scale = t.optDouble("scale", 1.0).toFloat(),
                     rotationDeg = t.optDouble("rotationDeg", 0.0).toFloat(),
                     fontSizeSp = t.optDouble("fontSizeSp", 22.0).toFloat(),
+                    fontKey = t.optString("fontKey", "nunito_sans").ifBlank { "nunito_sans" },
                     colorHex = t.optLong("colorHex", 0xFFFFFFFFL),
                     hasBackgroundPill = t.optBoolean("hasBackgroundPill", true),
                     pillColorHex = t.optLong("pillColorHex", 0xFF08080AL),
