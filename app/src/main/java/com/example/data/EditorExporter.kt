@@ -16,6 +16,7 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.ReturnCode
 import com.example.R
+import com.example.explorer.storage.DirectSaveHelper
 import com.example.model.EditorClip
 import com.example.model.EditorExportSettings
 import com.example.model.EditorProject
@@ -42,6 +43,7 @@ object EditorExporter {
         val cancelled: Boolean,
         val outputUri: Uri? = null,
         val displayName: String = "",
+        val destinationLabel: String = "Movies/Kryptic Files",
         val errorMessage: String? = null
     )
 
@@ -68,7 +70,7 @@ object EditorExporter {
             onProgress(0.02f, "Initializing render engine…")
             MediaProcessor.ensureEngineInitialized()
 
-            val (outW, outH) = computeOutputDimensions(project, settings)
+            val (outW, outH) = estimateOutputDimensions(project, settings)
             val totalDurationMs = project.totalDurationMs.coerceAtLeast(200L)
             val targetFps = settings.fps.value
 
@@ -102,7 +104,7 @@ object EditorExporter {
             // Fallback to software libx264 if hardware MediaCodec rejects the graph
             if (!run.succeeded && !run.cancelled && useHw) {
                 runCatching { tempOutputFile.delete() }
-                onProgress(0.10f, "Retrying encoding…")
+                onProgress(0.10f, "Retrying with software encoder…")
                 run = executeRenderAttempt(
                     project = project,
                     settings = settings,
@@ -115,7 +117,7 @@ object EditorExporter {
                     useHardwareEncoder = false,
                     onSessionCreated = onSessionCreated,
                     onProgress = { pct ->
-                        onProgress(0.10f + pct * 0.83f, "Rendering…")
+                        onProgress(0.10f + pct * 0.83f, "Rendering timeline…")
                     }
                 )
             }
@@ -131,7 +133,16 @@ object EditorExporter {
                 )
             }
 
-            onProgress(0.95f, "Saving to Movies/Kryptic Files…")
+            val customDir = settings.exportFolderPath
+                ?.let { File(it) }
+                ?.takeIf { it.exists() && it.isDirectory && it.canWrite() }
+            val destLabel = if (customDir != null) {
+                DirectSaveHelper.displayFolderName(customDir)
+            } else {
+                "Movies/Kryptic Files"
+            }
+
+            onProgress(0.95f, "Saving to $destLabel…")
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val safeTitle = project.title
                 .replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -139,14 +150,19 @@ object EditorExporter {
                 .take(36)
                 .ifBlank { "kryptic_edit" }
             val exportName = "${safeTitle}_${stamp}.mp4"
-            val outputUri = FileHelper.exportToMediaStore(context, tempOutputFile, exportName)
+            val outputUri = if (customDir != null) {
+                FileHelper.exportToCustomFolder(context, tempOutputFile, customDir, exportName)
+            } else {
+                FileHelper.exportToMediaStore(context, tempOutputFile, exportName)
+            }
 
             onProgress(1f, "Export complete")
             ExportResult(
                 succeeded = true,
                 cancelled = false,
                 outputUri = outputUri,
-                displayName = exportName
+                displayName = exportName,
+                destinationLabel = destLabel
             )
         } catch (t: Throwable) {
             ExportResult(
@@ -167,20 +183,18 @@ object EditorExporter {
         }
     }
 
-    private fun computeOutputDimensions(
+    fun estimateOutputDimensions(
         project: EditorProject,
         settings: EditorExportSettings
     ): Pair<Int, Int> {
-        val first = project.clips.first()
+        val first = project.clips.firstOrNull() ?: return 1080 to 1920
         val rotated = first.rotationDeg % 180 != 0
         val srcW = (if (rotated) first.height else first.width).coerceAtLeast(320)
         val srcH = (if (rotated) first.width else first.height).coerceAtLeast(320)
         val targetRatio = project.aspectRatio.ratio ?: (srcW.toFloat() / srcH.toFloat())
 
         val sourceShort = minOf(srcW, srcH)
-        val shortSide = settings.resolution.maxShortSide?.let { target ->
-            minOf(target, max(sourceShort, 720))
-        } ?: minOf(sourceShort, 2160)
+        val shortSide = settings.resolution.maxShortSide ?: minOf(sourceShort, 2160)
 
         val rawW: Int
         val rawH: Int
@@ -322,7 +336,10 @@ object EditorExporter {
 
         val filterParts = mutableListOf<String>()
         val concatInputs = StringBuilder()
-        val normalizeFps = targetFps ?: if (clipCount > 1) 30 else null
+        val maxClipFps = project.clips.maxOfOrNull { it.fps } ?: 30f
+        val normalizeFps = targetFps ?: if (clipCount > 1) {
+            if (maxClipFps >= 50f) 60 else 30
+        } else null
 
         project.clips.forEachIndexed { i, clip ->
             val vLabel = "v$i"
@@ -347,17 +364,19 @@ object EditorExporter {
             baseALabel = "acat"
         }
 
-        // Composite PNG text overlays with FFmpeg's built-in overlay filter (no freetype needed)
+        // Composite PNG text overlays cleanly within clamped project span
         overlaySpecs.forEachIndexed { idx, (overlay, _) ->
             val inputIdx = overlayInputStartIdx + idx
             val nextLabel = "vov$idx"
-            val startSec = fmtSec(overlay.startMs.coerceAtLeast(0L))
-            val endSec = fmtSec(overlay.endMs.coerceAtLeast(overlay.startMs + 100L))
+            val clampedStart = overlay.startMs.coerceIn(0L, (totalDurationMs - 100L).coerceAtLeast(0L))
+            val clampedEnd = overlay.endMs.coerceIn(clampedStart + 100L, totalDurationMs)
+            val startSec = fmtSec(clampedStart)
+            val endSec = fmtSec(clampedEnd)
             filterParts += "[$currentVLabel][$inputIdx:v]overlay=0:0:enable='between(t,$startSec,$endSec)'[$nextLabel]"
             currentVLabel = nextLabel
         }
 
-        // Mix extra audio tracks on top of base clip audio
+        // Mix extra audio tracks on top of base clip audio (normalize stereo BEFORE adelay so mono tracks never misalign)
         val finalALabel: String
         if (activeAudioTracks.isEmpty()) {
             finalALabel = baseALabel
@@ -366,12 +385,13 @@ object EditorExporter {
             activeAudioTracks.forEachIndexed { idx, track ->
                 val inputIdx = audioInputStartIdx + idx
                 val trLabel = "atr$idx"
-                val delayMs = track.startOffsetMs.coerceAtLeast(0L)
+                val delayMs = track.startOffsetMs.coerceIn(0L, (totalDurationMs - 100L).coerceAtLeast(0L))
                 val vol = fmtFloat(track.volume.coerceIn(0f, 2f))
-                filterParts += "[$inputIdx:a]adelay=$delayMs|$delayMs,volume=$vol,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[$trLabel]"
+                filterParts += "[$inputIdx:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,adelay=$delayMs|$delayMs,volume=$vol[$trLabel]"
                 mixRefs += "[$trLabel]"
             }
-            filterParts += "${mixRefs.joinToString("")}amix=inputs=${mixRefs.size}:duration=first:dropout_transition=2:normalize=0[aout]"
+            val totalDurSec = fmtSec(totalDurationMs)
+            filterParts += "${mixRefs.joinToString("")}amix=inputs=${mixRefs.size}:duration=first:dropout_transition=0:normalize=0,atrim=0:$totalDurSec,asetpts=PTS-STARTPTS[aout]"
             finalALabel = "aout"
         }
 
@@ -381,7 +401,7 @@ object EditorExporter {
             "-map", "[$finalALabel]"
         )
 
-        if (settings.stripMetadataViaDismantle) {
+        if (settings.stripMetadata) {
             args += listOf(
                 "-map_metadata", "-1",
                 "-map_chapters", "-1",
@@ -391,7 +411,7 @@ object EditorExporter {
 
         if (useHardwareEncoder) {
             val pixels = outW.toLong() * outH.toLong()
-            val fpsVal = targetFps ?: 30
+            val fpsVal = normalizeFps ?: maxClipFps.roundToInt().coerceIn(24, 60)
             val estBps = ((pixels * fpsVal * 0.12).roundToLong()).coerceIn(3_000_000L, 28_000_000L)
             args += listOf(
                 "-c:v", "h264_mediacodec",
@@ -487,10 +507,10 @@ object EditorExporter {
         if (clip.flipH) steps += "hflip"
         if (clip.flipV) steps += "vflip"
 
-        // Speed
+        // Speed (always subtract STARTPTS so -ss seeks never shift fade/concat timestamps)
         val speed = clip.speed.coerceIn(0.25f, 4f)
         if (kotlin.math.abs(speed - 1f) > 0.01f) {
-            steps += "setpts=PTS/${fmtFloat(speed)}"
+            steps += "setpts=(PTS-STARTPTS)/${fmtFloat(speed)}"
         } else {
             steps += "setpts=PTS-STARTPTS"
         }

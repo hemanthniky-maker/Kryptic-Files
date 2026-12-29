@@ -254,6 +254,7 @@ private fun KrypticApp(
     val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
     val editorFilmstrips by editorViewModel.filmstrips.collectAsStateWithLifecycle()
     val editorWaveforms by editorViewModel.waveforms.collectAsStateWithLifecycle()
+    val editorDraftThumbnails by editorViewModel.draftThumbnails.collectAsStateWithLifecycle()
     val editorEvent by editorViewModel.event.collectAsStateWithLifecycle()
 
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -339,7 +340,17 @@ private fun KrypticApp(
         }
     }
 
-    // Editor extra audio track picker (in-app browser)
+    // Zero-permission system audio fallback when All Files Access isn't granted
+    val editorAudioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            editorViewModel.addAudioTrack(uri)
+        }
+    }
+
+    // Editor in-app clip & audio pickers
+    var showEditorClipPicker by remember { mutableStateOf(false) }
     var showEditorAudioPicker by remember { mutableStateOf(false) }
 
     val driveAuthLauncher = rememberLauncherForActivityResult(
@@ -593,7 +604,12 @@ private fun KrypticApp(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = if (isEditorActiveWorkspace) Modifier.padding(bottom = 64.dp) else Modifier
+            )
+        },
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
@@ -1550,19 +1566,30 @@ private fun KrypticApp(
                     uiState = editorState,
                     filmstrips = editorFilmstrips,
                     waveforms = editorWaveforms,
+                    draftThumbnails = editorDraftThumbnails,
                     onPickClips = {
-                        editorPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                        )
+                        if (explorerHasFullAccess) {
+                            showEditorClipPicker = true
+                        } else {
+                            editorPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        }
                     },
                     onPickAudioTrack = {
-                        showEditorAudioPicker = true
+                        if (explorerHasFullAccess) {
+                            showEditorAudioPicker = true
+                        } else {
+                            editorAudioPickerLauncher.launch(arrayOf("audio/*"))
+                        }
                     },
                     onOpenDraft = editorViewModel::openDraft,
                     onDeleteDraft = editorViewModel::deleteDraft,
                     onSaveDraft = { editorViewModel.saveDraft(showToast = true) },
-                    onCloseProject = editorViewModel::closeProject,
+                    onSaveAndCloseProject = editorViewModel::saveAndCloseProject,
+                    onDiscardAndCloseProject = editorViewModel::discardAndCloseProject,
                     onRenameProject = editorViewModel::renameProject,
+                    onCommitContinuousEdit = editorViewModel::commitContinuousEdit,
                     onUndo = editorViewModel::undo,
                     onRedo = editorViewModel::redo,
                     onSelectClip = editorViewModel::selectClip,
@@ -1574,27 +1601,28 @@ private fun KrypticApp(
                     onSetPlaying = editorViewModel::setPlaying,
                     onTogglePreviewMuted = editorViewModel::togglePreviewMuted,
                     onSetZoom = editorViewModel::setTimelineZoom,
-                    onTrimClip = editorViewModel::trimClipById,
+                    onTrimClip = { id, start, end -> editorViewModel.trimClipById(id, start, end, false) },
                     onTrimActive = { start, end -> editorViewModel.trimActiveClip(start, end, false) },
                     onSplit = editorViewModel::splitAtPlayhead,
                     onDuplicate = editorViewModel::duplicateActiveClip,
                     onDeleteClip = editorViewModel::deleteActiveClip,
                     onMoveClip = editorViewModel::moveActiveClip,
                     onSetSpeed = editorViewModel::setClipSpeed,
-                    onSetFades = editorViewModel::setClipFades,
+                    onSetFades = { fIn, fOut -> editorViewModel.setClipFades(fIn, fOut, false) },
                     onApplyPreset = editorViewModel::applyColorPreset,
                     onUpdateGrade = { fn -> editorViewModel.updateActiveColorGrade(fn, false) },
                     onSetAspectRatio = editorViewModel::setAspectRatio,
                     onRotate90 = editorViewModel::rotateActiveClip90,
                     onFlipH = editorViewModel::toggleActiveFlipH,
                     onFlipV = editorViewModel::toggleActiveFlipV,
-                    onSetOpacity = editorViewModel::setActiveOpacity,
+                    onSetOpacity = { op -> editorViewModel.setActiveOpacity(op, false) },
                     onAddText = editorViewModel::addTextOverlay,
-                    onUpdateText = { id, fn -> editorViewModel.updateTextOverlay(id, false, fn) },
+                    onUpdateText = editorViewModel::updateTextOverlay,
                     onDeleteText = editorViewModel::deleteTextOverlay,
-                    onSetClipVolume = editorViewModel::setClipVolume,
+                    onSetClipVolume = { vol -> editorViewModel.setClipVolume(vol, false) },
                     onToggleClipMute = editorViewModel::toggleClipMuted,
                     onUpdateAudioTrack = editorViewModel::updateAudioTrack,
+                    onToggleAudioTrackMute = editorViewModel::toggleAudioTrackMuted,
                     onDeleteAudioTrack = editorViewModel::deleteAudioTrack,
                     onOpenExportSheet = editorViewModel::openExportSheet,
                     onDismissExportSheet = editorViewModel::dismissExportSheet,
@@ -1690,6 +1718,21 @@ private fun KrypticApp(
                     onCleanAnother = viewModel::resetToHome
                 )
             }
+        }
+
+        if (showEditorClipPicker) {
+            InAppFilePickerDialog(
+                title = "Select video clips",
+                allowMultiple = true,
+                allowedExtensions = setOf("mp4", "mov", "m4v", "mkv", "webm", "3gp"),
+                onDismiss = { showEditorClipPicker = false },
+                onConfirmFiles = { files ->
+                    showEditorClipPicker = false
+                    if (files.isNotEmpty()) {
+                        editorViewModel.openOrAddClips(files.map { Uri.fromFile(it) })
+                    }
+                }
+            )
         }
 
         if (showEditorAudioPicker) {

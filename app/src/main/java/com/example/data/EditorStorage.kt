@@ -66,10 +66,89 @@ object EditorStorage {
             }.getOrNull()
         }
 
-    suspend fun deleteDraft(context: Context, draftId: String): Unit =
-        withContext(Dispatchers.IO) {
-            runCatching { File(draftsDir(context), "$draftId.json").delete() }
+    suspend fun deleteDraft(
+        context: Context,
+        draftId: String,
+        activeProject: EditorProject? = null
+    ): Unit = withContext(Dispatchers.IO) {
+        val targetFile = File(draftsDir(context), "$draftId.json")
+        val targetPaths = runCatching {
+            if (targetFile.exists()) {
+                collectProjectMediaPaths(decodeProject(JSONObject(targetFile.readText())))
+            } else emptySet()
+        }.getOrDefault(emptySet())
+
+        runCatching { targetFile.delete() }
+
+        if (targetPaths.isNotEmpty()) {
+            val stillReferenced = collectAllReferencedMediaPaths(context, activeProject)
+            val editorClipsCache = File(context.cacheDir, "editor_clips").absolutePath
+            val legacyKrypticCache = File(context.cacheDir, "kryptic").absolutePath
+            val audioCache = File(context.cacheDir, "editor_audio").absolutePath
+            targetPaths.filter { path ->
+                path !in stillReferenced &&
+                    (path.startsWith(editorClipsCache) || path.startsWith(legacyKrypticCache) || path.startsWith(audioCache))
+            }.forEach { orphanPath ->
+                runCatching { File(orphanPath).delete() }
+            }
         }
+    }
+
+    suspend fun cleanupOrphanEditorCache(
+        context: Context,
+        activeProject: EditorProject? = null
+    ): Unit = withContext(Dispatchers.IO) {
+        val referenced = collectAllReferencedMediaPaths(context, activeProject)
+        listOf("editor_clips", "editor_audio").forEach { subDir ->
+            val dir = File(context.cacheDir, subDir)
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.absolutePath !in referenced) {
+                        runCatching { f.delete() }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun collectProjectMediaPaths(project: EditorProject): Set<String> =
+        (project.clips.map { it.cachePath } + project.audioTracks.map { it.cachePath }).toSet()
+
+    private fun collectAllReferencedMediaPaths(
+        context: Context,
+        activeProject: EditorProject?
+    ): Set<String> {
+        val paths = mutableSetOf<String>()
+        if (activeProject != null) {
+            paths += collectProjectMediaPaths(activeProject)
+        }
+        draftsDir(context).listFiles { f -> f.extension == "json" }.orEmpty().forEach { file ->
+            runCatching {
+                val p = decodeProject(JSONObject(file.readText()))
+                paths += collectProjectMediaPaths(p)
+            }
+        }
+        return paths
+    }
+
+    suspend fun extractDraftThumbnail(videoPath: String?): Bitmap? = withContext(Dispatchers.IO) {
+        if (videoPath.isNullOrBlank()) return@withContext null
+        val file = File(videoPath)
+        if (!file.exists()) return@withContext null
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(videoPath)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
+            } else {
+                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
 
     /**
      * Extracts real evenly-spaced frame thumbnails from the video file for the timeline filmstrip.
@@ -110,7 +189,8 @@ object EditorStorage {
      */
     suspend fun extractWaveformPeaks(
         filePath: String,
-        bucketCount: Int = 56
+        bucketCount: Int = 56,
+        fallbackDurationMs: Long = 0L
     ): List<Float> = withContext(Dispatchers.IO) {
         val file = File(filePath)
         if (!file.exists() || bucketCount <= 0) return@withContext emptyList()
@@ -132,9 +212,11 @@ object EditorStorage {
             if (audioTrackIndex < 0 || format == null) return@withContext emptyList()
             extractor.selectTrack(audioTrackIndex)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return@withContext emptyList()
-            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                format.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(1L)
-            } else 1L
+            val formatDurationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                format.getLong(MediaFormat.KEY_DURATION)
+            } else 0L
+            val durationUs = max(formatDurationUs, fallbackDurationMs.coerceAtLeast(0L) * 1000L)
+                .coerceAtLeast(1_000_000L)
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
@@ -146,8 +228,7 @@ object EditorStorage {
             var outputDone = false
             var decodedFrames = 0
 
-            // Cap decode iterations so long 4K clips never stall UI
-            val maxIterations = 260
+            val maxIterations = 450
             var iterations = 0
             while (!outputDone && iterations < maxIterations) {
                 iterations++
@@ -162,7 +243,6 @@ object EditorStorage {
                                 inputDone = true
                             } else {
                                 codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
-                                // Skip ahead gently on very long clips to sample whole timeline fast
                                 val stepUs = max(0L, durationUs / (bucketCount * 3L))
                                 if (stepUs > 40_000L) {
                                     extractor.seekTo(extractor.sampleTime + stepUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
@@ -229,6 +309,7 @@ object EditorStorage {
                     put("trimEndMs", c.trimEndMs)
                     put("width", c.width)
                     put("height", c.height)
+                    put("fps", c.fps.toDouble())
                     put("hasAudio", c.hasAudio)
                     put("speed", c.speed.toDouble())
                     put("volume", c.volume.toDouble())
@@ -298,6 +379,7 @@ object EditorStorage {
                     trimEndMs = c.optLong("trimEndMs"),
                     width = c.optInt("width", 1920),
                     height = c.optInt("height", 1080),
+                    fps = c.optDouble("fps", 30.0).toFloat(),
                     hasAudio = c.optBoolean("hasAudio", true),
                     speed = c.optDouble("speed", 1.0).toFloat(),
                     volume = c.optDouble("volume", 1.0).toFloat(),

@@ -27,6 +27,7 @@ object FileHelper {
     const val EXPORT_RELATIVE_DIR = "Movies/Kryptic Files"
     private const val CACHE_INPUT_DIR = "kryptic"
     private const val CACHE_OUTPUT_DIR = "kryptic_out"
+    private const val CACHE_EDITOR_CLIPS_DIR = "editor_clips"
     private const val CACHE_THUMB_DIR = "kryptic/thumbs"
 
     fun queryDisplayName(context: Context, uri: Uri): String {
@@ -68,8 +69,21 @@ object FileHelper {
         context: Context,
         uri: Uri,
         displayName: String
+    ): File = copyUriToSubCache(context, uri, displayName, CACHE_INPUT_DIR)
+
+    suspend fun copyUriToEditorCache(
+        context: Context,
+        uri: Uri,
+        displayName: String
+    ): File = copyUriToSubCache(context, uri, displayName, CACHE_EDITOR_CLIPS_DIR)
+
+    private suspend fun copyUriToSubCache(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        subDir: String
     ): File = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, CACHE_INPUT_DIR).apply { mkdirs() }
+        val dir = File(context.cacheDir, subDir).apply { mkdirs() }
         val ext = displayName.substringAfterLast('.', "mp4")
             .lowercase(Locale.US)
             .takeIf { it in setOf("mp4", "mov", "m4v", "mkv", "webm", "3gp") } ?: "mp4"
@@ -163,9 +177,33 @@ object FileHelper {
             FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
-                sourceFile
+                destFile
             )
         }
+    }
+
+    suspend fun exportToCustomFolder(
+        context: Context,
+        sourceFile: File,
+        targetDir: File,
+        exportDisplayName: String
+    ): Uri = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || sourceFile.length() == 0L) {
+            error("Output file is empty or missing.")
+        }
+        val destFile = com.example.explorer.storage.DirectSaveHelper.copyFileToLocalDir(
+            context = context,
+            sourceFile = sourceFile,
+            targetDir = targetDir,
+            desiredName = exportDisplayName
+        ).getOrThrow()
+        runCatching {
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                destFile
+            )
+        }.getOrElse { Uri.fromFile(destFile) }
     }
 
     suspend fun generateThumbnail(context: Context, localVideoPath: String): String? =

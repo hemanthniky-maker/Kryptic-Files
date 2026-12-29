@@ -2,6 +2,8 @@ package com.example.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -48,12 +50,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _waveforms = MutableStateFlow<Map<String, List<Float>>>(emptyMap())
     val waveforms: StateFlow<Map<String, List<Float>>> = _waveforms.asStateFlow()
 
+    private val _draftThumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val draftThumbnails: StateFlow<Map<String, Bitmap>> = _draftThumbnails.asStateFlow()
+
     private val _event = MutableStateFlow<EditorEvent?>(null)
     val event: StateFlow<EditorEvent?> = _event.asStateFlow()
 
     private val undoStack = ArrayDeque<EditorProject>()
     private val redoStack = ArrayDeque<EditorProject>()
     private val maxHistory = 30
+
+    /**
+     * Captures the pre-drag project state during continuous slider/handle drags so
+     * releasing the gesture records exactly one Undo entry.
+     */
+    private var continuousEditBaseline: EditorProject? = null
+    private var lastSavedProject: EditorProject? = null
 
     private var exportJob: Job? = null
     private var activeExportSessionId: Long? = null
@@ -72,8 +84,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshDrafts() {
         viewModelScope.launch {
-            val summaries = EditorStorage.loadDraftSummaries(getApplication())
+            val app = getApplication<Application>()
+            val summaries = EditorStorage.loadDraftSummaries(app)
             _uiState.update { it.copy(savedDrafts = summaries) }
+            summaries.forEach { summary ->
+                if (!_draftThumbnails.value.containsKey(summary.id) && !summary.firstClipPath.isNullOrBlank()) {
+                    val bmp = EditorStorage.extractDraftThumbnail(summary.firstClipPath)
+                    if (bmp != null) {
+                        _draftThumbnails.update { it + (summary.id to bmp) }
+                    }
+                }
+            }
         }
     }
 
@@ -87,17 +108,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             for (uri in uris) {
                 runCatching {
                     val displayName = FileHelper.queryDisplayName(app, uri)
-                    val cached = FileHelper.copyUriToCache(app, uri, displayName)
+                    val cached = FileHelper.copyUriToEditorCache(app, uri, displayName)
                     val meta = readVideoMetadata(cached.absolutePath)
+                        ?: run {
+                            runCatching { cached.delete() }
+                            error("Unable to read valid video stream from $displayName.")
+                        }
                     EditorClip(
                         sourceUriString = uri.toString(),
                         cachePath = cached.absolutePath,
                         displayName = displayName,
-                        sourceDurationMs = meta.durationMs.coerceAtLeast(500L),
+                        sourceDurationMs = meta.durationMs.coerceAtLeast(300L),
                         trimStartMs = 0L,
-                        trimEndMs = meta.durationMs.coerceAtLeast(500L),
-                        width = meta.width.coerceAtLeast(320),
+                        trimEndMs = meta.durationMs.coerceAtLeast(300L),
+                        width = meta.width.coerceAtLeast(240),
                         height = meta.height.coerceAtLeast(240),
+                        fps = meta.fps,
                         hasAudio = meta.hasAudio
                     )
                 }.onSuccess { clip ->
@@ -116,6 +142,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val updatedProject = if (existing == null) {
                 undoStack.clear()
                 redoStack.clear()
+                continuousEditBaseline = null
+                lastSavedProject = null
                 val baseTitle = imported.first().displayName
                     .substringBeforeLast('.')
                     .take(28)
@@ -125,11 +153,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     clips = imported
                 )
             } else {
+                flushContinuousEditIfNeeded()
                 pushUndoSnapshot(existing)
                 existing.copy(
                     updatedAtMs = System.currentTimeMillis(),
                     clips = existing.clips + imported
-                )
+                ).clampTimingDependents()
             }
 
             _uiState.update {
@@ -137,6 +166,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     project = updatedProject,
                     activeClipId = imported.first().id,
                     isLoadingMedia = false,
+                    hasUnsavedChanges = true,
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty()
                 )
@@ -157,16 +187,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val name = FileHelper.queryDisplayName(app, uri)
                 val cached = copyAudioToCache(app, uri, name)
                 val durationMs = readAudioDurationMs(cached.absolutePath).coerceAtLeast(500L)
+                val total = current.totalDurationMs.coerceAtLeast(200L)
                 EditorAudioTrack(
                     sourceUriString = uri.toString(),
                     cachePath = cached.absolutePath,
                     displayName = name,
                     durationMs = durationMs,
-                    startOffsetMs = _uiState.value.playheadMs.coerceAtLeast(0L)
+                    startOffsetMs = _uiState.value.playheadMs.coerceIn(0L, (total - 200L).coerceAtLeast(0L))
                 )
             }.onSuccess { track ->
                 commitProject(current.copy(audioTracks = current.audioTracks + track))
-                loadAudioWaveform(track.id, track.cachePath)
+                loadAudioWaveform(track.id, track.cachePath, track.durationMs)
                 emit(EditorEvent.ShowMessage("Added audio: ${track.displayName}"))
             }.onFailure { err ->
                 emit(EditorEvent.ShowMessage(err.message ?: "Unable to import audio track."))
@@ -193,9 +224,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val sanitized = loaded.copy(
                 clips = validClips,
                 audioTracks = loaded.audioTracks.filter { File(it.cachePath).exists() }
-            )
+            ).clampTimingDependents()
             undoStack.clear()
             redoStack.clear()
+            continuousEditBaseline = null
+            lastSavedProject = sanitized
             _uiState.update {
                 it.copy(
                     project = sanitized,
@@ -204,20 +237,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     playheadMs = 0L,
                     isPlaying = false,
                     isLoadingMedia = false,
+                    hasUnsavedChanges = false,
                     canUndo = false,
                     canRedo = false,
                     exportState = EditorExportState.Idle
                 )
             }
             sanitized.clips.forEach { loadClipVisuals(it) }
-            sanitized.audioTracks.forEach { loadAudioWaveform(it.id, it.cachePath) }
+            sanitized.audioTracks.forEach { loadAudioWaveform(it.id, it.cachePath, it.durationMs) }
         }
     }
 
     fun saveDraft(showToast: Boolean = true) {
+        flushContinuousEditIfNeeded()
         val project = _uiState.value.project ?: return
         viewModelScope.launch {
             EditorStorage.saveDraft(getApplication(), project)
+            lastSavedProject = project
+            _uiState.update { it.copy(hasUnsavedChanges = false) }
             refreshDrafts()
             if (showToast) {
                 emit(EditorEvent.ShowMessage("Draft saved locally"))
@@ -227,13 +264,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteDraft(draftId: String) {
         viewModelScope.launch {
-            EditorStorage.deleteDraft(getApplication(), draftId)
+            val active = _uiState.value.project
+            EditorStorage.deleteDraft(getApplication(), draftId, activeProject = active)
+            _draftThumbnails.update { it - draftId }
             refreshDrafts()
-            emit(EditorEvent.ShowMessage("Draft removed"))
+            emit(EditorEvent.ShowMessage("Draft deleted"))
         }
     }
 
-    fun closeProject() {
+    fun saveAndCloseProject() {
+        flushContinuousEditIfNeeded()
         val project = _uiState.value.project
         if (project != null && project.clips.isNotEmpty()) {
             viewModelScope.launch {
@@ -241,8 +281,28 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 refreshDrafts()
             }
         }
+        resetWorkspaceState()
+    }
+
+    fun discardAndCloseProject() {
+        continuousEditBaseline = null
+        resetWorkspaceState()
+        viewModelScope.launch {
+            EditorStorage.cleanupOrphanEditorCache(getApplication(), activeProject = null)
+        }
+    }
+
+    fun closeProject() {
+        saveAndCloseProject()
+    }
+
+    private fun resetWorkspaceState() {
         undoStack.clear()
         redoStack.clear()
+        continuousEditBaseline = null
+        lastSavedProject = null
+        _filmstrips.value = emptyMap()
+        _waveforms.value = emptyMap()
         _uiState.update {
             it.copy(
                 project = null,
@@ -250,6 +310,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeTextId = null,
                 playheadMs = 0L,
                 isPlaying = false,
+                hasUnsavedChanges = false,
                 canUndo = false,
                 canRedo = false,
                 showExportSheet = false,
@@ -259,16 +320,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undo() {
+        flushContinuousEditIfNeeded()
         val current = _uiState.value.project ?: return
         val prev = undoStack.removeLastOrNull() ?: return
         redoStack.addLast(current)
         _uiState.update {
             val activeId = prev.clips.firstOrNull { c -> c.id == it.activeClipId }?.id
                 ?: prev.clips.firstOrNull()?.id
+            val activeText = prev.textOverlays.firstOrNull { t -> t.id == it.activeTextId }?.id
             it.copy(
                 project = prev,
                 activeClipId = activeId,
+                activeTextId = activeText,
                 playheadMs = it.playheadMs.coerceIn(0L, prev.totalDurationMs),
+                hasUnsavedChanges = prev != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty()
             )
@@ -276,19 +341,43 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun redo() {
+        flushContinuousEditIfNeeded()
         val current = _uiState.value.project ?: return
         val next = redoStack.removeLastOrNull() ?: return
         undoStack.addLast(current)
         _uiState.update {
             val activeId = next.clips.firstOrNull { c -> c.id == it.activeClipId }?.id
                 ?: next.clips.firstOrNull()?.id
+            val activeText = next.textOverlays.firstOrNull { t -> t.id == it.activeTextId }?.id
             it.copy(
                 project = next,
                 activeClipId = activeId,
+                activeTextId = activeText,
                 playheadMs = it.playheadMs.coerceIn(0L, next.totalDurationMs),
+                hasUnsavedChanges = next != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty()
             )
+        }
+    }
+
+    fun commitContinuousEdit() {
+        flushContinuousEditIfNeeded()
+    }
+
+    private fun flushContinuousEditIfNeeded() {
+        val baseline = continuousEditBaseline ?: return
+        continuousEditBaseline = null
+        val current = _uiState.value.project ?: return
+        if (baseline != current) {
+            pushUndoSnapshot(baseline)
+            _uiState.update {
+                it.copy(
+                    hasUnsavedChanges = current != lastSavedProject,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+            }
         }
     }
 
@@ -337,7 +426,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setTimelineZoom(pxPerSec: Float) {
-        _uiState.update { it.copy(timelineZoomPxPerSec = pxPerSec.coerceIn(24f, 140f)) }
+        _uiState.update { it.copy(timelineZoomPxPerSec = pxPerSec.coerceIn(24f, 220f)) }
     }
 
     fun renameProject(newTitle: String) {
@@ -351,13 +440,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         commitProject(current.copy(aspectRatio = preset))
     }
 
-    fun trimActiveClip(newStartMs: Long, newEndMs: Long, recordUndo: Boolean = true) {
+    fun trimActiveClip(newStartMs: Long, newEndMs: Long, recordUndo: Boolean = false) {
         val clip = _uiState.value.activeClip ?: return
-        val clampedStart = newStartMs.coerceIn(0L, (clip.sourceDurationMs - 250L).coerceAtLeast(0L))
-        val clampedEnd = newEndMs.coerceIn(clampedStart + 250L, clip.sourceDurationMs)
-        updateClipById(clip.id, recordUndo) {
-            it.copy(trimStartMs = clampedStart, trimEndMs = clampedEnd)
-        }
+        trimClipById(clip.id, newStartMs, newEndMs, recordUndo)
     }
 
     fun trimClipById(clipId: String, newStartMs: Long, newEndMs: Long, recordUndo: Boolean) {
@@ -371,6 +456,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun splitAtPlayhead() {
+        flushContinuousEditIfNeeded()
         val state = _uiState.value
         val project = state.project ?: return
         val pair = project.clipAtTimelineMs(state.playheadMs) ?: return
@@ -388,29 +474,45 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             trimStartMs = sourceSplitMs,
             trimEndMs = clip.trimEndMs
         )
+        // Reuse already decoded visuals immediately instead of re-decoding
+        _filmstrips.value[clip.id]?.let { frames ->
+            _filmstrips.update { it + (secondPart.id to frames) }
+        }
+        _waveforms.value[clip.id]?.let { peaks ->
+            _waveforms.update { it + (secondPart.id to peaks) }
+        }
+
         val updatedClips = project.clips.toMutableList().apply {
             removeAt(idx)
             add(idx, firstPart)
             add(idx + 1, secondPart)
         }
-        commitProject(project.copy(clips = updatedClips), activeClipId = secondPart.id)
+        commitProject(project.copy(clips = updatedClips).clampTimingDependents(), activeClipId = secondPart.id)
         loadClipVisuals(secondPart)
     }
 
     fun duplicateActiveClip() {
+        flushContinuousEditIfNeeded()
         val project = _uiState.value.project ?: return
         val active = _uiState.value.activeClip ?: return
         val idx = project.clips.indexOfFirst { it.id == active.id }
         if (idx < 0) return
         val clone = active.copy(id = UUID.randomUUID().toString())
+        _filmstrips.value[active.id]?.let { frames ->
+            _filmstrips.update { it + (clone.id to frames) }
+        }
+        _waveforms.value[active.id]?.let { peaks ->
+            _waveforms.update { it + (clone.id to peaks) }
+        }
         val updatedClips = project.clips.toMutableList().apply {
             add(idx + 1, clone)
         }
-        commitProject(project.copy(clips = updatedClips), activeClipId = clone.id)
+        commitProject(project.copy(clips = updatedClips).clampTimingDependents(), activeClipId = clone.id)
         loadClipVisuals(clone)
     }
 
     fun deleteActiveClip() {
+        flushContinuousEditIfNeeded()
         val project = _uiState.value.project ?: return
         if (project.clips.size <= 1) {
             emit(EditorEvent.ShowMessage("A project needs at least one clip."))
@@ -420,10 +522,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val idx = project.clips.indexOfFirst { it.id == active.id }
         val updatedClips = project.clips.filterNot { it.id == active.id }
         val nextActive = updatedClips.getOrNull(idx.coerceAtMost(updatedClips.lastIndex))?.id
-        commitProject(project.copy(clips = updatedClips), activeClipId = nextActive)
+        commitProject(project.copy(clips = updatedClips).clampTimingDependents(), activeClipId = nextActive)
     }
 
     fun moveActiveClip(direction: Int) {
+        flushContinuousEditIfNeeded()
         val project = _uiState.value.project ?: return
         val active = _uiState.value.activeClip ?: return
         val idx = project.clips.indexOfFirst { it.id == active.id }
@@ -436,25 +539,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         commitProject(project.copy(clips = updated), activeClipId = active.id)
     }
 
-    fun setClipSpeed(speed: Float) {
+    fun setClipSpeed(speed: Float, recordUndo: Boolean = false) {
         val active = _uiState.value.activeClip ?: return
-        updateClipById(active.id, true) { it.copy(speed = speed.coerceIn(0.25f, 4f)) }
+        updateClipById(active.id, recordUndo) { it.copy(speed = speed.coerceIn(0.25f, 4f)) }
     }
 
-    fun setClipVolume(volume: Float) {
+    fun setClipVolume(volume: Float, recordUndo: Boolean = false) {
         val active = _uiState.value.activeClip ?: return
-        updateClipById(active.id, false) { it.copy(volume = volume.coerceIn(0f, 1.5f), muted = volume <= 0.001f) }
+        updateClipById(active.id, recordUndo) {
+            it.copy(volume = volume.coerceIn(0f, 1.5f), muted = volume <= 0.001f)
+        }
     }
 
     fun toggleClipMuted() {
         val active = _uiState.value.activeClip ?: return
-        updateClipById(active.id, true) { it.copy(muted = !it.muted) }
+        val nextMuted = !active.muted
+        val restoredVol = if (!nextMuted && active.volume <= 0.01f) 1f else active.volume
+        updateClipById(active.id, true) { it.copy(muted = nextMuted, volume = restoredVol) }
     }
 
-    fun setClipFades(fadeInMs: Long, fadeOutMs: Long) {
+    fun setClipFades(fadeInMs: Long, fadeOutMs: Long, recordUndo: Boolean = false) {
         val active = _uiState.value.activeClip ?: return
         val maxFade = (active.effectiveDurationMs / 2L).coerceAtLeast(0L)
-        updateClipById(active.id, false) {
+        updateClipById(active.id, recordUndo) {
             it.copy(
                 fadeInMs = fadeInMs.coerceIn(0L, maxFade),
                 fadeOutMs = fadeOutMs.coerceIn(0L, maxFade)
@@ -477,9 +584,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         updateClipById(active.id, true) { it.copy(flipV = !it.flipV) }
     }
 
-    fun setActiveOpacity(opacity: Float) {
+    fun setActiveOpacity(opacity: Float, recordUndo: Boolean = false) {
         val active = _uiState.value.activeClip ?: return
-        updateClipById(active.id, false) { it.copy(opacity = opacity.coerceIn(0.15f, 1f)) }
+        updateClipById(active.id, recordUndo) { it.copy(opacity = opacity.coerceIn(0.15f, 1f)) }
     }
 
     fun updateActiveColorGrade(transform: (EditorColorGrade) -> EditorColorGrade, recordUndo: Boolean = false) {
@@ -498,24 +605,34 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val clean = text.trim()
         if (clean.isBlank()) return
         val project = _uiState.value.project ?: return
-        val start = _uiState.value.playheadMs.coerceIn(0L, (project.totalDurationMs - 300L).coerceAtLeast(0L))
-        val end = (start + 3000L).coerceAtMost(project.totalDurationMs.coerceAtLeast(start + 1000L))
+        val total = project.totalDurationMs.coerceAtLeast(300L)
+        val start = _uiState.value.playheadMs.coerceIn(0L, (total - 300L).coerceAtLeast(0L))
+        val end = (start + 3000L).coerceIn(start + 250L.coerceAtMost(total - start), total)
         val overlay = EditorTextOverlay(
             text = clean,
             startMs = start,
             endMs = end
         )
-        commitProject(project.copy(textOverlays = project.textOverlays + overlay))
+        commitProject(project.copy(textOverlays = project.textOverlays + overlay).clampTimingDependents())
         _uiState.update { it.copy(activeTextId = overlay.id) }
     }
 
     fun updateTextOverlay(id: String, recordUndo: Boolean = false, transform: (EditorTextOverlay) -> EditorTextOverlay) {
         val project = _uiState.value.project ?: return
+        if (!recordUndo && continuousEditBaseline == null) {
+            continuousEditBaseline = project
+        }
         val updated = project.textOverlays.map { if (it.id == id) transform(it) else it }
+        val newProj = project.copy(textOverlays = updated, updatedAtMs = System.currentTimeMillis()).clampTimingDependents()
         if (recordUndo) {
-            commitProject(project.copy(textOverlays = updated))
+            commitProject(newProj)
         } else {
-            _uiState.update { it.copy(project = project.copy(textOverlays = updated)) }
+            _uiState.update {
+                it.copy(
+                    project = newProj,
+                    hasUnsavedChanges = newProj != lastSavedProject
+                )
+            }
         }
     }
 
@@ -528,10 +645,31 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateAudioTrack(id: String, transform: (EditorAudioTrack) -> EditorAudioTrack) {
+    fun updateAudioTrack(id: String, recordUndo: Boolean = false, transform: (EditorAudioTrack) -> EditorAudioTrack) {
         val project = _uiState.value.project ?: return
+        if (!recordUndo && continuousEditBaseline == null) {
+            continuousEditBaseline = project
+        }
         val updated = project.audioTracks.map { if (it.id == id) transform(it) else it }
-        _uiState.update { it.copy(project = project.copy(audioTracks = updated)) }
+        val newProj = project.copy(audioTracks = updated, updatedAtMs = System.currentTimeMillis()).clampTimingDependents()
+        if (recordUndo) {
+            commitProject(newProj)
+        } else {
+            _uiState.update {
+                it.copy(
+                    project = newProj,
+                    hasUnsavedChanges = newProj != lastSavedProject
+                )
+            }
+        }
+    }
+
+    fun toggleAudioTrackMuted(id: String) {
+        val project = _uiState.value.project ?: return
+        val track = project.audioTracks.firstOrNull { it.id == id } ?: return
+        val nextMuted = !track.muted
+        val restoredVol = if (!nextMuted && track.volume <= 0.01f) 0.85f else track.volume
+        updateAudioTrack(id, recordUndo = true) { it.copy(muted = nextMuted, volume = restoredVol) }
     }
 
     fun deleteAudioTrack(id: String) {
@@ -540,12 +678,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openExportSheet() {
-        _uiState.update { it.copy(showExportSheet = true, isPlaying = false) }
+        flushContinuousEditIfNeeded()
+        _uiState.update {
+            val cleanState = if (it.exportState is EditorExportState.Rendering) it.exportState else EditorExportState.Idle
+            it.copy(showExportSheet = true, isPlaying = false, exportState = cleanState)
+        }
     }
 
     fun dismissExportSheet() {
         if (_uiState.value.exportState is EditorExportState.Rendering) return
-        _uiState.update { it.copy(showExportSheet = false) }
+        _uiState.update { it.copy(showExportSheet = false, exportState = EditorExportState.Idle) }
     }
 
     fun updateExportSettings(transform: (EditorExportSettings) -> EditorExportSettings) {
@@ -559,9 +701,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
         exportJob = viewModelScope.launch {
             EditorStorage.saveDraft(getApplication(), project)
+            lastSavedProject = project
             _uiState.update {
                 it.copy(
                     isPlaying = false,
+                    hasUnsavedChanges = false,
                     exportState = EditorExportState.Rendering(0.02f, "Starting render…")
                 )
             }
@@ -587,13 +731,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             exportState = EditorExportState.Completed(
                                 outputUri = result.outputUri,
                                 displayName = result.displayName,
-                                handedOffToDismantle = settings.stripMetadataViaDismantle
+                                destinationLabel = result.destinationLabel,
+                                metadataStripped = settings.stripMetadata
                             )
                         )
-                    }
-                    if (settings.stripMetadataViaDismantle) {
-                        _uiState.update { it.copy(showExportSheet = false) }
-                        emit(EditorEvent.HandOffToDismantle(result.outputUri))
                     }
                 }
 
@@ -632,30 +773,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         transform: (EditorClip) -> EditorClip
     ) {
         val project = _uiState.value.project ?: return
+        if (!recordUndo && continuousEditBaseline == null) {
+            continuousEditBaseline = project
+        }
         val updated = project.clips.map { if (it.id == clipId) transform(it) else it }
-        val newProj = project.copy(clips = updated, updatedAtMs = System.currentTimeMillis())
+        val newProj = project.copy(clips = updated, updatedAtMs = System.currentTimeMillis()).clampTimingDependents()
         if (recordUndo) {
             commitProject(newProj, activeClipId = clipId)
         } else {
             _uiState.update {
                 it.copy(
                     project = newProj,
-                    playheadMs = it.playheadMs.coerceIn(0L, newProj.totalDurationMs)
+                    playheadMs = it.playheadMs.coerceIn(0L, newProj.totalDurationMs),
+                    hasUnsavedChanges = newProj != lastSavedProject
                 )
             }
         }
     }
 
     private fun commitProject(updated: EditorProject, activeClipId: String? = _uiState.value.activeClipId) {
+        continuousEditBaseline = null
         val current = _uiState.value.project
         if (current != null) pushUndoSnapshot(current)
+        val stamped = updated.copy(updatedAtMs = System.currentTimeMillis())
         _uiState.update {
-            val safeActive = updated.clips.firstOrNull { c -> c.id == activeClipId }?.id
-                ?: updated.clips.firstOrNull()?.id
+            val safeActive = stamped.clips.firstOrNull { c -> c.id == activeClipId }?.id
+                ?: stamped.clips.firstOrNull()?.id
             it.copy(
-                project = updated.copy(updatedAtMs = System.currentTimeMillis()),
+                project = stamped,
                 activeClipId = safeActive,
-                playheadMs = it.playheadMs.coerceIn(0L, updated.totalDurationMs),
+                playheadMs = it.playheadMs.coerceIn(0L, stamped.totalDurationMs),
+                hasUnsavedChanges = stamped != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty()
             )
@@ -684,7 +832,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             if (clip.hasAudio && !_waveforms.value.containsKey(clip.id)) {
-                val peaks = EditorStorage.extractWaveformPeaks(clip.cachePath, bucketCount = 48)
+                val existingPeaks = _uiState.value.project?.clips
+                    ?.firstOrNull { it.id != clip.id && it.cachePath == clip.cachePath }
+                    ?.let { _waveforms.value[it.id] }
+                val peaks = existingPeaks ?: EditorStorage.extractWaveformPeaks(
+                    filePath = clip.cachePath,
+                    bucketCount = 48,
+                    fallbackDurationMs = clip.sourceDurationMs
+                )
                 if (peaks.isNotEmpty()) {
                     _waveforms.update { it + (clip.id to peaks) }
                 }
@@ -692,9 +847,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun loadAudioWaveform(trackId: String, filePath: String) {
+    private fun loadAudioWaveform(trackId: String, filePath: String, durationMs: Long) {
         viewModelScope.launch {
-            val peaks = EditorStorage.extractWaveformPeaks(filePath, bucketCount = 64)
+            val peaks = EditorStorage.extractWaveformPeaks(
+                filePath = filePath,
+                bucketCount = 64,
+                fallbackDurationMs = durationMs
+            )
             if (peaks.isNotEmpty()) {
                 _waveforms.update { it + (trackId to peaks) }
             }
@@ -705,27 +864,51 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val durationMs: Long,
         val width: Int,
         val height: Int,
+        val fps: Float,
         val hasAudio: Boolean
     )
 
-    private suspend fun readVideoMetadata(path: String): VideoMeta = withContext(Dispatchers.IO) {
+    private suspend fun readVideoMetadata(path: String): VideoMeta? = withContext(Dispatchers.IO) {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(path)
-            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 1000L
-            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1920
-            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1080
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            if (dur <= 0L || rawW <= 0 || rawH <= 0) return@withContext null
+
             val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)?.equals("yes", true) ?: false
+            val captureFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+                ?: readVideoFpsFallback(path)
             if (rot == 90 || rot == 270) {
-                VideoMeta(dur, rawH, rawW, hasAudio)
+                VideoMeta(dur, rawH, rawW, captureFps, hasAudio)
             } else {
-                VideoMeta(dur, rawW, rawH, hasAudio)
+                VideoMeta(dur, rawW, rawH, captureFps, hasAudio)
             }
         } catch (_: Throwable) {
-            VideoMeta(1000L, 1920, 1080, true)
+            null
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+    private fun readVideoFpsFallback(path: String): Float {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(path)
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/") && f.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                    return f.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat().coerceIn(15f, 120f)
+                }
+            }
+            30f
+        } catch (_: Throwable) {
+            30f
+        } finally {
+            runCatching { extractor.release() }
         }
     }
 

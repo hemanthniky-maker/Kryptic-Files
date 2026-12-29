@@ -4,7 +4,7 @@ import android.net.Uri
 import java.util.UUID
 
 enum class AspectRatioPreset(val label: String, val ratio: Float?) {
-    ORIGINAL("Orig", null),
+    ORIGINAL("Original", null),
     R_9_16("9:16", 9f / 16f),
     R_16_9("16:9", 16f / 9f),
     R_1_1("1:1", 1f),
@@ -60,6 +60,7 @@ data class EditorClip(
     val trimEndMs: Long = sourceDurationMs,
     val width: Int = 1920,
     val height: Int = 1080,
+    val fps: Float = 30f,
     val hasAudio: Boolean = true,
     val speed: Float = 1f,
     val volume: Float = 1f,
@@ -126,12 +127,13 @@ data class EditorProject(
     fun clipAtTimelineMs(timelineMs: Long): Pair<EditorClip, Long>? {
         if (clips.isEmpty()) return null
         var cursor = 0L
-        val clamped = timelineMs.coerceIn(0L, totalDurationMs.coerceAtLeast(1L))
+        val maxTotal = totalDurationMs.coerceAtLeast(1L)
+        val clamped = timelineMs.coerceIn(0L, maxTotal)
         for (clip in clips) {
             val end = cursor + clip.effectiveDurationMs
             if (clamped < end || clip.id == clips.last().id) {
                 val localOffset = (clamped - cursor).coerceIn(0L, clip.effectiveDurationMs)
-                val sourcePos = (clip.trimStartMs + (localOffset * clip.speed).toLong())
+                val sourcePos = (clip.trimStartMs + (localOffset * clip.speed.coerceIn(0.25f, 4f)).toLong())
                     .coerceIn(clip.trimStartMs, clip.trimEndMs)
                 return clip to sourcePos
             }
@@ -139,6 +141,36 @@ data class EditorProject(
         }
         val last = clips.last()
         return last to last.trimEndMs
+    }
+
+    /**
+     * Ensures clip fades, text overlay spans, and extra audio offsets stay valid
+     * whenever clips are trimmed, split, deleted, or sped up.
+     */
+    fun clampTimingDependents(): EditorProject {
+        val total = totalDurationMs.coerceAtLeast(300L)
+        val clampedClips = clips.map { c ->
+            val maxFade = (c.effectiveDurationMs / 2L).coerceAtLeast(0L)
+            val fIn = c.fadeInMs.coerceIn(0L, maxFade)
+            val fOut = c.fadeOutMs.coerceIn(0L, maxFade)
+            if (fIn == c.fadeInMs && fOut == c.fadeOutMs) c else c.copy(fadeInMs = fIn, fadeOutMs = fOut)
+        }
+        val minSpan = 250L.coerceAtMost(total)
+        val clampedTexts = textOverlays.map { ov ->
+            val end = ov.endMs.coerceIn(minSpan, total)
+            val start = ov.startMs.coerceIn(0L, (end - minSpan).coerceAtLeast(0L))
+            if (start == ov.startMs && end == ov.endMs) ov else ov.copy(startMs = start, endMs = end)
+        }
+        val clampedAudio = audioTracks.map { tr ->
+            val maxOff = (total - 200L).coerceAtLeast(0L)
+            val off = tr.startOffsetMs.coerceIn(0L, maxOff)
+            if (off == tr.startOffsetMs) tr else tr.copy(startOffsetMs = off)
+        }
+        return copy(
+            clips = clampedClips,
+            textOverlays = clampedTexts,
+            audioTracks = clampedAudio
+        )
     }
 }
 
@@ -161,7 +193,8 @@ data class EditorExportSettings(
     val fps: ExportFps = ExportFps.SOURCE,
     val crf: Int = 18,
     val useHardwareEncoder: Boolean = false,
-    val stripMetadataViaDismantle: Boolean = true
+    val stripMetadata: Boolean = true,
+    val exportFolderPath: String? = null
 )
 
 sealed interface EditorExportState {
@@ -170,7 +203,8 @@ sealed interface EditorExportState {
     data class Completed(
         val outputUri: Uri,
         val displayName: String,
-        val handedOffToDismantle: Boolean
+        val destinationLabel: String,
+        val metadataStripped: Boolean
     ) : EditorExportState
     data class Failed(val message: String) : EditorExportState
 }
@@ -196,6 +230,7 @@ data class EditorUiState(
     val isPreviewMuted: Boolean = false,
     val timelineZoomPxPerSec: Float = 56f,
     val isLoadingMedia: Boolean = false,
+    val hasUnsavedChanges: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val exportSettings: EditorExportSettings = EditorExportSettings(),

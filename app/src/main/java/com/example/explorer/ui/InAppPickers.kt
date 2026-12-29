@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Environment
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,9 +29,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,9 +63,24 @@ import com.example.model.ExplorerItem
 import com.example.model.ExplorerSourceKind
 import java.io.File
 
+private object PickerFolderHistory {
+    var lastFileDir: File? = null
+}
+
 fun defaultStorageRoot(): File {
     @Suppress("DEPRECATION")
     return Environment.getExternalStorageDirectory()
+}
+
+private fun quickPickerLocations(root: File): List<Pair<String, File>> {
+    val candidates = listOf(
+        "Storage" to root,
+        "Camera" to File(root, "${Environment.DIRECTORY_DCIM}/Camera"),
+        "Movies" to File(root, Environment.DIRECTORY_MOVIES),
+        "Downloads" to File(root, Environment.DIRECTORY_DOWNLOADS),
+        "Music" to File(root, Environment.DIRECTORY_MUSIC)
+    )
+    return candidates.filter { (_, dir) -> dir.exists() && dir.isDirectory }
 }
 
 private fun File.toPickerItem(): ExplorerItem {
@@ -92,8 +112,38 @@ private fun friendlyFolderPath(dir: File): String {
     }
 }
 
+@Composable
+private fun PickerQuickLocationRow(
+    rootDir: File,
+    currentDir: File,
+    onSelectDir: (File) -> Unit
+) {
+    val shortcuts = remember(rootDir) { quickPickerLocations(rootDir) }
+    if (shortcuts.size <= 1) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        shortcuts.forEach { (label, dir) ->
+            val selected = currentDir.absolutePath == dir.absolutePath
+            FilterChip(
+                selected = selected,
+                onClick = { onSelectDir(dir) },
+                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.primary
+                )
+            )
+        }
+    }
+}
+
 /**
- * In-app folder browser dialog used by the Photo Editor so users always choose
+ * In-app folder browser dialog used by the Photo Editor and Video Exporter so users always choose
  * and see the exact save folder without leaving Kryptic Files.
  */
 @Composable
@@ -175,6 +225,12 @@ fun InAppFolderPickerDialog(
                         Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder")
                     }
                 }
+
+                PickerQuickLocationRow(
+                    rootDir = rootDir,
+                    currentDir = currentDir,
+                    onSelectDir = { currentDir = it }
+                )
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
@@ -286,7 +342,7 @@ fun InAppFolderPickerDialog(
 }
 
 /**
- * In-app multi-file picker dialog used by Private Vault / Safe folder so adding
+ * In-app multi-file picker dialog used by Private Vault / Editor so adding
  * files never leaves Kryptic Files for the external system document browser.
  */
 @Composable
@@ -299,21 +355,34 @@ fun InAppFilePickerDialog(
 ) {
     val context = LocalContext.current
     val rootDir = remember { defaultStorageRoot() }
-    var currentDir by remember { mutableStateOf(rootDir) }
+    var currentDir by remember {
+        mutableStateOf(
+            PickerFolderHistory.lastFileDir?.takeIf { it.exists() && it.isDirectory } ?: rootDir
+        )
+    }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var filterQuery by remember { mutableStateOf("") }
     val normalizedExtensions = remember(allowedExtensions) {
         allowedExtensions?.map { it.trim().lowercase().removePrefix(".") }?.toSet()
     }
 
-    val entries = remember(currentDir, normalizedExtensions) {
+    val navigateTo: (File) -> Unit = { dir ->
+        currentDir = dir
+        PickerFolderHistory.lastFileDir = dir
+    }
+
+    val entries = remember(currentDir, normalizedExtensions, filterQuery) {
+        val q = filterQuery.trim().lowercase()
         runCatching {
             val all = currentDir.listFiles()?.filter { !it.name.startsWith(".") }.orEmpty()
-            val dirs = all.filter { it.isDirectory }.sortedBy { it.name.lowercase() }
+            val dirs = all.filter {
+                it.isDirectory && (q.isEmpty() || it.name.lowercase().contains(q))
+            }.sortedBy { it.name.lowercase() }
             val files = all.filter { file ->
-                file.isFile && (
-                    normalizedExtensions == null ||
-                        ExplorerFormatters.extensionOf(file.name) in normalizedExtensions
-                    )
+                file.isFile &&
+                    (normalizedExtensions == null ||
+                        ExplorerFormatters.extensionOf(file.name) in normalizedExtensions) &&
+                    (q.isEmpty() || file.name.lowercase().contains(q))
             }.sortedByDescending { it.lastModified() }
             dirs + files
         }.getOrDefault(emptyList())
@@ -341,7 +410,7 @@ fun InAppFilePickerDialog(
                 ) {
                     IconButton(onClick = {
                         if (canGoUp) {
-                            currentDir = currentDir.parentFile ?: rootDir
+                            navigateTo(currentDir.parentFile ?: rootDir)
                         } else {
                             onDismiss()
                         }
@@ -373,6 +442,31 @@ fun InAppFilePickerDialog(
                     }
                 }
 
+                PickerQuickLocationRow(
+                    rootDir = rootDir,
+                    currentDir = currentDir,
+                    onSelectDir = navigateTo
+                )
+
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    singleLine = true,
+                    placeholder = { Text("Filter this folder…", style = MaterialTheme.typography.bodySmall) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = if (filterQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { filterQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear filter", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -386,7 +480,7 @@ fun InAppFilePickerDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Folder is empty",
+                                    text = if (filterQuery.isNotBlank()) "No matching files" else "Folder is empty",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -406,7 +500,8 @@ fun InAppFilePickerDialog(
                                     )
                                     .clickable {
                                         if (file.isDirectory) {
-                                            currentDir = file
+                                            filterQuery = ""
+                                            navigateTo(file)
                                         } else {
                                             selectedPaths = when {
                                                 isSelected -> selectedPaths - file.absolutePath
