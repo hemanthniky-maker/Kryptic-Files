@@ -8,6 +8,7 @@ import com.example.model.EditorAudioTrack
 import com.example.model.EditorClip
 import com.example.model.EditorColorGrade
 import com.example.model.EditorProject
+import com.example.model.EditorSheetType
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorToolTab
 import com.example.model.EditorTrack
@@ -157,22 +158,26 @@ class EditorViewModelRobolectricTest {
         assertNull(vm.uiState.value.activeTool)
         assertFalse(vm.uiState.value.isToolSheetExpanded)
 
-        // Open TRANSFORM again, then selecting audio adapts active tool to AUDIO (since TRANSFORM is ineligible for audio)
+        // Open TRANSFORM again, then selecting audio closes the visual sheet cleanly (Idea A)
         vm.setActiveTool(EditorToolTab.TRANSFORM)
         vm.selectAudioClip("aud1")
         assertEquals("aud1", vm.uiState.value.activeAudioClipId)
         assertNull(vm.uiState.value.activeTextId)
-        assertEquals(EditorToolTab.AUDIO, vm.uiState.value.activeTool)
+        assertNull(vm.uiState.value.activeSheet)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
 
-        // Ineligible visual tools remain blocked while only audio is selected
+        // Opening AUDIO works on audio; ineligible visual tools remain blocked while only audio is selected
+        vm.setActiveTool(EditorToolTab.AUDIO)
+        assertEquals(EditorToolTab.AUDIO, vm.uiState.value.activeTool)
         vm.setActiveTool(EditorToolTab.STYLE)
         assertEquals(EditorToolTab.AUDIO, vm.uiState.value.activeTool)
 
-        // Selecting a text overlay adapts active tool to TEXT and clears audio
+        // Selecting a text overlay clears audio and closes the incompatible audio sheet
         vm.selectTextOverlay("txt1")
         assertEquals("txt1", vm.uiState.value.activeTextId)
         assertNull(vm.uiState.value.activeAudioClipId)
-        assertEquals(EditorToolTab.TEXT, vm.uiState.value.activeTool)
+        assertNull(vm.uiState.value.activeSheet)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
 
         // Clearing sub-selection while nothing else is selected collapses sheet and clears highlight
         vm.clearSubSelection()
@@ -583,9 +588,66 @@ class EditorViewModelRobolectricTest {
         vm.removeTrack(addedTextId)
         assertFalse(vm.uiState.value.project!!.tracks.any { it.type == EditorTrackType.TEXT })
 
-        assertEquals(240, EditorStorage.recommendedWaveformBuckets(1_000L))
-        assertEquals(400, EditorStorage.recommendedWaveformBuckets(10_000L))
-        assertEquals(2_400, EditorStorage.recommendedWaveformBuckets(60_000L))
-        assertEquals(4_800, EditorStorage.recommendedWaveformBuckets(300_000L))
+        assertEquals(400, EditorStorage.recommendedWaveformBuckets(1_000L))
+        assertEquals(666, EditorStorage.recommendedWaveformBuckets(10_000L))
+        assertEquals(4_000, EditorStorage.recommendedWaveformBuckets(60_000L))
+        assertEquals(12_000, EditorStorage.recommendedWaveformBuckets(300_000L))
+    }
+
+    @Test
+    fun `dynamic bar openSheet gating selection adaptation lock guard and wide zoom range work`() {
+        val vm = openTestProject(baseProject())
+
+        // Nothing selected -> cannot open contextual sheets
+        vm.clearSelection()
+        vm.openSheet(EditorSheetType.SPEED)
+        assertNull(vm.uiState.value.activeSheet)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+
+        // Video selected -> SPEED opens, re-tapping closes
+        vm.selectClip("clip1")
+        vm.openSheet(EditorSheetType.SPEED)
+        assertEquals(EditorSheetType.SPEED, vm.uiState.value.activeSheet)
+        assertTrue(vm.uiState.value.isToolSheetExpanded)
+        vm.openSheet(EditorSheetType.SPEED)
+        assertNull(vm.uiState.value.activeSheet)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+
+        // Video SPEED -> switching to photo adapts sheet to DURATION
+        vm.openSheet(EditorSheetType.SPEED)
+        vm.selectClip("img1")
+        assertEquals(EditorSheetType.DURATION, vm.uiState.value.activeSheet)
+        assertTrue(vm.uiState.value.isToolSheetExpanded)
+
+        // Photo -> switching to audio closes visual sheet
+        vm.selectAudioClip("aud1")
+        assertNull(vm.uiState.value.activeSheet)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+
+        // Audio AUDIO opens; switching to text closes audio sheet
+        vm.openSheet(EditorSheetType.AUDIO)
+        assertEquals(EditorSheetType.AUDIO, vm.uiState.value.activeSheet)
+        vm.selectTextOverlay("txt1")
+        assertNull(vm.uiState.value.activeSheet)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+
+        // Text style opens and closeSheet dismisses cleanly
+        vm.openSheet(EditorSheetType.TEXT_STYLE)
+        assertEquals(EditorSheetType.TEXT_STYLE, vm.uiState.value.activeSheet)
+        vm.closeSheet()
+        assertNull(vm.uiState.value.activeSheet)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+
+        // Locked track blocks opening sheet
+        vm.toggleTrackLock("t1")
+        vm.openSheet(EditorSheetType.TEXT_TIMING)
+        assertNull(vm.uiState.value.activeSheet)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+
+        // Timeline zoom accepts wide range (full timeline out to 0.5s view in)
+        vm.setTimelineZoom(2f)
+        assertEquals(2f, vm.uiState.value.timelineZoomPxPerSec, 0.01f)
+        vm.setTimelineZoom(1000f)
+        assertEquals(1000f, vm.uiState.value.timelineZoomPxPerSec, 0.01f)
     }
 }

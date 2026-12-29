@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
@@ -106,6 +107,7 @@ import com.example.model.EditorColorPresets
 import com.example.model.EditorExportSettings
 import com.example.model.EditorExportState
 import com.example.model.EditorProject
+import com.example.model.EditorSheetType
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorToolTab
 import com.example.model.ExportFps
@@ -118,92 +120,296 @@ import kotlin.math.roundToInt
 
 @Composable
 fun KrypticEditorToolBottomRail(
-    activeTool: EditorToolTab?,
+    project: EditorProject,
+    activeClip: EditorClip?,
+    activeAudioClip: EditorAudioTrack?,
+    activeText: EditorTextOverlay?,
+    activeSheet: EditorSheetType?,
     isToolSheetExpanded: Boolean,
-    isToolEligible: (EditorToolTab) -> Boolean,
-    onSelectTool: (EditorToolTab) -> Unit,
+    reversingClipIds: Set<String>,
+    onDeselect: () -> Unit,
+    onOpenSheet: (EditorSheetType) -> Unit,
+    onLockedTap: () -> Unit,
+    // Create bar actions (nothing selected)
+    onPickClips: () -> Unit,
+    onPickAudioTrack: () -> Unit,
+    onAddText: () -> Unit,
+    onPickSrt: () -> Unit,
+    // Instant actions (keep timeline visible)
+    onSplit: () -> Unit,
+    onDuplicateClip: () -> Unit,
+    onDeleteClip: () -> Unit,
+    onToggleReverse: () -> Unit,
+    onUnlinkClip: (String) -> Unit,
+    onToggleAudioMute: (String) -> Unit,
+    onUnlinkAudio: (String) -> Unit,
+    onDuplicateAudio: (String) -> Unit,
+    onDeleteAudio: (String) -> Unit,
+    onEditText: (EditorTextOverlay) -> Unit,
+    onDuplicateText: (String) -> Unit,
+    onDeleteText: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        val items = listOf(
-            EditorToolTab.EDIT to Icons.Rounded.Edit,
-            EditorToolTab.TRANSFORM to Icons.Rounded.OpenWith,
-            EditorToolTab.STYLE to Icons.Rounded.Palette,
-            EditorToolTab.TEXT to Icons.Rounded.Title,
-            EditorToolTab.AUDIO to Icons.Rounded.GraphicEq
-        )
-        items.forEach { (tab, icon) ->
-            val eligible = isToolEligible(tab)
-            val selected = isToolSheetExpanded && activeTool == tab && eligible
-            KrypticEditorToolRailItem(
-                tab = tab,
-                icon = icon,
-                selected = selected,
-                enabledVisual = eligible,
-                onClick = { onSelectTool(tab) }
-            )
+    val bgColor = MaterialTheme.colorScheme.surfaceContainerLowest
+    val isLocked = remember(project, activeClip?.trackId, activeAudioClip?.trackId, activeText?.trackId) {
+        when {
+            activeClip != null -> project.isTrackLocked(activeClip.trackId)
+            activeAudioClip != null -> project.isTrackLocked(activeAudioClip.trackId)
+            activeText != null -> project.isTrackLocked(activeText.trackId)
+            else -> false
+        }
+    }
+
+    val barGuard: (() -> Unit) -> () -> Unit = { action ->
+        { if (isLocked) onLockedTap() else action() }
+    }
+
+    when {
+        activeClip == null && activeAudioClip == null && activeText == null -> {
+            // Mode 0: Create Bar (4 evenly spaced items, zero scroll, zero dead dimmed buttons)
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .background(bgColor),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DynamicBarItem(
+                    label = "Media",
+                    icon = Icons.Rounded.MovieCreation,
+                    selected = false,
+                    dimmed = false,
+                    testTag = "bar_create_media",
+                    onClick = onPickClips
+                )
+                DynamicBarItem(
+                    label = "Audio",
+                    icon = Icons.Rounded.GraphicEq,
+                    selected = false,
+                    dimmed = false,
+                    testTag = "bar_create_audio",
+                    onClick = onPickAudioTrack
+                )
+                DynamicBarItem(
+                    label = "Text",
+                    icon = Icons.Rounded.Title,
+                    selected = false,
+                    dimmed = false,
+                    testTag = "bar_create_text",
+                    onClick = onAddText
+                )
+                DynamicBarItem(
+                    label = "Subtitles",
+                    icon = Icons.Rounded.Subtitles,
+                    selected = false,
+                    dimmed = false,
+                    testTag = "bar_create_subtitles",
+                    onClick = onPickSrt
+                )
+            }
+        }
+
+        else -> {
+            // Context-specific dynamic bar with pinned "‹" deselect button on the left
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .background(bgColor),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(48.dp)
+                        .height(48.dp)
+                        .clickable(onClick = onDeselect)
+                        .testTag("bar_back_deselect"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = "Deselect",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                if (isLocked) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                            .padding(horizontal = 5.dp, vertical = 3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Track locked",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(26.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                )
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    when {
+                        activeClip != null && !activeClip.isImage -> {
+                            // Mode 1: Video clip selected
+                            val isReversing = activeClip.id in reversingClipIds
+                            DynamicBarItem("Split", Icons.Rounded.ContentCut, false, isLocked, "bar_split", barGuard(onSplit))
+                            DynamicBarItem("Speed", Icons.Rounded.Speed, isToolSheetExpanded && activeSheet == EditorSheetType.SPEED, isLocked, "bar_speed", barGuard { onOpenSheet(EditorSheetType.SPEED) })
+                            DynamicBarItem("Color", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.COLOR, isLocked, "bar_color", barGuard { onOpenSheet(EditorSheetType.COLOR) })
+                            DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TRANSFORM, isLocked, "bar_transform", barGuard { onOpenSheet(EditorSheetType.TRANSFORM) })
+                            DynamicBarItem("Audio", Icons.AutoMirrored.Rounded.VolumeUp, isToolSheetExpanded && activeSheet == EditorSheetType.AUDIO, isLocked, "bar_audio", barGuard { onOpenSheet(EditorSheetType.AUDIO) })
+                            DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_fades", barGuard { onOpenSheet(EditorSheetType.FADES) })
+                            DynamicBarItem("Trim", Icons.Rounded.Timer, isToolSheetExpanded && activeSheet == EditorSheetType.TRIM, isLocked, "bar_trim", barGuard { onOpenSheet(EditorSheetType.TRIM) })
+                            DynamicBarItem(
+                                label = when {
+                                    isReversing -> "Rev…"
+                                    activeClip.isReversed -> "Reversed"
+                                    else -> "Reverse"
+                                },
+                                icon = Icons.Rounded.FastRewind,
+                                selected = activeClip.isReversed,
+                                dimmed = isLocked,
+                                isBusy = isReversing,
+                                testTag = "bar_reverse",
+                                onClick = barGuard { if (!isReversing) onToggleReverse() }
+                            )
+                            if (activeClip.linkGroupId != null) {
+                                DynamicBarItem("Unlink", Icons.Rounded.LinkOff, false, isLocked, "bar_unlink", barGuard { onUnlinkClip(activeClip.id) })
+                            }
+                            DynamicBarItem("Copy", Icons.Rounded.ContentCopy, false, isLocked, "bar_copy", barGuard(onDuplicateClip))
+                            DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_delete", barGuard(onDeleteClip), isDestructive = true)
+                        }
+
+                        activeClip != null && activeClip.isImage -> {
+                            // Mode 2: Photo clip selected (no video-only Speed/Reverse/Audio/Unlink)
+                            DynamicBarItem("Split", Icons.Rounded.ContentCut, false, isLocked, "bar_split", barGuard(onSplit))
+                            DynamicBarItem("Duration", Icons.Rounded.Schedule, isToolSheetExpanded && activeSheet == EditorSheetType.DURATION, isLocked, "bar_duration", barGuard { onOpenSheet(EditorSheetType.DURATION) })
+                            DynamicBarItem("Color", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.COLOR, isLocked, "bar_color", barGuard { onOpenSheet(EditorSheetType.COLOR) })
+                            DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TRANSFORM, isLocked, "bar_transform", barGuard { onOpenSheet(EditorSheetType.TRANSFORM) })
+                            DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_fades", barGuard { onOpenSheet(EditorSheetType.FADES) })
+                            DynamicBarItem("Copy", Icons.Rounded.ContentCopy, false, isLocked, "bar_copy", barGuard(onDuplicateClip))
+                            DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_delete", barGuard(onDeleteClip), isDestructive = true)
+                        }
+
+                        activeAudioClip != null -> {
+                            // Mode 3: Audio clip selected
+                            DynamicBarItem("Volume", Icons.AutoMirrored.Rounded.VolumeUp, isToolSheetExpanded && activeSheet == EditorSheetType.AUDIO, isLocked, "bar_audio_volume", barGuard { onOpenSheet(EditorSheetType.AUDIO) })
+                            DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_audio_fades", barGuard { onOpenSheet(EditorSheetType.FADES) })
+                            DynamicBarItem("Trim", Icons.Rounded.Timer, isToolSheetExpanded && activeSheet == EditorSheetType.TRIM, isLocked, "bar_audio_trim", barGuard { onOpenSheet(EditorSheetType.TRIM) })
+                            if (activeAudioClip.linkGroupId != null) {
+                                DynamicBarItem("Unlink", Icons.Rounded.LinkOff, false, isLocked, "bar_audio_unlink", barGuard { onUnlinkAudio(activeAudioClip.id) })
+                            }
+                            DynamicBarItem(
+                                label = if (activeAudioClip.muted) "Unmute" else "Mute",
+                                icon = if (activeAudioClip.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                selected = activeAudioClip.muted,
+                                dimmed = isLocked,
+                                testTag = "bar_audio_mute",
+                                onClick = barGuard { onToggleAudioMute(activeAudioClip.id) }
+                            )
+                            DynamicBarItem("Copy", Icons.Rounded.ContentCopy, false, isLocked, "bar_audio_copy", barGuard { onDuplicateAudio(activeAudioClip.id) })
+                            DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_audio_delete", barGuard { onDeleteAudio(activeAudioClip.id) }, isDestructive = true)
+                        }
+
+                        activeText != null -> {
+                            // Mode 4: Text or Subtitle (.srt) selected
+                            DynamicBarItem("Edit", Icons.Rounded.Edit, false, isLocked, "bar_text_edit", barGuard { onEditText(activeText) })
+                            DynamicBarItem("Style", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_STYLE, isLocked, "bar_text_style", barGuard { onOpenSheet(EditorSheetType.TEXT_STYLE) })
+                            DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_TRANSFORM, isLocked, "bar_text_transform", barGuard { onOpenSheet(EditorSheetType.TEXT_TRANSFORM) })
+                            DynamicBarItem("Timing", Icons.Rounded.Schedule, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_TIMING, isLocked, "bar_text_timing", barGuard { onOpenSheet(EditorSheetType.TEXT_TIMING) })
+                            DynamicBarItem("Copy", Icons.Rounded.ContentCopy, false, isLocked, "bar_text_copy", barGuard { onDuplicateText(activeText.id) })
+                            DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_text_delete", barGuard { onDeleteText(activeText.id) }, isDestructive = true)
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun KrypticEditorToolRailItem(
-    tab: EditorToolTab,
+private fun DynamicBarItem(
+    label: String,
     icon: ImageVector,
     selected: Boolean,
-    enabledVisual: Boolean,
-    onClick: () -> Unit
+    dimmed: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    isBusy: Boolean = false,
+    isDestructive: Boolean = false
 ) {
-    val contentAlpha = if (enabledVisual) 1f else 0.36f
-    val labelColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
+    val contentAlpha = if (dimmed) 0.38f else 1f
+    val baseTint = when {
+        selected -> MaterialTheme.colorScheme.onPrimary
+        isDestructive -> MaterialTheme.colorScheme.error.copy(alpha = contentAlpha)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
     }
+    val labelColor = when {
+        selected -> MaterialTheme.colorScheme.primary
+        isDestructive -> MaterialTheme.colorScheme.error.copy(alpha = contentAlpha)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
+    }
+
     Column(
         modifier = Modifier
             .height(48.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp)
-            .testTag("editor_tool_${tab.name.lowercase(Locale.US)}"),
+            .padding(horizontal = 9.dp)
+            .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .width(38.dp)
+                .width(36.dp)
                 .height(24.dp)
                 .clip(CircleShape)
                 .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = tab.label,
-                tint = if (selected) {
-                    MaterialTheme.colorScheme.onPrimary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
-                },
-                modifier = Modifier.size(18.dp)
-            )
+            if (isBusy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(15.dp),
+                    strokeWidth = 1.8.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = baseTint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
         Spacer(modifier = Modifier.height(1.dp))
         Text(
-            text = tab.label,
+            text = label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = 10.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             ),
-            color = labelColor
+            color = labelColor,
+            maxLines = 1
         )
     }
 }

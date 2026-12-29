@@ -1763,6 +1763,8 @@ private fun KrypticApp(
                     onClearSubSelection = editorViewModel::clearSubSelection,
                     onClearAllSelection = editorViewModel::clearSelection,
                     onSetActiveTool = editorViewModel::setActiveTool,
+                    onOpenSheet = editorViewModel::openSheet,
+                    onNotifyTrackLocked = editorViewModel::notifyTrackLocked,
                     onSetToolSheetExpanded = editorViewModel::setToolSheetExpanded,
                     onToggleSnap = editorViewModel::toggleSnapEnabled,
                     onSetPlayheadMs = editorViewModel::setPlayheadMs,

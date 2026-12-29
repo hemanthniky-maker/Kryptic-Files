@@ -118,6 +118,7 @@ import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -286,10 +287,25 @@ fun KrypticEditorTimeline(
 
     val totalMs = project.totalDurationMs.coerceAtLeast(1000L)
     val canvasDurationMs = max(totalMs + 4_000L, 8_000L)
-    val dpPerSec = zoomPxPerSec.coerceIn(20f, 240f)
-    val canvasWidthDp = ((canvasDurationMs / 1000f) * dpPerSec).coerceAtLeast(220f).dp
     val sidePadDp = 14.dp
     val leftRailWidthDp = 64.dp
+    val laneWidthDp = if (viewportWidthPx > 0) {
+        (viewportWidthPx / density.density - sidePadDp.value * 2f).coerceAtLeast(160f)
+    } else {
+        320f
+    }
+    val minZoomDpPerSec = (laneWidthDp / (canvasDurationMs / 1000f)).coerceIn(2f, 60f)
+    val maxZoomDpPerSec = (laneWidthDp / 0.5f).coerceIn(240f, 2200f)
+    val dpPerSec = zoomPxPerSec.coerceIn(minZoomDpPerSec, maxZoomDpPerSec)
+    val canvasWidthDp = ((canvasDurationMs / 1000f) * dpPerSec).coerceAtLeast(laneWidthDp).dp
+
+    val naturalHeightDp = timelineNaturalHeightDp(orderedTracks)
+    val extraHeightDp = if (timelineHeightDp != null) {
+        (timelineHeightDp - naturalHeightDp).coerceAtLeast(0.dp)
+    } else 0.dp
+    val emptyRowCount = if (extraHeightDp > 4.dp) {
+        ceil(extraHeightDp.value / 52f).toInt().coerceAtMost(24)
+    } else 0
 
     val canvasWidthPx = with(density) { canvasWidthDp.toPx() }
     val pxPerMs = canvasWidthPx / canvasDurationMs.toFloat()
@@ -303,6 +319,8 @@ fun KrypticEditorTimeline(
     val latestCanvasWidthPx by rememberUpdatedState(canvasWidthPx)
     val latestCanvasDurMs by rememberUpdatedState(canvasDurationMs)
     val latestZoom by rememberUpdatedState(dpPerSec)
+    val latestMinZoom by rememberUpdatedState(minZoomDpPerSec)
+    val latestMaxZoom by rememberUpdatedState(maxZoomDpPerSec)
     val latestOnZoomChange by rememberUpdatedState(onZoomChange)
     val latestSnapEnabled by rememberUpdatedState(snapEnabled)
     val latestPxPerMs by rememberUpdatedState(pxPerMs)
@@ -433,7 +451,7 @@ fun KrypticEditorTimeline(
                                         }
                                         val oldPxPerMs = with(density) { currentZoom.dp.toPx() / 1000f }.coerceAtLeast(0.001f)
                                         val anchorMs = (horizontalScrollState.value + laneX) / oldPxPerMs
-                                        val nextZoom = (currentZoom * zoomFactor).coerceIn(20f, 240f)
+                                        val nextZoom = (currentZoom * zoomFactor).coerceIn(latestMinZoom, latestMaxZoom)
                                         currentZoom = nextZoom
                                         latestOnZoomChange(nextZoom)
                                         val newPxPerMs = with(density) { nextZoom.dp.toPx() / 1000f }
@@ -705,6 +723,18 @@ fun KrypticEditorTimeline(
                         }
                     }
                 }
+
+                // Blank filler cells matching extra expanded timeline height (no icons or labels)
+                repeat(emptyRowCount) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .padding(start = 4.dp, end = 5.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(surfaceContainer.copy(alpha = 0.25f))
+                    )
+                }
             }
 
             // Scrollable Multi-Track Canvas (clips occupy remaining width cleanly)
@@ -742,35 +772,39 @@ fun KrypticEditorTimeline(
                                 }
                             }
                     ) {
-                        val (stepSec, subdivisions) = when {
-                            dpPerSec >= 130f -> 1 to 5
-                            dpPerSec >= 70f -> 2 to 4
-                            dpPerSec >= 38f -> 4 to 4
-                            else -> 8 to 4
+                        val (stepMs, subdivisions) = when {
+                            dpPerSec >= 360f -> 200L to 4
+                            dpPerSec >= 180f -> 500L to 5
+                            dpPerSec >= 110f -> 1_000L to 5
+                            dpPerSec >= 60f -> 2_000L to 4
+                            dpPerSec >= 30f -> 4_000L to 4
+                            dpPerSec >= 15f -> 8_000L to 4
+                            dpPerSec >= 7f -> 15_000L to 3
+                            else -> 30_000L to 3
                         }
+                        val minorStepMs = (stepMs / subdivisions).coerceAtLeast(1L)
+                        val showTenths = stepMs < 1_000L
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val totalSec = canvasDurationMs / 1000f
-                            val minorStepSec = stepSec.toFloat() / subdivisions.toFloat()
-                            val totalSteps = (totalSec / minorStepSec).toInt()
+                            val totalSteps = (canvasDurationMs / minorStepMs).toInt()
                             for (i in 0..totalSteps) {
-                                val secPos = i * minorStepSec
-                                val x = (secPos / totalSec) * size.width
+                                val tMs = i * minorStepMs
+                                val x = (tMs.toFloat() / canvasDurationMs.toFloat()) * size.width
                                 val isMajor = (i % subdivisions == 0)
                                 val isHalf = !isMajor && subdivisions % 2 == 0 && (i % (subdivisions / 2) == 0)
                                 val startFrac = when {
-                                    isMajor -> 0.66f
+                                    isMajor -> 0.64f
                                     isHalf -> 0.76f
-                                    else -> 0.84f
+                                    else -> 0.85f
                                 }
                                 val strokeW = when {
                                     isMajor -> 1.6f
-                                    isHalf -> 1.25f
+                                    isHalf -> 1.2f
                                     else -> 1.0f
                                 }
                                 val alpha = when {
                                     isMajor -> 0.85f
                                     isHalf -> 0.55f
-                                    else -> 0.36f
+                                    else -> 0.34f
                                 }
                                 drawLine(
                                     color = outlineVariant.copy(alpha = alpha),
@@ -780,17 +814,16 @@ fun KrypticEditorTimeline(
                                 )
                             }
                         }
-                        val maxLabelSec = (canvasDurationMs / 1000L).toInt()
-                        var sec = 0
-                        while (sec <= maxLabelSec) {
-                            val xDp = (sec * dpPerSec).dp
+                        var labelMs = 0L
+                        while (labelMs <= canvasDurationMs) {
+                            val xDp = ((labelMs / 1000f) * dpPerSec).dp
                             Text(
-                                text = formatShortTime(sec * 1000L),
+                                text = formatRulerTime(labelMs, showTenths),
                                 style = KrypticMonoStyle.copy(fontSize = 9.sp),
                                 color = onSurfaceVariant.copy(alpha = 0.78f),
                                 modifier = Modifier.offset(x = xDp + 3.dp, y = 9.dp)
                             )
-                            sec += stepSec
+                            labelMs += stepMs
                         }
                     }
 
@@ -1182,6 +1215,23 @@ fun KrypticEditorTimeline(
                             }
                         }
                     }
+
+                    // Blank filler lanes matching extra expanded timeline height (no icons or labels)
+                    repeat(emptyRowCount) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(surfaceContainer.copy(alpha = 0.18f))
+                                .border(0.5.dp, outlineVariant.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                .pointerInput(Unit) {
+                                    detectTapGestures {
+                                        if (!pinchSessionActive) latestOnClearAllSelection()
+                                    }
+                                }
+                        )
+                    }
                 }
 
                 // Vertical snap anchor highlight line
@@ -1347,8 +1397,11 @@ private fun Modifier.timelineClipBodyGestures(
                     totalDrag += delta
                     if (totalDrag.getDistance() > touchSlop) {
                         movedPastSlop = true
-                        if (isSelectedProvider() && !isTrackLockedProvider() && !change.isConsumed) {
+                        if (!isTrackLockedProvider() && !change.isConsumed) {
                             change.consume()
+                            if (!isSelectedProvider()) {
+                                onSelect()
+                            }
                             isDragging = true
                             onDragStart()
                             onDragMove(totalDrag)
@@ -1498,38 +1551,48 @@ private fun TimelineVideoClipItem(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(12.dp)
+                    .height(14.dp)
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
                 val w = size.width
                 val h = size.height
                 if (w > 1f && peaks.isNotEmpty()) {
                     val lastIdx = peaks.lastIndex
-                    val barStepPx = 1.5.dp.toPx().coerceAtLeast(1.5f)
-                    val barCount = (w / barStepPx).toInt().coerceAtLeast(1)
-                    val barWidthPx = (barStepPx * 0.72f).coerceAtLeast(1f)
+                    val stepPx = 1.dp.toPx().coerceAtLeast(1f)
+                    val sampleCount = (w / stepPx).toInt().coerceAtLeast(2)
                     val spanFrac = endFrac - startFrac
-                    for (i in 0 until barCount) {
-                        val u0 = startFrac + spanFrac * (i.toFloat() / barCount)
-                        val u1 = startFrac + spanFrac * ((i + 1).toFloat() / barCount)
+                    val fillPath = Path()
+                    val edgePath = Path()
+                    fillPath.moveTo(0f, h)
+                    for (i in 0..sampleCount) {
+                        val rel = i.toFloat() / sampleCount.toFloat()
+                        val halfStep = 0.5f / sampleCount.toFloat()
+                        val u0 = (startFrac + spanFrac * (rel - halfStep)).coerceIn(startFrac, endFrac)
+                        val u1 = (startFrac + spanFrac * (rel + halfStep)).coerceIn(u0, endFrac)
                         val idx0 = (u0 * peaks.size).toInt().coerceIn(0, lastIdx)
-                        val idx1 = ((u1 * peaks.size).toInt()).coerceIn(idx0, lastIdx)
+                        val idx1 = (u1 * peaks.size).toInt().coerceIn(idx0, lastIdx)
                         var localMax = 0f
                         for (j in idx0..idx1) {
                             val v = peaks[j]
                             if (v > localMax) localMax = v
                         }
-                        if (localMax > 0.001f) {
-                            val barH = (localMax.coerceIn(0f, 1f) * h * 0.92f)
-                            val x = i * barStepPx + barStepPx * 0.5f
-                            drawLine(
-                                color = tertiary.copy(alpha = 0.85f),
-                                start = Offset(x, h),
-                                end = Offset(x, (h - barH).coerceAtLeast(0f)),
-                                strokeWidth = barWidthPx
-                            )
-                        }
+                        val x = rel * w
+                        val y = (h - localMax.coerceIn(0f, 1f) * h * 0.92f).coerceIn(0f, h)
+                        fillPath.lineTo(x, y)
+                        if (i == 0) edgePath.moveTo(x, y) else edgePath.lineTo(x, y)
                     }
+                    fillPath.lineTo(w, h)
+                    fillPath.close()
+                    drawPath(
+                        path = fillPath,
+                        color = tertiary.copy(alpha = 0.55f),
+                        style = Fill
+                    )
+                    drawPath(
+                        path = edgePath,
+                        color = tertiary.copy(alpha = 0.95f),
+                        style = Stroke(width = 1.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
                 }
             }
         }
@@ -1865,53 +1928,80 @@ private fun TimelineAudioClipItem(
                 val h = size.height
                 val midY = h / 2f
                 drawLine(
-                    color = tertiary.copy(alpha = 0.28f),
+                    color = tertiary.copy(alpha = 0.25f),
                     start = Offset(0f, midY),
                     end = Offset(w, midY),
                     strokeWidth = 1f
                 )
                 if (w > 1f && peaks.isNotEmpty()) {
                     val lastIdx = peaks.lastIndex
-                    val barStepPx = 2.dp.toPx().coerceAtLeast(2f)
-                    val barCount = (w / barStepPx).toInt().coerceAtLeast(1)
-                    val barWidthPx = (barStepPx * 0.68f).coerceAtLeast(1f)
+                    val stepPx = 1.dp.toPx().coerceAtLeast(1f)
+                    val sampleCount = (w / stepPx).toInt().coerceAtLeast(2)
                     val spanFrac = endFrac - startFrac
                     val effDur = audioClip.trimmedDurationMs.coerceAtLeast(1L).toFloat()
                     val fadeInFrac = (audioClip.fadeInMs / effDur).coerceIn(0f, 0.5f)
                     val fadeOutFrac = (audioClip.fadeOutMs / effDur).coerceIn(0f, 0.5f)
+                    val halfStep = 0.5f / sampleCount.toFloat()
 
-                    for (i in 0 until barCount) {
-                        val rel0 = i.toFloat() / barCount
-                        val rel1 = (i + 1).toFloat() / barCount
-                        val u0 = startFrac + spanFrac * rel0
-                        val u1 = startFrac + spanFrac * rel1
+                    val xs = FloatArray(sampleCount + 1)
+                    val amps = FloatArray(sampleCount + 1)
+                    for (i in 0..sampleCount) {
+                        val rel = i.toFloat() / sampleCount.toFloat()
+                        val u0 = (startFrac + spanFrac * (rel - halfStep)).coerceIn(startFrac, endFrac)
+                        val u1 = (startFrac + spanFrac * (rel + halfStep)).coerceIn(u0, endFrac)
                         val idx0 = (u0 * peaks.size).toInt().coerceIn(0, lastIdx)
-                        val idx1 = ((u1 * peaks.size).toInt()).coerceIn(idx0, lastIdx)
+                        val idx1 = (u1 * peaks.size).toInt().coerceIn(idx0, lastIdx)
                         var localMax = 0f
                         for (j in idx0..idx1) {
                             val v = peaks[j]
                             if (v > localMax) localMax = v
                         }
-                        if (localMax > 0.001f) {
-                            val uMid = (rel0 + rel1) * 0.5f
-                            val fadeEnv = when {
-                                fadeInFrac > 0.005f && uMid < fadeInFrac -> (uMid / fadeInFrac).coerceIn(0f, 1f)
-                                fadeOutFrac > 0.005f && uMid > (1f - fadeOutFrac) -> ((1f - uMid) / fadeOutFrac).coerceIn(0f, 1f)
-                                else -> 1f
-                            }
-                            val amp = localMax.coerceIn(0f, 1f) * fadeEnv * h * 0.46f
-                            if (amp >= 0.5f) {
-                                val x = i * barStepPx + barStepPx * 0.5f
-                                drawLine(
-                                    color = tertiary.copy(alpha = 0.88f),
-                                    start = Offset(x, midY - amp),
-                                    end = Offset(x, midY + amp),
-                                    strokeWidth = barWidthPx,
-                                    cap = StrokeCap.Round
-                                )
-                            }
+                        val fadeEnv = when {
+                            fadeInFrac > 0.005f && rel < fadeInFrac -> (rel / fadeInFrac).coerceIn(0f, 1f)
+                            fadeOutFrac > 0.005f && rel > (1f - fadeOutFrac) -> ((1f - rel) / fadeOutFrac).coerceIn(0f, 1f)
+                            else -> 1f
+                        }
+                        xs[i] = rel * w
+                        amps[i] = localMax.coerceIn(0f, 1f) * fadeEnv * h * 0.47f
+                    }
+
+                    val fillPath = Path()
+                    val upperPath = Path()
+                    val lowerPath = Path()
+                    for (i in 0..sampleCount) {
+                        val x = xs[i]
+                        val yTop = midY - amps[i]
+                        val yBot = midY + amps[i]
+                        if (i == 0) {
+                            fillPath.moveTo(x, yTop)
+                            upperPath.moveTo(x, yTop)
+                            lowerPath.moveTo(x, yBot)
+                        } else {
+                            fillPath.lineTo(x, yTop)
+                            upperPath.lineTo(x, yTop)
+                            lowerPath.lineTo(x, yBot)
                         }
                     }
+                    for (i in sampleCount downTo 0) {
+                        fillPath.lineTo(xs[i], midY + amps[i])
+                    }
+                    fillPath.close()
+
+                    drawPath(
+                        path = fillPath,
+                        color = tertiary.copy(alpha = 0.42f),
+                        style = Fill
+                    )
+                    drawPath(
+                        path = upperPath,
+                        color = tertiary.copy(alpha = 0.95f),
+                        style = Stroke(width = 1.25f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    drawPath(
+                        path = lowerPath,
+                        color = tertiary.copy(alpha = 0.95f),
+                        style = Stroke(width = 1.25f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
                 }
             }
         }
@@ -1939,35 +2029,46 @@ private fun TimelineAudioClipItem(
                 )
         )
 
-        Row(
+        // Top-aligned compact pill keeps the center mirrored waveform graph unobstructed
+        Surface(
+            color = Color.Black.copy(alpha = 0.48f),
+            shape = RoundedCornerShape(4.dp),
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = maxOf(6.dp, centerPad)),
-            verticalAlignment = Alignment.CenterVertically
+                .align(Alignment.TopStart)
+                .padding(
+                    start = maxOf(4.dp, if (isSelected && !isTrackLocked) handleVisualWidth + 2.dp else 4.dp),
+                    end = maxOf(4.dp, if (isSelected && !isTrackLocked) handleVisualWidth + 2.dp else 4.dp),
+                    top = 2.dp
+                )
         ) {
-            Icon(
-                imageVector = if (effectivelyMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = if (effectivelyMuted) MaterialTheme.colorScheme.error else tertiary,
-                modifier = Modifier.size(12.dp)
-            )
-            if (audioClip.linkGroupId != null) {
-                Spacer(modifier = Modifier.width(2.dp))
+            Row(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(
-                    imageVector = Icons.Rounded.Link,
-                    contentDescription = "Linked audio",
-                    tint = tertiary,
-                    modifier = Modifier.size(11.dp)
+                    imageVector = if (effectivelyMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = if (effectivelyMuted) MaterialTheme.colorScheme.error else tertiary,
+                    modifier = Modifier.size(10.dp)
+                )
+                if (audioClip.linkGroupId != null) {
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Link,
+                        contentDescription = "Linked audio",
+                        tint = tertiary,
+                        modifier = Modifier.size(9.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = audioClip.displayName,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Medium),
+                    color = Color.White.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = audioClip.displayName,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
 
         DropdownMenu(
@@ -2367,6 +2468,19 @@ fun formatShortTime(ms: Long): String {
     val min = totalSec / 60L
     val sec = totalSec % 60L
     return String.format(Locale.US, "%d:%02d", min, sec)
+}
+
+private fun formatRulerTime(ms: Long, showTenths: Boolean): String {
+    val clamped = ms.coerceAtLeast(0L)
+    val totalSec = clamped / 1000L
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return if (showTenths) {
+        val tenths = (clamped % 1000L) / 100L
+        String.format(Locale.US, "%d:%02d.%d", min, sec, tenths)
+    } else {
+        String.format(Locale.US, "%d:%02d", min, sec)
+    }
 }
 
 fun formatTimecode(ms: Long): String {

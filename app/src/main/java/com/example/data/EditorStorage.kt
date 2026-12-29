@@ -249,9 +249,9 @@ object EditorStorage {
      * (avoiding sync-keyframe seeking gaps) with silent floor & perceptual curve, cached on disk.
      */
     fun recommendedWaveformBuckets(durationMs: Long): Int {
-        // ~40 buckets per second (25ms resolution) so word gaps, breaths, and beats are crisp when zoomed in
-        val target = ((durationMs.coerceAtLeast(1_000L) / 25L)).toInt()
-        return target.coerceIn(240, 4_800)
+        // ~66 buckets per second (~15ms resolution) so micro-beats, breaths, and transients read clearly at 0.5s zoom
+        val target = ((durationMs.coerceAtLeast(1_000L) / 15L)).toInt()
+        return target.coerceIn(400, 12_000)
     }
 
     suspend fun extractWaveformPeaks(
@@ -264,14 +264,14 @@ object EditorStorage {
         if (!file.exists()) return@withContext emptyList()
 
         val resolvedBuckets = if (bucketCount > 0) {
-            bucketCount.coerceIn(64, 4_800)
+            bucketCount.coerceIn(64, 12_000)
         } else {
             recommendedWaveformBuckets(fallbackDurationMs)
         }
 
         val waveCacheFile = context?.let { ctx ->
             val dir = File(ctx.cacheDir, "editor_waveforms").apply { mkdirs() }
-            val sig = "${file.name}_${file.length()}_${file.lastModified()}_v2_$resolvedBuckets".hashCode().toUInt().toString(16)
+            val sig = "${file.name}_${file.length()}_${file.lastModified()}_v3_$resolvedBuckets".hashCode().toUInt().toString(16)
             File(dir, "$sig.wave")
         }
         if (waveCacheFile != null && waveCacheFile.exists()) {
@@ -324,12 +324,12 @@ object EditorStorage {
             var outputDone = false
             var decodedFrames = 0
 
-            // Sequential advance up to ~10,000 audio frames (~3.5-4 min full scan without skipping)
+            // Sequential advance up to ~24,000 audio frames (~8+ min full scan without skipping)
             val approxTotalFrames = (durationUs / 21_333L).coerceAtLeast(1L)
-            val frameSkipStride = (approxTotalFrames / 10_000L).toInt().coerceAtLeast(1)
+            val frameSkipStride = (approxTotalFrames / 24_000L).toInt().coerceAtLeast(1)
             var inputPacketIndex = 0
             var iterations = 0
-            val maxIterations = 24_000
+            val maxIterations = 48_000
 
             while (!outputDone && iterations < maxIterations) {
                 iterations++
@@ -395,14 +395,14 @@ object EditorStorage {
                 val rms = if (bucketRmsCount[i] > 0) {
                     kotlin.math.sqrt(bucketRmsSum[i] / bucketRmsCount[i]).toFloat()
                 } else 0f
-                // Peak-weighted blend keeps sharp drum/speech transients distinct from silences
-                combined[i] = bucketMaxPeak[i] * 0.72f + rms * 0.28f
+                // Peak-weighted blend preserves sharp transients and quiet micro-beats
+                combined[i] = bucketMaxPeak[i] * 0.78f + rms * 0.22f
             }
-            val refPeak = combined.maxOrNull()?.takeIf { it > 0.008f } ?: 1f
+            val refPeak = combined.maxOrNull()?.takeIf { it > 0.005f } ?: 1f
             val result = combined.map { raw ->
                 val norm = (raw / refPeak).coerceIn(0f, 1f)
-                if (norm <= 0.015f) 0f
-                else norm.toDouble().pow(0.88).toFloat().coerceIn(0f, 1f)
+                if (norm <= 0.004f) 0f
+                else norm.toDouble().pow(0.56).toFloat().coerceIn(0f, 1f)
             }
             if (waveCacheFile != null) {
                 runCatching { waveCacheFile.writeText(result.joinToString(",")) }

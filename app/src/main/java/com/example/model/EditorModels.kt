@@ -551,6 +551,19 @@ data class EditorDraftSummary(
     val firstClipPath: String?
 )
 
+enum class EditorSheetType(val label: String) {
+    SPEED("Speed"),
+    COLOR("Color"),
+    TRANSFORM("Transform"),
+    AUDIO("Audio"),
+    FADES("Fades"),
+    TRIM("Trim"),
+    DURATION("Duration"),
+    TEXT_STYLE("Style"),
+    TEXT_TRANSFORM("Transform"),
+    TEXT_TIMING("Timing")
+}
+
 data class EditorUiState(
     val project: EditorProject? = null,
     val savedDrafts: List<EditorDraftSummary> = emptyList(),
@@ -559,6 +572,7 @@ data class EditorUiState(
     val activeAudioClipId: String? = null,
     val activeTextId: String? = null,
     val activeTool: EditorToolTab? = null,
+    val activeSheet: EditorSheetType? = null,
     val isToolSheetExpanded: Boolean = false,
     val playheadMs: Long = 0L,
     val isPlaying: Boolean = false,
@@ -592,5 +606,18 @@ data class EditorUiState(
         EditorToolTab.STYLE -> activeClip != null || activeText != null
         EditorToolTab.TEXT -> true
         EditorToolTab.AUDIO -> true
+    }
+
+    fun isSheetEligible(sheet: EditorSheetType): Boolean = when (sheet) {
+        EditorSheetType.SPEED -> activeClip != null && !activeClip!!.isImage
+        EditorSheetType.DURATION -> activeClip != null && activeClip!!.isImage
+        EditorSheetType.COLOR -> activeClip != null
+        EditorSheetType.TRANSFORM -> activeClip != null
+        EditorSheetType.AUDIO -> activeClip != null || activeAudioClip != null
+        EditorSheetType.FADES -> activeClip != null || activeAudioClip != null
+        EditorSheetType.TRIM -> (activeClip != null && !activeClip!!.isImage) || activeAudioClip != null
+        EditorSheetType.TEXT_STYLE,
+        EditorSheetType.TEXT_TRANSFORM,
+        EditorSheetType.TEXT_TIMING -> activeText != null
     }
 }

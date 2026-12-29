@@ -314,14 +314,36 @@ fun KrypticEditorViewport(
                     }
 
                     if (isSelectedClip && track.visible && (!clip!!.isTransformDefault || isTransformingLayer)) {
+                        val effectiveSrcW = if (isQuarterTurn) clip.height else clip.width
+                        val effectiveSrcH = if (isQuarterTurn) clip.width else clip.height
                         Box(
                             modifier = layerTransformMod.drawWithContent {
                                 drawContent()
-                                drawRoundRect(
-                                    color = primaryColor.copy(alpha = 0.85f),
-                                    cornerRadius = CornerRadius(12f, 12f),
-                                    style = dashStroke
-                                )
+                                val sw = size.width
+                                val sh = size.height
+                                if (sw > 1f && sh > 1f) {
+                                    val contentRatio = (effectiveSrcW.coerceAtLeast(1).toFloat() /
+                                        effectiveSrcH.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 10f)
+                                    val stageRatio = sw / sh
+                                    val drawW: Float
+                                    val drawH: Float
+                                    if (contentRatio > stageRatio) {
+                                        drawW = sw
+                                        drawH = sw / contentRatio
+                                    } else {
+                                        drawH = sh
+                                        drawW = sh * contentRatio
+                                    }
+                                    val left = (sw - drawW) * 0.5f
+                                    val top = (sh - drawH) * 0.5f
+                                    drawRoundRect(
+                                        color = primaryColor.copy(alpha = 0.85f),
+                                        topLeft = Offset(left, top),
+                                        size = androidx.compose.ui.geometry.Size(drawW, drawH),
+                                        cornerRadius = CornerRadius(10f, 10f),
+                                        style = dashStroke
+                                    )
+                                }
                             }
                         )
                     }

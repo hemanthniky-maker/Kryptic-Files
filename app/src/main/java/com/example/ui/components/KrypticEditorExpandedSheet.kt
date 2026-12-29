@@ -77,8 +77,8 @@ import com.example.model.EditorClip
 import com.example.model.EditorColorGrade
 import com.example.model.EditorColorPresets
 import com.example.model.EditorProject
+import com.example.model.EditorSheetType
 import com.example.model.EditorTextOverlay
-import com.example.model.EditorToolTab
 import com.example.model.HslBandShift
 import com.example.ui.theme.KrypticMonoStyle
 import java.util.Locale
@@ -88,7 +88,7 @@ import kotlin.math.roundToLong
 
 @Composable
 fun KrypticEditorExpandedToolSheet(
-    tool: EditorToolTab,
+    sheet: EditorSheetType,
     subTabIndex: Int,
     onSelectSubTab: (Int) -> Unit,
     project: EditorProject,
@@ -98,10 +98,6 @@ fun KrypticEditorExpandedToolSheet(
     reversingClipIds: Set<String>,
     onDone: () -> Unit,
     onCommitContinuousEdit: () -> Unit,
-    onPickClips: () -> Unit,
-    onPickAudioTrack: () -> Unit,
-    onPickSrt: () -> Unit,
-    onAddTextRequest: () -> Unit,
     onEditTextRequest: (EditorTextOverlay) -> Unit,
     onTrimActive: (Long, Long) -> Unit,
     onResetClipTrim: (String) -> Unit,
@@ -112,12 +108,6 @@ fun KrypticEditorExpandedToolSheet(
     onApplyPreset: (EditorColorGrade) -> Unit,
     onUpdateGrade: ((EditorColorGrade) -> EditorColorGrade) -> Unit,
     onApplyGradeToAllClips: () -> Unit,
-    onSplit: () -> Unit,
-    onDuplicateClip: () -> Unit,
-    onDeleteClip: () -> Unit,
-    onUnlinkClip: (String) -> Unit,
-    onUnlinkAudio: (String) -> Unit,
-    onNudgeTimelineItem: (Long) -> Unit,
     onUpdateActiveClipTransform: (Boolean, (EditorClip) -> EditorClip) -> Unit,
     onResetActiveClipTransform: () -> Unit,
     onResetActiveTextTransform: () -> Unit,
@@ -125,16 +115,10 @@ fun KrypticEditorExpandedToolSheet(
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
     onSetOpacity: (Float) -> Unit,
-    onSelectText: (String?) -> Unit,
     onApplyStyleToAllSubtitles: (String) -> Unit,
-    onDuplicateText: (String) -> Unit,
-    onDeleteText: (String) -> Unit,
     onUpdateText: (String, Boolean, (EditorTextOverlay) -> EditorTextOverlay) -> Unit,
     onSetClipVolume: (Float) -> Unit,
     onToggleClipMute: () -> Unit,
-    onSelectAudioClip: (String?) -> Unit,
-    onDuplicateAudioClip: (String) -> Unit,
-    onDeleteAudioTrack: (String) -> Unit,
     onTrimAudioClip: (String, Long, Long) -> Unit,
     onUpdateAudioTrack: (String, Boolean, (EditorAudioTrack) -> EditorAudioTrack) -> Unit,
     onToggleAudioTrackMute: (String) -> Unit,
@@ -154,37 +138,17 @@ fun KrypticEditorExpandedToolSheet(
     }
     val resolvedAudio = activeAudioClip ?: linkedAudio
 
-    val activeEffectiveTool = when {
-        tool == EditorToolTab.STYLE && activeText != null -> EditorToolTab.TEXT
-        tool == EditorToolTab.EDIT && activeAudioClip != null -> EditorToolTab.AUDIO
-        tool == EditorToolTab.EDIT && activeText != null -> EditorToolTab.TEXT
-        else -> tool
-    }
-
-    val tabTitles: List<String> = when (activeEffectiveTool) {
-        EditorToolTab.STYLE -> if (activeClip != null) {
-            listOf("Adjust", "White balance", "HSL", "Detail", "Presets")
-        } else emptyList()
-
-        EditorToolTab.EDIT -> if (activeClip != null) {
-            if (activeClip.isImage) listOf("Duration", "Fades") else listOf("Trim", "Speed", "Fades")
-        } else emptyList()
-
-        EditorToolTab.TRANSFORM -> when {
-            activeText != null -> listOf("Free Transform", "Timing", "Colors", "Pill Style")
-            activeClip != null -> listOf("Position", "Scale & Angle", "Opacity")
-            else -> emptyList()
-        }
-
-        EditorToolTab.TEXT -> if (activeText != null) {
-            listOf("Free Transform", "Timing", "Colors", "Pill Style")
-        } else emptyList()
-
-        EditorToolTab.AUDIO -> when {
-            resolvedAudio != null -> listOf("Level", "Trim", "Position", "Fades")
-            activeClip != null && !activeClip.hasDetachedAudio -> listOf("Clip Level")
-            else -> emptyList()
-        }
+    val tabTitles: List<String> = when (sheet) {
+        EditorSheetType.COLOR -> listOf("Adjust", "White balance", "HSL", "Detail", "Presets")
+        EditorSheetType.TRANSFORM -> listOf("Position", "Scale & Angle", "Opacity")
+        EditorSheetType.TEXT_STYLE -> listOf("Colors", "Pill Style")
+        EditorSheetType.TRIM -> if (resolvedAudio != null && activeAudioClip != null) listOf("Trim", "Position") else emptyList()
+        EditorSheetType.SPEED,
+        EditorSheetType.DURATION,
+        EditorSheetType.AUDIO,
+        EditorSheetType.FADES,
+        EditorSheetType.TEXT_TRANSFORM,
+        EditorSheetType.TEXT_TIMING -> emptyList()
     }
     val safeTabIdx = if (tabTitles.isEmpty()) 0 else subTabIndex.coerceIn(0, tabTitles.lastIndex)
 
@@ -213,7 +177,7 @@ fun KrypticEditorExpandedToolSheet(
                 )
             }
 
-            // Contextual Header Row (matches "Apply adjustments to all clips" + checkmark)
+            // Contextual Header Row + Done checkmark
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -222,7 +186,7 @@ fun KrypticEditorExpandedToolSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 when {
-                    activeEffectiveTool == EditorToolTab.STYLE && activeClip != null -> {
+                    sheet == EditorSheetType.COLOR && activeClip != null -> {
                         Row(
                             modifier = Modifier
                                 .height(48.dp)
@@ -247,61 +211,7 @@ fun KrypticEditorExpandedToolSheet(
                         }
                     }
 
-                    activeEffectiveTool == EditorToolTab.TEXT && activeText != null -> {
-                        val subCount = remember(project.textOverlays) {
-                            project.textOverlays.count {
-                                it.isSubtitle || it.trackId == EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID
-                            }
-                        }
-                        if (activeText.isSubtitle || subCount > 1) {
-                            Row(
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onApplyStyleToAllSubtitles(activeText.id) }
-                                    .padding(horizontal = 6.dp)
-                                    .testTag("editor_sheet_apply_all_subs"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.RadioButtonUnchecked,
-                                    contentDescription = null,
-                                    tint = onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Apply style to all subtitles",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                                    color = onSurfaceVariant
-                                )
-                            }
-                        } else if (!activeText.isTransformDefault) {
-                            Row(
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(onClick = onResetActiveTextTransform)
-                                    .padding(horizontal = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
-                                Text("Reset text position", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp), color = primary)
-                            }
-                        } else {
-                            Text(
-                                text = activeText.text,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                                color = onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
-                            )
-                        }
-                    }
-
-                    activeEffectiveTool == EditorToolTab.TRANSFORM && activeClip != null -> {
+                    sheet == EditorSheetType.TRANSFORM && activeClip != null -> {
                         Row(
                             modifier = Modifier
                                 .height(48.dp)
@@ -321,30 +231,69 @@ fun KrypticEditorExpandedToolSheet(
                         }
                     }
 
-                    else -> {
-                        val headerTitle = when {
-                            resolvedAudio != null -> resolvedAudio.displayName
-                            activeClip != null -> activeClip.displayName
-                            else -> activeEffectiveTool.label
-                        }
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (activeClip != null && project.isTrackLocked(activeClip.trackId)) {
-                                Icon(Icons.Rounded.Lock, contentDescription = "Locked", tint = primary, modifier = Modifier.size(15.dp))
+                    sheet == EditorSheetType.TEXT_STYLE && activeText != null -> {
+                        val subCount = remember(project.textOverlays) {
+                            project.textOverlays.count {
+                                it.isSubtitle || it.trackId == EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID
                             }
+                        }
+                        if (activeText.isSubtitle || subCount > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onApplyStyleToAllSubtitles(activeText.id) }
+                                    .padding(horizontal = 6.dp)
+                                    .testTag("editor_sheet_apply_all_subs"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.RadioButtonUnchecked, contentDescription = null, tint = onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                Text("Apply style to all subtitles", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp), color = onSurfaceVariant)
+                            }
+                        } else {
                             Text(
-                                text = headerTitle,
+                                text = "Text Style",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                                 color = onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                modifier = Modifier.padding(horizontal = 6.dp)
                             )
                         }
+                    }
+
+                    sheet == EditorSheetType.TEXT_TRANSFORM && activeText != null -> {
+                        if (!activeText.isTransformDefault) {
+                            Row(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onResetActiveTextTransform)
+                                    .padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
+                                Text("Reset text position", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp), color = primary)
+                            }
+                        } else {
+                            Text(
+                                text = "Text Transform",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                                color = onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
+                    }
+
+                    else -> {
+                        Text(
+                            text = sheet.label,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            color = onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                        )
                     }
                 }
 
@@ -402,6 +351,8 @@ fun KrypticEditorExpandedToolSheet(
                     }
                 }
                 HorizontalDivider(color = outlineVariant.copy(alpha = 0.2f))
+            } else {
+                HorizontalDivider(color = outlineVariant.copy(alpha = 0.16f))
             }
 
             // Scrollable Slider / Studio Controls Body
@@ -413,8 +364,8 @@ fun KrypticEditorExpandedToolSheet(
                     .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                when (activeEffectiveTool) {
-                    EditorToolTab.STYLE -> if (activeClip != null) {
+                when (sheet) {
+                    EditorSheetType.COLOR -> if (activeClip != null) {
                         ExpandedStyleContent(
                             subTab = safeTabIdx,
                             clip = activeClip,
@@ -422,23 +373,24 @@ fun KrypticEditorExpandedToolSheet(
                             onUpdateGrade = onUpdateGrade,
                             onCommitContinuousEdit = onCommitContinuousEdit
                         )
-                    } else {
-                        SheetSelectionPrompt("Select a video, photo, or text layer on the timeline to adjust its style.")
                     }
 
-                    EditorToolTab.EDIT -> if (activeClip != null) {
-                        ExpandedClipActionStrip(
-                            clip = activeClip,
-                            isReversing = activeClip.id in reversingClipIds,
-                            onSplit = onSplit,
-                            onDuplicate = onDuplicateClip,
-                            onToggleReverse = onToggleReverse,
-                            onUnlink = { onUnlinkClip(activeClip.id) },
-                            onNudge = onNudgeTimelineItem,
-                            onDelete = onDeleteClip
-                        )
-                        ExpandedEditContent(
+                    EditorSheetType.TRANSFORM -> if (activeClip != null) {
+                        ExpandedTransformContent(
                             subTab = safeTabIdx,
+                            clip = activeClip,
+                            onUpdateTransform = onUpdateActiveClipTransform,
+                            onRotate90 = onRotate90,
+                            onFlipH = onFlipH,
+                            onFlipV = onFlipV,
+                            onSetOpacity = onSetOpacity,
+                            onCommitContinuousEdit = onCommitContinuousEdit
+                        )
+                    }
+
+                    EditorSheetType.SPEED -> if (activeClip != null && !activeClip.isImage) {
+                        ExpandedEditContent(
+                            subTab = 1,
                             clip = activeClip,
                             isReversing = activeClip.id in reversingClipIds,
                             onTrimActive = onTrimActive,
@@ -449,110 +401,94 @@ fun KrypticEditorExpandedToolSheet(
                             onSetFades = onSetFades,
                             onCommitContinuousEdit = onCommitContinuousEdit
                         )
-                    } else {
-                        SheetSelectionPrompt("Select a clip on the timeline to edit it.")
                     }
 
-                    EditorToolTab.TRANSFORM -> when {
-                        activeText != null -> {
-                            ExpandedTextActionStrip(
-                                onEditText = { onEditTextRequest(activeText) },
-                                onAddNew = onAddTextRequest,
-                                onPickSrt = onPickSrt,
-                                onDuplicate = { onDuplicateText(activeText.id) },
-                                onNudge = onNudgeTimelineItem,
-                                onDelete = { onDeleteText(activeText.id) }
-                            )
-                            ExpandedTextContent(
-                                subTab = safeTabIdx,
-                                project = project,
-                                activeText = activeText,
-                                onEditTextRequest = { onEditTextRequest(activeText) },
-                                onUpdateText = onUpdateText,
-                                onResetTransform = onResetActiveTextTransform,
-                                onCommitContinuousEdit = onCommitContinuousEdit
-                            )
-                        }
-
-                        activeClip != null -> ExpandedTransformContent(
-                            subTab = safeTabIdx,
+                    EditorSheetType.DURATION -> if (activeClip != null && activeClip.isImage) {
+                        ExpandedEditContent(
+                            subTab = 0,
                             clip = activeClip,
-                            onUpdateTransform = onUpdateActiveClipTransform,
-                            onRotate90 = onRotate90,
-                            onFlipH = onFlipH,
-                            onFlipV = onFlipV,
-                            onSetOpacity = onSetOpacity,
+                            isReversing = false,
+                            onTrimActive = onTrimActive,
+                            onResetClipTrim = { onResetClipTrim(activeClip.id) },
+                            onSetImageDuration = onSetImageDuration,
+                            onSetSpeed = onSetSpeed,
+                            onToggleReverse = onToggleReverse,
+                            onSetFades = onSetFades,
                             onCommitContinuousEdit = onCommitContinuousEdit
-                        )
-
-                        else -> SheetSelectionPrompt("Select a video, photo, or text layer on the timeline to transform it.")
-                    }
-
-                    EditorToolTab.TEXT -> if (activeText != null) {
-                        ExpandedTextActionStrip(
-                            onEditText = { onEditTextRequest(activeText) },
-                            onAddNew = onAddTextRequest,
-                            onPickSrt = onPickSrt,
-                            onDuplicate = { onDuplicateText(activeText.id) },
-                            onNudge = onNudgeTimelineItem,
-                            onDelete = { onDeleteText(activeText.id) }
-                        )
-                        ExpandedTextContent(
-                            subTab = safeTabIdx,
-                            project = project,
-                            activeText = activeText,
-                            onEditTextRequest = { onEditTextRequest(activeText) },
-                            onUpdateText = onUpdateText,
-                            onResetTransform = onResetActiveTextTransform,
-                            onCommitContinuousEdit = onCommitContinuousEdit
-                        )
-                    } else {
-                        ExpandedTextBrowser(
-                            project = project,
-                            onAddTextRequest = onAddTextRequest,
-                            onPickSrt = onPickSrt,
-                            onSelectText = onSelectText
                         )
                     }
 
-                    EditorToolTab.AUDIO -> when {
-                        resolvedAudio != null -> {
-                            ExpandedAudioActionStrip(
-                                audio = resolvedAudio,
-                                onPickAudioTrack = onPickAudioTrack,
-                                onUnlink = { onUnlinkAudio(resolvedAudio.id) },
-                                onDuplicate = { onDuplicateAudioClip(resolvedAudio.id) },
-                                onNudge = onNudgeTimelineItem,
-                                onDelete = { onDeleteAudioTrack(resolvedAudio.id) }
-                            )
-                            ExpandedAudioContent(
-                                subTab = safeTabIdx,
-                                project = project,
-                                audio = resolvedAudio,
-                                onToggleMute = { onToggleAudioTrackMute(resolvedAudio.id) },
-                                onTrimAudioClip = onTrimAudioClip,
-                                onUpdateAudioTrack = onUpdateAudioTrack,
-                                onCommitContinuousEdit = onCommitContinuousEdit
-                            )
-                        }
+                    EditorSheetType.TRIM -> when {
+                        activeAudioClip != null -> ExpandedAudioContent(
+                            subTab = if (safeTabIdx == 0) 1 else 2,
+                            project = project,
+                            audio = activeAudioClip,
+                            onToggleMute = { onToggleAudioTrackMute(activeAudioClip.id) },
+                            onTrimAudioClip = onTrimAudioClip,
+                            onUpdateAudioTrack = onUpdateAudioTrack,
+                            onCommitContinuousEdit = onCommitContinuousEdit
+                        )
+                        activeClip != null && !activeClip.isImage -> ExpandedEditContent(
+                            subTab = 0,
+                            clip = activeClip,
+                            isReversing = activeClip.id in reversingClipIds,
+                            onTrimActive = onTrimActive,
+                            onResetClipTrim = { onResetClipTrim(activeClip.id) },
+                            onSetImageDuration = onSetImageDuration,
+                            onSetSpeed = onSetSpeed,
+                            onToggleReverse = onToggleReverse,
+                            onSetFades = onSetFades,
+                            onCommitContinuousEdit = onCommitContinuousEdit
+                        )
+                        else -> Unit
+                    }
 
+                    EditorSheetType.FADES -> when {
+                        activeAudioClip != null -> ExpandedAudioContent(
+                            subTab = 3,
+                            project = project,
+                            audio = activeAudioClip,
+                            onToggleMute = { onToggleAudioTrackMute(activeAudioClip.id) },
+                            onTrimAudioClip = onTrimAudioClip,
+                            onUpdateAudioTrack = onUpdateAudioTrack,
+                            onCommitContinuousEdit = onCommitContinuousEdit
+                        )
+                        activeClip != null -> ExpandedFadeSliders(
+                            fadeInMs = activeClip.fadeInMs,
+                            fadeOutMs = activeClip.fadeOutMs,
+                            maxDurationMs = activeClip.effectiveDurationMs,
+                            onSetFades = onSetFades,
+                            onCommitContinuousEdit = onCommitContinuousEdit
+                        )
+                        else -> Unit
+                    }
+
+                    EditorSheetType.AUDIO -> when {
+                        resolvedAudio != null -> ExpandedAudioContent(
+                            subTab = 0,
+                            project = project,
+                            audio = resolvedAudio,
+                            onToggleMute = { onToggleAudioTrackMute(resolvedAudio.id) },
+                            onTrimAudioClip = onTrimAudioClip,
+                            onUpdateAudioTrack = onUpdateAudioTrack,
+                            onCommitContinuousEdit = onCommitContinuousEdit
+                        )
                         activeClip != null && !activeClip.hasDetachedAudio -> {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                SheetPillButton("Import Audio", Icons.Rounded.MusicNote, false, onPickAudioTrack, testTag = "editor_add_audio_button")
-                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(onClick = onToggleClipMute, enabled = activeClip.hasAudio && !activeClip.isImage) {
+                                IconButton(
+                                    onClick = onToggleClipMute,
+                                    enabled = activeClip.hasAudio && !activeClip.isImage
+                                ) {
                                     Icon(
-                                        imageVector = if (activeClip.muted || !activeClip.hasAudio) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        imageVector = if (activeClip.muted || !activeClip.hasAudio) {
+                                            Icons.AutoMirrored.Rounded.VolumeOff
+                                        } else {
+                                            Icons.AutoMirrored.Rounded.VolumeUp
+                                        },
                                         contentDescription = "Toggle clip audio mute",
                                         tint = if (activeClip.muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                                     )
@@ -581,11 +517,42 @@ fun KrypticEditorExpandedToolSheet(
                                 }
                             }
                         }
+                        else -> Unit
+                    }
 
-                        else -> ExpandedAudioBrowser(
+                    EditorSheetType.TEXT_STYLE -> if (activeText != null) {
+                        ExpandedTextContent(
+                            subTab = if (safeTabIdx == 0) 2 else 3,
                             project = project,
-                            onPickAudioTrack = onPickAudioTrack,
-                            onSelectAudioClip = onSelectAudioClip
+                            activeText = activeText,
+                            onEditTextRequest = { onEditTextRequest(activeText) },
+                            onUpdateText = onUpdateText,
+                            onResetTransform = onResetActiveTextTransform,
+                            onCommitContinuousEdit = onCommitContinuousEdit
+                        )
+                    }
+
+                    EditorSheetType.TEXT_TRANSFORM -> if (activeText != null) {
+                        ExpandedTextContent(
+                            subTab = 0,
+                            project = project,
+                            activeText = activeText,
+                            onEditTextRequest = { onEditTextRequest(activeText) },
+                            onUpdateText = onUpdateText,
+                            onResetTransform = onResetActiveTextTransform,
+                            onCommitContinuousEdit = onCommitContinuousEdit
+                        )
+                    }
+
+                    EditorSheetType.TEXT_TIMING -> if (activeText != null) {
+                        ExpandedTextContent(
+                            subTab = 1,
+                            project = project,
+                            activeText = activeText,
+                            onEditTextRequest = { onEditTextRequest(activeText) },
+                            onUpdateText = onUpdateText,
+                            onResetTransform = onResetActiveTextTransform,
+                            onCommitContinuousEdit = onCommitContinuousEdit
                         )
                     }
                 }

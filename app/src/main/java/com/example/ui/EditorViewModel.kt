@@ -22,6 +22,7 @@ import com.example.model.EditorColorGrade
 import com.example.model.EditorExportSettings
 import com.example.model.EditorExportState
 import com.example.model.EditorProject
+import com.example.model.EditorSheetType
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorToolTab
 import com.example.model.EditorTrack
@@ -280,6 +281,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     activeAudioClipId = null,
                     activeTextId = null,
                     activeTool = if (currentAfterImport == null) null else it.activeTool,
+                    activeSheet = if (currentAfterImport == null) null else it.activeSheet,
                     isToolSheetExpanded = if (currentAfterImport == null) false else it.isToolSheetExpanded,
                     isLoadingMedia = false,
                     hasUnsavedChanges = true,
@@ -331,7 +333,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 _uiState.update {
                     it.copy(
-                        activeTool = if (it.isToolSheetExpanded) EditorToolTab.AUDIO else null
+                        activeTool = if (it.isToolSheetExpanded) EditorToolTab.AUDIO else null,
+                        activeSheet = if (it.isToolSheetExpanded) EditorSheetType.AUDIO else null
                     )
                 }
                 loadAudioWaveform(track.id, track.effectivePlaybackPath, track.durationMs)
@@ -374,6 +377,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     activeAudioClipId = null,
                     activeTextId = null,
                     activeTool = null,
+                    activeSheet = null,
                     playheadMs = 0L,
                     isPlaying = false,
                     isLoadingMedia = false,
@@ -451,6 +455,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeAudioClipId = null,
                 activeTextId = null,
                 activeTool = null,
+                activeSheet = null,
                 playheadMs = 0L,
                 isPlaying = false,
                 hasUnsavedChanges = false,
@@ -485,13 +490,31 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     EditorToolTab.AUDIO -> EditorToolTab.AUDIO
                 }
             }
+            val safeSheet = if (!it.isToolSheetExpanded || it.activeSheet == null) {
+                null
+            } else {
+                when (it.activeSheet) {
+                    EditorSheetType.SPEED -> if (activeClip != null && !activeClip.isImage) it.activeSheet else null
+                    EditorSheetType.DURATION -> if (activeClip != null && activeClip.isImage) it.activeSheet else null
+                    EditorSheetType.COLOR,
+                    EditorSheetType.TRANSFORM -> if (activeClip != null) it.activeSheet else null
+                    EditorSheetType.AUDIO,
+                    EditorSheetType.FADES -> if (activeClip != null || activeAudio != null) it.activeSheet else null
+                    EditorSheetType.TRIM -> if ((activeClip != null && !activeClip.isImage) || activeAudio != null) it.activeSheet else null
+                    EditorSheetType.TEXT_STYLE,
+                    EditorSheetType.TEXT_TRANSFORM,
+                    EditorSheetType.TEXT_TIMING -> if (activeText != null) it.activeSheet else null
+                }
+            }
+            val keepExpanded = it.isToolSheetExpanded && (safeTool != null || safeSheet != null)
             it.copy(
                 project = prev,
                 activeClipId = activeClip?.id,
                 activeAudioClipId = activeAudio,
                 activeTextId = activeText,
-                activeTool = safeTool,
-                isToolSheetExpanded = it.isToolSheetExpanded && safeTool != null,
+                activeTool = if (keepExpanded) safeTool else null,
+                activeSheet = if (keepExpanded) safeSheet else null,
+                isToolSheetExpanded = keepExpanded,
                 playheadMs = it.playheadMs.coerceIn(0L, prev.totalDurationMs),
                 hasUnsavedChanges = prev != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
@@ -522,13 +545,31 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     EditorToolTab.AUDIO -> EditorToolTab.AUDIO
                 }
             }
+            val safeSheet = if (!it.isToolSheetExpanded || it.activeSheet == null) {
+                null
+            } else {
+                when (it.activeSheet) {
+                    EditorSheetType.SPEED -> if (activeClip != null && !activeClip.isImage) it.activeSheet else null
+                    EditorSheetType.DURATION -> if (activeClip != null && activeClip.isImage) it.activeSheet else null
+                    EditorSheetType.COLOR,
+                    EditorSheetType.TRANSFORM -> if (activeClip != null) it.activeSheet else null
+                    EditorSheetType.AUDIO,
+                    EditorSheetType.FADES -> if (activeClip != null || activeAudio != null) it.activeSheet else null
+                    EditorSheetType.TRIM -> if ((activeClip != null && !activeClip.isImage) || activeAudio != null) it.activeSheet else null
+                    EditorSheetType.TEXT_STYLE,
+                    EditorSheetType.TEXT_TRANSFORM,
+                    EditorSheetType.TEXT_TIMING -> if (activeText != null) it.activeSheet else null
+                }
+            }
+            val keepExpanded = it.isToolSheetExpanded && (safeTool != null || safeSheet != null)
             it.copy(
                 project = next,
                 activeClipId = activeClip?.id,
                 activeAudioClipId = activeAudio,
                 activeTextId = activeText,
-                activeTool = safeTool,
-                isToolSheetExpanded = it.isToolSheetExpanded && safeTool != null,
+                activeTool = if (keepExpanded) safeTool else null,
+                activeSheet = if (keepExpanded) safeSheet else null,
+                isToolSheetExpanded = keepExpanded,
                 playheadMs = it.playheadMs.coerceIn(0L, next.totalDurationMs),
                 hasUnsavedChanges = next != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
@@ -569,6 +610,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 it.activeTool
             }
+            val nextSheet = if (!it.isToolSheetExpanded) {
+                null
+            } else when (it.activeSheet) {
+                EditorSheetType.COLOR,
+                EditorSheetType.TRANSFORM,
+                EditorSheetType.FADES,
+                EditorSheetType.AUDIO -> it.activeSheet
+                EditorSheetType.SPEED,
+                EditorSheetType.TRIM -> if (!targetClip.isImage) it.activeSheet else EditorSheetType.DURATION
+                EditorSheetType.DURATION -> if (targetClip.isImage) it.activeSheet else EditorSheetType.TRIM
+                else -> null
+            }
+            val keepExpanded = it.isToolSheetExpanded && if (it.activeSheet != null) nextSheet != null else (nextSheet != null || nextTool != null)
             val nextPlayhead = if (it.playheadMs in range.first..range.second) {
                 it.playheadMs
             } else {
@@ -578,7 +632,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeClipId = clipId,
                 activeAudioClipId = null,
                 activeTextId = null,
-                activeTool = nextTool,
+                activeTool = if (keepExpanded) nextTool else null,
+                activeSheet = if (keepExpanded) nextSheet else null,
+                isToolSheetExpanded = keepExpanded,
                 playheadMs = nextPlayhead
             )
         }
@@ -599,12 +655,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 if (it.activeTool == EditorToolTab.AUDIO) EditorToolTab.AUDIO else null
             }
+            val nextSheet = if (!it.isToolSheetExpanded || audioClipId == null) {
+                null
+            } else when (it.activeSheet) {
+                EditorSheetType.AUDIO,
+                EditorSheetType.FADES,
+                EditorSheetType.TRIM -> it.activeSheet
+                else -> null
+            }
+            val keepExpanded = it.isToolSheetExpanded && if (it.activeSheet != null) nextSheet != null else (nextSheet != null || nextTool != null)
             it.copy(
                 activeClipId = if (audioClipId != null) null else it.activeClipId,
                 activeAudioClipId = audioClipId,
                 activeTextId = null,
-                activeTool = nextTool,
-                isToolSheetExpanded = it.isToolSheetExpanded && nextTool != null,
+                activeTool = if (keepExpanded) nextTool else null,
+                activeSheet = if (keepExpanded) nextSheet else null,
+                isToolSheetExpanded = keepExpanded,
                 playheadMs = if (track != null && it.playheadMs !in track.startOffsetMs..track.timelineEndMs) {
                     track.startOffsetMs
                 } else {
@@ -629,12 +695,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 if (it.activeTool == EditorToolTab.TEXT) EditorToolTab.TEXT else null
             }
+            val nextSheet = if (!it.isToolSheetExpanded || textId == null) {
+                null
+            } else when (it.activeSheet) {
+                EditorSheetType.TEXT_STYLE,
+                EditorSheetType.TEXT_TRANSFORM,
+                EditorSheetType.TEXT_TIMING -> it.activeSheet
+                else -> null
+            }
+            val keepExpanded = it.isToolSheetExpanded && if (it.activeSheet != null) nextSheet != null else (nextSheet != null || nextTool != null)
             it.copy(
                 activeClipId = if (textId != null) null else it.activeClipId,
                 activeTextId = textId,
                 activeAudioClipId = null,
-                activeTool = nextTool,
-                isToolSheetExpanded = it.isToolSheetExpanded && nextTool != null,
+                activeTool = if (keepExpanded) nextTool else null,
+                activeSheet = if (keepExpanded) nextSheet else null,
+                isToolSheetExpanded = keepExpanded,
                 playheadMs = if (ov != null && it.playheadMs !in ov.startMs..ov.endMs) {
                     ov.startMs
                 } else {
@@ -652,6 +728,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeAudioClipId = null,
                 activeTextId = null,
                 activeTool = null,
+                activeSheet = null,
                 isToolSheetExpanded = false
             )
         }
@@ -666,13 +743,70 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 null
             }
+            val keepSheet = if (state.isToolSheetExpanded && state.activeClip != null &&
+                state.activeSheet != EditorSheetType.TEXT_STYLE &&
+                state.activeSheet != EditorSheetType.TEXT_TRANSFORM &&
+                state.activeSheet != EditorSheetType.TEXT_TIMING
+            ) {
+                state.activeSheet
+            } else {
+                null
+            }
+            val keepExpanded = state.isToolSheetExpanded && (keepTool != null || keepSheet != null)
             state.copy(
                 activeAudioClipId = null,
                 activeTextId = null,
-                activeTool = keepTool,
-                isToolSheetExpanded = state.isToolSheetExpanded && keepTool != null
+                activeTool = if (keepExpanded) keepTool else null,
+                activeSheet = if (keepExpanded) keepSheet else null,
+                isToolSheetExpanded = keepExpanded
             )
         }
+    }
+
+    fun notifyTrackLocked() {
+        emit(EditorEvent.ShowMessage("Track is locked — unlock it from the track header"))
+    }
+
+    fun openSheet(sheet: EditorSheetType) {
+        val current = _uiState.value
+        if (!current.isSheetEligible(sheet)) {
+            emit(EditorEvent.ShowMessage("Select a matching clip on the timeline first"))
+            return
+        }
+        val project = current.project
+        val locked = when {
+            current.activeClip != null -> project?.isTrackLocked(current.activeClip!!.trackId) == true
+            current.activeAudioClip != null -> project?.isTrackLocked(current.activeAudioClip!!.trackId) == true
+            current.activeText != null -> project?.isTrackLocked(current.activeText!!.trackId) == true
+            else -> false
+        }
+        if (locked) {
+            notifyTrackLocked()
+            return
+        }
+        if (current.isToolSheetExpanded && current.activeSheet == sheet) {
+            closeSheet()
+            return
+        }
+        val mappedTool = when (sheet) {
+            EditorSheetType.SPEED, EditorSheetType.DURATION, EditorSheetType.TRIM, EditorSheetType.FADES -> EditorToolTab.EDIT
+            EditorSheetType.COLOR -> EditorToolTab.STYLE
+            EditorSheetType.TRANSFORM -> EditorToolTab.TRANSFORM
+            EditorSheetType.AUDIO -> EditorToolTab.AUDIO
+            EditorSheetType.TEXT_STYLE, EditorSheetType.TEXT_TRANSFORM, EditorSheetType.TEXT_TIMING -> EditorToolTab.TEXT
+        }
+        _uiState.update { state ->
+            state.copy(
+                activeTool = mappedTool,
+                activeSheet = sheet,
+                isToolSheetExpanded = true
+            )
+        }
+    }
+
+    fun closeSheet() {
+        flushContinuousEditIfNeeded()
+        _uiState.update { it.copy(activeSheet = null, activeTool = null, isToolSheetExpanded = false) }
     }
 
     fun setActiveTool(tool: EditorToolTab) {
@@ -688,13 +822,34 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (current.isToolSheetExpanded && current.activeTool == tool) {
-            flushContinuousEditIfNeeded()
-            _uiState.update { it.copy(activeTool = null, isToolSheetExpanded = false) }
+            closeSheet()
             return
+        }
+        val mappedSheet = when (tool) {
+            EditorToolTab.EDIT -> when {
+                current.activeClip != null && !current.activeClip!!.isImage -> EditorSheetType.TRIM
+                current.activeClip != null && current.activeClip!!.isImage -> EditorSheetType.DURATION
+                current.activeAudioClip != null -> EditorSheetType.TRIM
+                current.activeText != null -> EditorSheetType.TEXT_TIMING
+                else -> null
+            }
+            EditorToolTab.TRANSFORM -> when {
+                current.activeText != null -> EditorSheetType.TEXT_TRANSFORM
+                current.activeClip != null -> EditorSheetType.TRANSFORM
+                else -> null
+            }
+            EditorToolTab.STYLE -> when {
+                current.activeText != null -> EditorSheetType.TEXT_STYLE
+                current.activeClip != null -> EditorSheetType.COLOR
+                else -> null
+            }
+            EditorToolTab.TEXT -> if (current.activeText != null) EditorSheetType.TEXT_STYLE else null
+            EditorToolTab.AUDIO -> if (current.activeAudioClip != null || current.activeClip != null) EditorSheetType.AUDIO else null
         }
         _uiState.update { state ->
             state.copy(
                 activeTool = tool,
+                activeSheet = mappedSheet,
                 isToolSheetExpanded = true
             )
         }
@@ -702,15 +857,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setToolSheetExpanded(expanded: Boolean) {
         if (!expanded) {
-            flushContinuousEditIfNeeded()
-            _uiState.update { it.copy(isToolSheetExpanded = false, activeTool = null) }
+            closeSheet()
             return
         }
         _uiState.update { state ->
+            val validSheet = state.activeSheet?.takeIf { state.isSheetEligible(it) }
             val validTool = state.activeTool?.takeIf { state.isToolEligible(it) }
+            val keep = validSheet != null || validTool != null
             state.copy(
-                isToolSheetExpanded = validTool != null,
-                activeTool = validTool
+                isToolSheetExpanded = keep,
+                activeSheet = if (keep) validSheet else null,
+                activeTool = if (keep) validTool else null
             )
         }
     }
@@ -745,7 +902,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setTimelineZoom(pxPerSec: Float) {
-        _uiState.update { it.copy(timelineZoomPxPerSec = pxPerSec.coerceIn(24f, 220f)) }
+        _uiState.update { it.copy(timelineZoomPxPerSec = pxPerSec.coerceIn(1.5f, 2400f)) }
     }
 
     fun renameProject(newTitle: String) {
@@ -1627,7 +1784,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeTextId = overlay.id,
                 activeAudioClipId = null,
                 activeClipId = null,
-                activeTool = if (it.isToolSheetExpanded) EditorToolTab.TEXT else null
+                activeTool = if (it.isToolSheetExpanded) EditorToolTab.TEXT else null,
+                activeSheet = if (it.isToolSheetExpanded) EditorSheetType.TEXT_STYLE else null
             )
         }
     }
@@ -1678,6 +1836,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         activeTool = if (it.isToolSheetExpanded) EditorToolTab.TEXT else null,
+                        activeSheet = if (it.isToolSheetExpanded) EditorSheetType.TEXT_STYLE else null,
                         playheadMs = overlays.firstOrNull()?.startMs ?: it.playheadMs
                     )
                 }
@@ -1812,7 +1971,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             activeTextId = if (wasActive) null else _uiState.value.activeTextId
         )
         if (wasActive) {
-            _uiState.update { it.copy(activeTool = null, isToolSheetExpanded = false) }
+            _uiState.update { it.copy(activeTool = null, activeSheet = null, isToolSheetExpanded = false) }
         }
     }
 
@@ -2072,7 +2231,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             activeAudioClipId = if (wasActive) null else _uiState.value.activeAudioClipId
         )
         if (wasActive) {
-            _uiState.update { it.copy(activeTool = null, isToolSheetExpanded = false) }
+            _uiState.update { it.copy(activeTool = null, activeSheet = null, isToolSheetExpanded = false) }
         }
     }
 
