@@ -218,23 +218,59 @@ fun KrypticFullSpectrumColorPicker(
                 .fillMaxWidth()
                 .height(34.dp)
                 .pointerInput(Unit) {
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val w = size.width.toFloat().coerceAtLeast(1f)
-                        hue = ((down.position.x / w).coerceIn(0f, 1f) * 360f)
-                        emitHsv(hue, sat, value, false)
-                        down.consume()
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var lockedHorizontal = false
+                        var yieldedToScroll = false
+                        var lifted = false
 
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
-                                onCommit()
+                                lifted = true
                                 break
                             }
-                            hue = ((change.position.x / w).coerceIn(0f, 1f) * 360f)
-                            emitHsv(hue, sat, value, false)
-                            change.consume()
+                            val step = change.position - change.previousPosition
+                            totalDx += step.x
+                            totalDy += step.y
+                            if (kotlin.math.abs(totalDx) >= touchSlop || kotlin.math.abs(totalDy) >= touchSlop) {
+                                if (kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx) * 1.1f) {
+                                    yieldedToScroll = true
+                                } else {
+                                    lockedHorizontal = true
+                                    hue = ((change.position.x / w).coerceIn(0f, 1f) * 360f)
+                                    emitHsv(hue, sat, value, false)
+                                    change.consume()
+                                }
+                                break
+                            }
+                        }
+
+                        if (yieldedToScroll) return@awaitEachGesture
+
+                        if (lifted) {
+                            hue = ((down.position.x / w).coerceIn(0f, 1f) * 360f)
+                            emitHsv(hue, sat, value, true)
+                            return@awaitEachGesture
+                        }
+
+                        if (lockedHorizontal) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    onCommit()
+                                    break
+                                }
+                                hue = ((change.position.x / w).coerceIn(0f, 1f) * 360f)
+                                emitHsv(hue, sat, value, false)
+                                change.consume()
+                            }
                         }
                     }
                 },
@@ -349,26 +385,60 @@ fun KrypticFontPicker(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Search ${EditorFonts.ALL.size} fonts…", fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
+        // Compact search bar pill keeps more vertical room for the scrollable font list
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("font_picker_search")
-        )
+                .height(42.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(surfaceHigh.copy(alpha = 0.85f))
+                .border(1.dp, outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                .padding(start = 10.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 4.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (searchQuery.isEmpty()) {
+                    Text(
+                        text = "Search ${EditorFonts.ALL.size} fonts…",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        maxLines = 1
+                    )
+                }
+                androidx.compose.foundation.text.BasicTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("font_picker_search")
+                )
+            }
+            if (searchQuery.isNotEmpty()) {
+                IconButton(onClick = { searchQuery = "" }) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                }
+            }
+        }
 
         Row(
             modifier = Modifier
@@ -377,24 +447,43 @@ fun KrypticFontPicker(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             EditorFontCategory.entries.forEach { cat ->
-                FilterChip(
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = cat },
-                    label = { Text(cat.label, fontSize = 12.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = primary
-                    )
-                )
+                val isCatSelected = selectedCategory == cat
+                Box(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clickable { selectedCategory = cat },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = if (isCatSelected) MaterialTheme.colorScheme.primaryContainer else surfaceHigh.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.border(
+                            width = 1.dp,
+                            color = if (isCatSelected) primary.copy(alpha = 0.75f) else outlineVariant.copy(alpha = 0.28f),
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                    ) {
+                        Text(
+                            text = cat.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isCatSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (isCatSelected) primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
 
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 120.dp, max = 210.dp)
+                .weight(1f)
                 .testTag("font_picker_list"),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             items(filteredFonts, key = { it.key }) { opt ->
                 val isSelected = opt.key == selectedFontKey

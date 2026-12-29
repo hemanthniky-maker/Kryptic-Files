@@ -191,9 +191,9 @@ fun KrypticEditorViewport(
         val latestOnClearAll by rememberUpdatedState(onClearAllSelection)
         val latestOnCommit by rememberUpdatedState(onCommitContinuousEdit)
 
-        val dashStroke = remember {
-            Stroke(width = 3.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f))
-        }
+        val dashStrokeWidthPx = with(density) { 1.25.dp.toPx() }
+        val dashOnPx = with(density) { 5.dp.toPx() }
+        val dashOffPx = with(density) { 3.5.dp.toPx() }
         val stageShape = remember { RoundedCornerShape(8.dp) }
         val minHitPadPx = with(density) { 14.dp.toPx() }
 
@@ -417,12 +417,16 @@ fun KrypticEditorViewport(
                                     val sh = size.height
                                     if (sw > 1f && sh > 1f) {
                                         val rect = computeFittedMediaRect(sw, sh, effectiveSrcW, effectiveSrcH)
+                                        val invScale = 1f / userScale.coerceAtLeast(0.25f)
                                         drawRoundRect(
                                             color = primaryColor.copy(alpha = if (isTransformingLayer) 1f else 0.85f),
                                             topLeft = Offset(rect.left, rect.top),
                                             size = Size(rect.width, rect.height),
-                                            cornerRadius = CornerRadius(10f, 10f),
-                                            style = dashStroke
+                                            cornerRadius = CornerRadius(10f * invScale, 10f * invScale),
+                                            style = Stroke(
+                                                width = dashStrokeWidthPx * invScale,
+                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashOnPx * invScale, dashOffPx * invScale), 0f)
+                                            )
                                         )
                                     }
                                 }
@@ -531,12 +535,16 @@ fun KrypticEditorViewport(
                                 }
                                 .then(
                                     if (isSelected) {
+                                        val invScale = 1f / ov.scale.coerceIn(0.4f, 3.0f)
                                         Modifier.drawWithContent {
                                             drawContent()
                                             drawRoundRect(
                                                 color = primaryColor,
                                                 cornerRadius = CornerRadius(pillRadiusPx, pillRadiusPx),
-                                                style = dashStroke
+                                                style = Stroke(
+                                                    width = dashStrokeWidthPx * invScale,
+                                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashOnPx * invScale, dashOffPx * invScale), 0f)
+                                                )
                                             )
                                         }
                                     } else Modifier

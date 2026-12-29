@@ -416,17 +416,20 @@ fun TimelineFadeOverlayAndHandles(
         }
 
         if (showHandles) {
-            val handleHitW = if (enlargeHandles) 32.dp else 24.dp
-            val handleHitH = if (enlargeHandles) 28.dp else 20.dp
-            val dotVisual = if (enlargeHandles) 12.dp else 9.dp
-            val inOffsetX = (widthDp * inFrac).coerceIn(0.dp, (widthDp * 0.5f - dotVisual / 2f).coerceAtLeast(0.dp))
-            val outOffsetX = (widthDp * outFrac).coerceIn(0.dp, (widthDp * 0.5f - dotVisual / 2f).coerceAtLeast(0.dp))
+            val handleHitW = if (enlargeHandles) 36.dp else 30.dp
+            val handleHitH = if (enlargeHandles) 28.dp else 24.dp
+            val boxW = if (enlargeHandles) 26.dp else 22.dp
+            val boxH = if (enlargeHandles) 18.dp else 16.dp
+            val dotVisual = if (enlargeHandles) 9.dp else 7.dp
+            val cornerGap = 4.dp
+            val inOffsetX = (widthDp * inFrac).coerceIn(cornerGap, (widthDp * 0.5f - boxW / 2f).coerceAtLeast(cornerGap))
+            val outOffsetX = (widthDp * outFrac).coerceIn(cornerGap, (widthDp * 0.5f - boxW / 2f).coerceAtLeast(cornerGap))
 
-            // Top-left Fade In handle
+            // Top-left Fade In boxed handle (visually and physically separated from lower trim handle)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .offset(x = (inOffsetX - handleHitW / 4f).coerceAtLeast(0.dp))
+                    .offset(x = (inOffsetX - (handleHitW - boxW) / 2f).coerceAtLeast(0.dp), y = 0.dp)
                     .width(handleHitW)
                     .height(handleHitH)
                     .pointerInput(itemId) {
@@ -465,18 +468,27 @@ fun TimelineFadeOverlayAndHandles(
                 Box(
                     modifier = Modifier
                         .padding(top = 2.dp)
-                        .size(dotVisual)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .border(1.5.dp, accentColor, CircleShape)
-                )
+                        .width(boxW)
+                        .height(boxH)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (draggingIn) accentColor else Color.Black.copy(alpha = 0.78f))
+                        .border(1.2.dp, accentColor, RoundedCornerShape(5.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(dotVisual)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
+                }
             }
 
-            // Top-right Fade Out handle
+            // Top-right Fade Out boxed handle (visually and physically separated from lower trim handle)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = -(outOffsetX - handleHitW / 4f).coerceAtLeast(0.dp))
+                    .offset(x = -(outOffsetX - (handleHitW - boxW) / 2f).coerceAtLeast(0.dp), y = 0.dp)
                     .width(handleHitW)
                     .height(handleHitH)
                     .pointerInput(itemId) {
@@ -515,11 +527,20 @@ fun TimelineFadeOverlayAndHandles(
                 Box(
                     modifier = Modifier
                         .padding(top = 2.dp)
-                        .size(dotVisual)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .border(1.5.dp, accentColor, CircleShape)
-                )
+                        .width(boxW)
+                        .height(boxH)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (draggingOut) accentColor else Color.Black.copy(alpha = 0.78f))
+                        .border(1.2.dp, accentColor, RoundedCornerShape(5.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(dotVisual)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
+                }
             }
         }
     }

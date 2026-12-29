@@ -425,8 +425,8 @@ fun KrypticEditorExpandedToolSheet(
                     .fillMaxWidth()
                     .weight(1f)
                     .then(if (isFontPickerTab) Modifier else Modifier.verticalScroll(rememberScrollState()))
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 16.dp, vertical = if (isFontPickerTab) 8.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isFontPickerTab) 8.dp else 14.dp)
             ) {
                 when (sheet) {
                     EditorSheetType.COLOR -> if (activeClip != null) {
@@ -1816,6 +1816,7 @@ fun KrypticSheetSlider(
                 .height(40.dp)
                 .minimumInteractiveComponentSize()
                 .pointerInput(minV, maxV) {
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val padPx = 10.dp.toPx()
@@ -1824,18 +1825,56 @@ fun KrypticSheetSlider(
                             val u = ((x - padPx) / usableW).coerceIn(0f, 1f)
                             latestOnChange(minV + u * span)
                         }
-                        down.consume()
-                        dispatchX(down.position.x)
 
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var lockedHorizontal = false
+                        var yieldedToScroll = false
+                        var lifted = false
+
+                        // Wait past touchSlop before claiming gesture so vertical drags scroll the sheet
                         while (true) {
                             val event = awaitPointerEvent()
                             val ch = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                             if (ch == null || !ch.pressed) {
-                                latestOnFinished?.invoke()
+                                lifted = true
                                 break
                             }
-                            ch.consume()
-                            dispatchX(ch.position.x)
+                            val step = ch.position - ch.previousPosition
+                            totalDx += step.x
+                            totalDy += step.y
+                            if (abs(totalDx) >= touchSlop || abs(totalDy) >= touchSlop) {
+                                if (abs(totalDy) > abs(totalDx) * 1.1f) {
+                                    yieldedToScroll = true
+                                } else {
+                                    lockedHorizontal = true
+                                    ch.consume()
+                                    dispatchX(ch.position.x)
+                                }
+                                break
+                            }
+                        }
+
+                        if (yieldedToScroll) return@awaitEachGesture
+
+                        if (lifted) {
+                            // Clean quick tap directly sets slider position
+                            dispatchX(down.position.x)
+                            latestOnFinished?.invoke()
+                            return@awaitEachGesture
+                        }
+
+                        if (lockedHorizontal) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val ch = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                if (ch == null || !ch.pressed) {
+                                    latestOnFinished?.invoke()
+                                    break
+                                }
+                                ch.consume()
+                                dispatchX(ch.position.x)
+                            }
                         }
                     }
                 },

@@ -27,6 +27,12 @@ enum class EditorTrackType(val shortPrefix: String, val label: String) {
     TEXT("T", "Text")
 }
 
+fun timelineItemKey(type: EditorTrackType, id: String): String = when (type) {
+    EditorTrackType.VIDEO -> "video:$id"
+    EditorTrackType.AUDIO -> "audio:$id"
+    EditorTrackType.TEXT -> "text:$id"
+}
+
 data class NewProjectConfig(
     val title: String = "",
     val aspectRatio: AspectRatioPreset = AspectRatioPreset.ORIGINAL,
@@ -153,6 +159,7 @@ data class EditorClip(
     val fadeOutMs: Long = 0L,
     val colorGrade: EditorColorGrade = EditorColorGrade(),
     val linkGroupId: String? = null,
+    val groupId: String? = null,
     val hasDetachedAudio: Boolean = false,
     val isReversed: Boolean = false,
     val reversedCachePath: String? = null,
@@ -216,7 +223,8 @@ data class EditorTextOverlay(
     val pillCornerRadiusFactor: Float = 0.36f,
     val pillPaddingHFactor: Float = 0.55f,
     val pillPaddingVFactor: Float = 0.28f,
-    val isSubtitle: Boolean = false
+    val isSubtitle: Boolean = false,
+    val groupId: String? = null
 ) {
     val durationMs: Long
         get() = (endMs - startMs).coerceAtLeast(250L)
@@ -259,6 +267,7 @@ data class EditorAudioTrack(
     val fadeInMs: Long = 0L,
     val fadeOutMs: Long = 0L,
     val linkGroupId: String? = null,
+    val groupId: String? = null,
     val speed: Float = 1f,
     val isReversed: Boolean = false,
     val reversedCachePath: String? = null
@@ -610,6 +619,7 @@ data class EditorUiState(
     val activeClipId: String? = null,
     val activeAudioClipId: String? = null,
     val activeTextId: String? = null,
+    val selectedTimelineKeys: Set<String> = emptySet(),
     val activeTool: EditorToolTab? = null,
     val activeSheet: EditorSheetType? = null,
     val isToolSheetExpanded: Boolean = false,
@@ -636,8 +646,18 @@ data class EditorUiState(
     val activeText: EditorTextOverlay?
         get() = if (activeTextId != null) project?.textOverlays?.firstOrNull { it.id == activeTextId } else null
 
+    val isMultiSelected: Boolean
+        get() = selectedTimelineKeys.size >= 2
+
     val hasAnySelection: Boolean
-        get() = activeClip != null || activeAudioClip != null || activeText != null
+        get() = activeClip != null || activeAudioClip != null || activeText != null || selectedTimelineKeys.isNotEmpty()
+
+    fun isItemSelected(type: EditorTrackType, id: String): Boolean =
+        timelineItemKey(type, id) in selectedTimelineKeys || when (type) {
+            EditorTrackType.VIDEO -> id == activeClipId
+            EditorTrackType.AUDIO -> id == activeAudioClipId
+            EditorTrackType.TEXT -> id == activeTextId
+        }
 
     fun isToolEligible(tool: EditorToolTab): Boolean = when (tool) {
         EditorToolTab.EDIT -> hasAnySelection

@@ -235,6 +235,12 @@ fun EditorScreen(
     onResetAudioFades: () -> Unit = {},
     onResetTextStyle: () -> Unit = {},
     onChooseExportFolder: () -> Unit = {},
+    onTapTimelineItem: (EditorTrackType, String) -> Unit = { _, _ -> },
+    onEnsureItemSelectedForMenu: (EditorTrackType, String) -> Unit = { _, _ -> },
+    onGroupSelected: () -> Unit = {},
+    onUngroupItems: (String?) -> Unit = {},
+    onDeleteSelected: () -> Unit = {},
+    onDeleteGroup: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = uiState.project
@@ -655,7 +661,14 @@ fun EditorScreen(
             onSetClipFades = onSetClipFadesById,
             onSetAudioFades = onSetAudioFadesById,
             onCloseGap = onCloseGap,
-            onSetClipTransition = onSetClipTransition
+            onSetClipTransition = onSetClipTransition,
+            selectedTimelineKeys = uiState.selectedTimelineKeys,
+            onTapTimelineItem = onTapTimelineItem,
+            onEnsureItemSelectedForMenu = onEnsureItemSelectedForMenu,
+            onGroupSelected = onGroupSelected,
+            onUngroupItem = onUngroupItems,
+            onDeleteSelected = onDeleteSelected,
+            onDeleteGroup = onDeleteGroup
         )
     }
 
@@ -747,7 +760,11 @@ fun EditorScreen(
             onDeleteAudio = onDeleteAudioTrack,
             onEditText = { editingTextTarget = it },
             onDuplicateText = onDuplicateText,
-            onDeleteText = onDeleteText
+            onDeleteText = onDeleteText,
+            selectedTimelineKeys = uiState.selectedTimelineKeys,
+            onGroupSelected = onGroupSelected,
+            onUngroupSelected = { onUngroupItems(null) },
+            onDeleteSelected = onDeleteSelected
         )
     }
 
@@ -818,7 +835,9 @@ fun EditorScreen(
             val maxExpandedSheetH = (
                 maxHeight - topBarReserve - minViewportH - dividerReserve - bottomRailReserve
                 ).coerceAtLeast(220.dp)
-            val expandedSheetH = (maxHeight * 0.42f).coerceIn(240.dp, maxExpandedSheetH)
+            val isFontPickerSheetOpen = uiState.activeSheet == EditorSheetType.TEXT_STYLE && expandedSheetSubTab == 0
+            val sheetFraction = if (isFontPickerSheetOpen) 0.50f else 0.42f
+            val expandedSheetH = (maxHeight * sheetFraction).coerceIn(if (isFontPickerSheetOpen) 340.dp else 240.dp, maxExpandedSheetH)
 
             Column(modifier = Modifier.fillMaxSize()) {
                 topBarContent()

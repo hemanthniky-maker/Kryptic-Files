@@ -30,6 +30,7 @@ import com.example.model.EditorTrackType
 import com.example.model.EditorTransitionType
 import com.example.model.EditorUiState
 import com.example.model.NewProjectConfig
+import com.example.model.timelineItemKey
 import com.example.util.FileHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -278,9 +279,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     exportSettings = if (currentAfterImport == null && pending != null) {
                         it.exportSettings.copy(resolution = pending.resolution)
                     } else it.exportSettings,
-                    activeClipId = imported.first().id,
+                    activeClipId = null,
                     activeAudioClipId = null,
                     activeTextId = null,
+                    selectedTimelineKeys = emptySet(),
                     activeTool = if (currentAfterImport == null) null else it.activeTool,
                     activeSheet = if (currentAfterImport == null) null else it.activeSheet,
                     isToolSheetExpanded = if (currentAfterImport == null) false else it.isToolSheetExpanded,
@@ -330,7 +332,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     latestProject.copy(audioTracks = latestProject.audioTracks + track).ensureTracksAndClamp(),
                     activeClipId = null,
                     activeAudioClipId = track.id,
-                    activeTextId = null
+                    activeTextId = null,
+                    selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.AUDIO, track.id))
                 )
                 _uiState.update {
                     it.copy(
@@ -374,9 +377,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     project = sanitized,
                     pendingNewProjectConfig = null,
-                    activeClipId = validClips.firstOrNull()?.id,
+                    activeClipId = null,
                     activeAudioClipId = null,
                     activeTextId = null,
+                    selectedTimelineKeys = emptySet(),
                     activeTool = null,
                     activeSheet = null,
                     playheadMs = 0L,
@@ -455,6 +459,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeClipId = null,
                 activeAudioClipId = null,
                 activeTextId = null,
+                selectedTimelineKeys = emptySet(),
                 activeTool = null,
                 activeSheet = null,
                 playheadMs = 0L,
@@ -508,14 +513,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             val keepExpanded = it.isToolSheetExpanded && (safeTool != null || safeSheet != null)
+            val validKeys = pruneSelectedKeys(prev, it.selectedTimelineKeys)
             it.copy(
                 project = prev,
-                activeClipId = activeClip?.id,
-                activeAudioClipId = activeAudio,
-                activeTextId = activeText,
-                activeTool = if (keepExpanded) safeTool else null,
-                activeSheet = if (keepExpanded) safeSheet else null,
-                isToolSheetExpanded = keepExpanded,
+                activeClipId = if (validKeys.size >= 2) null else activeClip?.id,
+                activeAudioClipId = if (validKeys.size >= 2) null else activeAudio,
+                activeTextId = if (validKeys.size >= 2) null else activeText,
+                selectedTimelineKeys = validKeys,
+                activeTool = if (keepExpanded && validKeys.size < 2) safeTool else null,
+                activeSheet = if (keepExpanded && validKeys.size < 2) safeSheet else null,
+                isToolSheetExpanded = keepExpanded && validKeys.size < 2,
                 playheadMs = it.playheadMs.coerceIn(0L, prev.totalDurationMs),
                 hasUnsavedChanges = prev != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
@@ -563,14 +570,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             val keepExpanded = it.isToolSheetExpanded && (safeTool != null || safeSheet != null)
+            val validKeys = pruneSelectedKeys(next, it.selectedTimelineKeys)
             it.copy(
                 project = next,
-                activeClipId = activeClip?.id,
-                activeAudioClipId = activeAudio,
-                activeTextId = activeText,
-                activeTool = if (keepExpanded) safeTool else null,
-                activeSheet = if (keepExpanded) safeSheet else null,
-                isToolSheetExpanded = keepExpanded,
+                activeClipId = if (validKeys.size >= 2) null else activeClip?.id,
+                activeAudioClipId = if (validKeys.size >= 2) null else activeAudio,
+                activeTextId = if (validKeys.size >= 2) null else activeText,
+                selectedTimelineKeys = validKeys,
+                activeTool = if (keepExpanded && validKeys.size < 2) safeTool else null,
+                activeSheet = if (keepExpanded && validKeys.size < 2) safeSheet else null,
+                isToolSheetExpanded = keepExpanded && validKeys.size < 2,
                 playheadMs = it.playheadMs.coerceIn(0L, next.totalDurationMs),
                 hasUnsavedChanges = next != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
@@ -633,6 +642,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeClipId = clipId,
                 activeAudioClipId = null,
                 activeTextId = null,
+                selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.VIDEO, clipId)),
                 activeTool = if (keepExpanded) nextTool else null,
                 activeSheet = if (keepExpanded) nextSheet else null,
                 isToolSheetExpanded = keepExpanded,
@@ -666,10 +676,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 else -> null
             }
             val keepExpanded = it.isToolSheetExpanded && if (it.activeSheet != null) nextSheet != null else (nextSheet != null || nextTool != null)
+            val resolvedClipId = if (audioClipId != null) null else it.activeClipId
+            val nextKeys = when {
+                audioClipId != null -> setOf(timelineItemKey(EditorTrackType.AUDIO, audioClipId))
+                resolvedClipId != null -> setOf(timelineItemKey(EditorTrackType.VIDEO, resolvedClipId))
+                else -> emptySet()
+            }
             it.copy(
-                activeClipId = if (audioClipId != null) null else it.activeClipId,
+                activeClipId = resolvedClipId,
                 activeAudioClipId = audioClipId,
                 activeTextId = null,
+                selectedTimelineKeys = nextKeys,
                 activeTool = if (keepExpanded) nextTool else null,
                 activeSheet = if (keepExpanded) nextSheet else null,
                 isToolSheetExpanded = keepExpanded,
@@ -706,10 +723,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 else -> null
             }
             val keepExpanded = it.isToolSheetExpanded && if (it.activeSheet != null) nextSheet != null else (nextSheet != null || nextTool != null)
+            val resolvedClipId = if (textId != null) null else it.activeClipId
+            val nextKeys = when {
+                textId != null -> setOf(timelineItemKey(EditorTrackType.TEXT, textId))
+                resolvedClipId != null -> setOf(timelineItemKey(EditorTrackType.VIDEO, resolvedClipId))
+                else -> emptySet()
+            }
             it.copy(
-                activeClipId = if (textId != null) null else it.activeClipId,
+                activeClipId = resolvedClipId,
                 activeTextId = textId,
                 activeAudioClipId = null,
+                selectedTimelineKeys = nextKeys,
                 activeTool = if (keepExpanded) nextTool else null,
                 activeSheet = if (keepExpanded) nextSheet else null,
                 isToolSheetExpanded = keepExpanded,
@@ -722,6 +746,261 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Tap-to-multi-select timeline items across Video, Audio, and Text tracks.
+     * - Tapping an unselected item adds it to selection (entering single-select if count == 1, or multi-select if >= 2).
+     * - Tapping an already-selected item toggles it out of selection.
+     */
+    fun tapTimelineItem(type: EditorTrackType, id: String) {
+        val project = _uiState.value.project ?: return
+        val exists = when (type) {
+            EditorTrackType.VIDEO -> project.clips.any { it.id == id }
+            EditorTrackType.AUDIO -> project.audioTracks.any { it.id == id }
+            EditorTrackType.TEXT -> project.textOverlays.any { it.id == id }
+        }
+        if (!exists) return
+
+        val state = _uiState.value
+        val baseKeys = state.selectedTimelineKeys.ifEmpty {
+            buildSet {
+                state.activeClipId?.let { add(timelineItemKey(EditorTrackType.VIDEO, it)) }
+                state.activeAudioClipId?.let { add(timelineItemKey(EditorTrackType.AUDIO, it)) }
+                state.activeTextId?.let { add(timelineItemKey(EditorTrackType.TEXT, it)) }
+            }
+        }
+        val tappedKey = timelineItemKey(type, id)
+        val nextKeys = if (tappedKey in baseKeys) baseKeys - tappedKey else baseKeys + tappedKey
+
+        when (nextKeys.size) {
+            0 -> clearSelection()
+            1 -> {
+                val remainingKey = nextKeys.first()
+                when {
+                    remainingKey.startsWith("video:") -> selectClip(remainingKey.removePrefix("video:"))
+                    remainingKey.startsWith("audio:") -> selectAudioClip(remainingKey.removePrefix("audio:"))
+                    remainingKey.startsWith("text:") -> selectTextOverlay(remainingKey.removePrefix("text:"))
+                }
+            }
+            else -> {
+                flushContinuousEditIfNeeded()
+                _uiState.update {
+                    it.copy(
+                        activeClipId = null,
+                        activeAudioClipId = null,
+                        activeTextId = null,
+                        selectedTimelineKeys = nextKeys,
+                        activeTool = null,
+                        activeSheet = null,
+                        isToolSheetExpanded = false
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Ensures a long-pressed clip is selected for its contextual menu WITHOUT toggling off
+     * an existing multi-selection that already includes it.
+     */
+    fun ensureItemSelectedForMenu(type: EditorTrackType, id: String) {
+        val state = _uiState.value
+        val key = timelineItemKey(type, id)
+        if (key in state.selectedTimelineKeys || state.isItemSelected(type, id)) {
+            return
+        }
+        when (type) {
+            EditorTrackType.VIDEO -> selectClip(id)
+            EditorTrackType.AUDIO -> selectAudioClip(id)
+            EditorTrackType.TEXT -> selectTextOverlay(id)
+        }
+    }
+
+    fun groupSelectedTimelineItems() {
+        flushContinuousEditIfNeeded()
+        val state = _uiState.value
+        val project = state.project ?: return
+        val keys = state.selectedTimelineKeys
+        if (keys.size < 2) {
+            emit(EditorEvent.ShowMessage("Select at least 2 clips to group"))
+            return
+        }
+        var unlockedSelectedCount = 0
+        project.clips.forEach { c ->
+            if (timelineItemKey(EditorTrackType.VIDEO, c.id) in keys && !project.isTrackLocked(c.trackId)) {
+                unlockedSelectedCount++
+            }
+        }
+        project.audioTracks.forEach { a ->
+            if (timelineItemKey(EditorTrackType.AUDIO, a.id) in keys && !project.isTrackLocked(a.trackId)) {
+                unlockedSelectedCount++
+            }
+        }
+        project.textOverlays.forEach { t ->
+            if (timelineItemKey(EditorTrackType.TEXT, t.id) in keys && !project.isTrackLocked(t.trackId)) {
+                unlockedSelectedCount++
+            }
+        }
+        if (unlockedSelectedCount < 2) {
+            emit(EditorEvent.ShowMessage("Select at least 2 unlocked clips to group"))
+            return
+        }
+
+        val newGroupId = UUID.randomUUID().toString()
+        val updatedClips = project.clips.map { c ->
+            if (timelineItemKey(EditorTrackType.VIDEO, c.id) in keys && !project.isTrackLocked(c.trackId)) {
+                c.copy(groupId = newGroupId)
+            } else c
+        }
+        val updatedAudios = project.audioTracks.map { a ->
+            if (timelineItemKey(EditorTrackType.AUDIO, a.id) in keys && !project.isTrackLocked(a.trackId)) {
+                a.copy(groupId = newGroupId)
+            } else a
+        }
+        val updatedTexts = project.textOverlays.map { t ->
+            if (timelineItemKey(EditorTrackType.TEXT, t.id) in keys && !project.isTrackLocked(t.trackId)) {
+                t.copy(groupId = newGroupId)
+            } else t
+        }
+        commitProject(
+            project.copy(
+                clips = updatedClips,
+                audioTracks = updatedAudios,
+                textOverlays = updatedTexts
+            ).ensureTracksAndClamp(),
+            activeClipId = state.activeClipId,
+            activeAudioClipId = state.activeAudioClipId,
+            activeTextId = state.activeTextId,
+            selectedTimelineKeys = keys
+        )
+        emit(EditorEvent.ShowMessage("Grouped $unlockedSelectedCount clips"))
+    }
+
+    fun ungroupTimelineItems(anchorKey: String? = null) {
+        flushContinuousEditIfNeeded()
+        val state = _uiState.value
+        val project = state.project ?: return
+        val keys = buildSet {
+            addAll(state.selectedTimelineKeys)
+            if (anchorKey != null) add(anchorKey)
+        }
+        val targetGroupIds = buildSet {
+            project.clips.forEach { c ->
+                if (timelineItemKey(EditorTrackType.VIDEO, c.id) in keys) c.groupId?.let(::add)
+            }
+            project.audioTracks.forEach { a ->
+                if (timelineItemKey(EditorTrackType.AUDIO, a.id) in keys) a.groupId?.let(::add)
+            }
+            project.textOverlays.forEach { t ->
+                if (timelineItemKey(EditorTrackType.TEXT, t.id) in keys) t.groupId?.let(::add)
+            }
+        }
+        if (targetGroupIds.isEmpty()) return
+
+        val updatedClips = project.clips.map { c ->
+            if (c.groupId in targetGroupIds) c.copy(groupId = null) else c
+        }
+        val updatedAudios = project.audioTracks.map { a ->
+            if (a.groupId in targetGroupIds) a.copy(groupId = null) else a
+        }
+        val updatedTexts = project.textOverlays.map { t ->
+            if (t.groupId in targetGroupIds) t.copy(groupId = null) else t
+        }
+        commitProject(
+            project.copy(
+                clips = updatedClips,
+                audioTracks = updatedAudios,
+                textOverlays = updatedTexts
+            ).ensureTracksAndClamp(),
+            activeClipId = state.activeClipId,
+            activeAudioClipId = state.activeAudioClipId,
+            activeTextId = state.activeTextId,
+            selectedTimelineKeys = state.selectedTimelineKeys
+        )
+        emit(EditorEvent.ShowMessage("Ungrouped clips"))
+    }
+
+    fun deleteSelectedTimelineItems() {
+        val state = _uiState.value
+        if (state.selectedTimelineKeys.isEmpty()) return
+        deleteTimelineItemsByKeys(state.selectedTimelineKeys)
+    }
+
+    fun deleteTimelineGroup(groupId: String) {
+        val project = _uiState.value.project ?: return
+        val groupKeys = buildSet {
+            project.clips.forEach { if (it.groupId == groupId) add(timelineItemKey(EditorTrackType.VIDEO, it.id)) }
+            project.audioTracks.forEach { if (it.groupId == groupId) add(timelineItemKey(EditorTrackType.AUDIO, it.id)) }
+            project.textOverlays.forEach { if (it.groupId == groupId) add(timelineItemKey(EditorTrackType.TEXT, it.id)) }
+        }
+        if (groupKeys.isNotEmpty()) {
+            deleteTimelineItemsByKeys(groupKeys)
+        }
+    }
+
+    private fun deleteTimelineItemsByKeys(keys: Set<String>) {
+        flushContinuousEditIfNeeded()
+        val project = _uiState.value.project ?: return
+        val videoIdsToDelete = project.clips
+            .filter { timelineItemKey(EditorTrackType.VIDEO, it.id) in keys && !project.isTrackLocked(it.trackId) }
+            .map { it.id }
+            .toMutableSet()
+        val audioIdsToDelete = project.audioTracks
+            .filter { timelineItemKey(EditorTrackType.AUDIO, it.id) in keys && !project.isTrackLocked(it.trackId) }
+            .map { it.id }
+            .toMutableSet()
+        val textIdsToDelete = project.textOverlays
+            .filter { timelineItemKey(EditorTrackType.TEXT, it.id) in keys && !project.isTrackLocked(it.trackId) }
+            .map { it.id }
+            .toSet()
+
+        if (videoIdsToDelete.isEmpty() && audioIdsToDelete.isEmpty() && textIdsToDelete.isEmpty()) {
+            notifyTrackLocked()
+            return
+        }
+
+        var preservedLastVideo = false
+        val remainingVideoCheck = project.clips.filterNot { it.id in videoIdsToDelete }
+        if (remainingVideoCheck.isEmpty() && project.clips.isNotEmpty()) {
+            if (audioIdsToDelete.isEmpty() && textIdsToDelete.isEmpty() && videoIdsToDelete.size == 1) {
+                emit(EditorEvent.ShowMessage("A project needs at least one video or image clip."))
+                return
+            }
+            val keeper = project.clips.first()
+            videoIdsToDelete.remove(keeper.id)
+            preservedLastVideo = true
+        }
+
+        val deletedLinkGroups = project.clips
+            .filter { it.id in videoIdsToDelete }
+            .mapNotNull { it.linkGroupId }
+            .toSet()
+
+        val remainingClips = project.clips.filterNot { it.id in videoIdsToDelete }
+        val remainingAudios = project.audioTracks.filterNot { aud ->
+            aud.id in audioIdsToDelete || (aud.linkGroupId != null && aud.linkGroupId in deletedLinkGroups)
+        }
+        val remainingTexts = project.textOverlays.filterNot { it.id in textIdsToDelete }
+
+        val deletedCount = videoIdsToDelete.size + audioIdsToDelete.size + textIdsToDelete.size
+        commitProject(
+            project.copy(
+                clips = remainingClips,
+                audioTracks = remainingAudios,
+                textOverlays = remainingTexts
+            ).ensureTracksAndClamp(),
+            activeClipId = null,
+            activeAudioClipId = null,
+            activeTextId = null,
+            selectedTimelineKeys = emptySet()
+        )
+        _uiState.update { it.copy(activeTool = null, activeSheet = null, isToolSheetExpanded = false) }
+        if (preservedLastVideo) {
+            emit(EditorEvent.ShowMessage("Deleted $deletedCount item(s); kept 1 video clip"))
+        } else {
+            emit(EditorEvent.ShowMessage("Deleted $deletedCount clip(s)"))
+        }
+    }
+
     fun clearSelection() {
         flushContinuousEditIfNeeded()
         _uiState.update { state ->
@@ -729,6 +1008,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeClipId = null,
                 activeAudioClipId = null,
                 activeTextId = null,
+                selectedTimelineKeys = emptySet(),
                 activeTool = null,
                 activeSheet = null,
                 isToolSheetExpanded = false
@@ -755,9 +1035,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 null
             }
             val keepExpanded = state.isToolSheetExpanded && (keepTool != null || keepSheet != null)
+            val clipKey = state.activeClipId?.let { setOf(timelineItemKey(EditorTrackType.VIDEO, it)) } ?: emptySet()
             state.copy(
                 activeAudioClipId = null,
                 activeTextId = null,
+                selectedTimelineKeys = clipKey,
                 activeTool = if (keepExpanded) keepTool else null,
                 activeSheet = if (keepExpanded) keepSheet else null,
                 isToolSheetExpanded = keepExpanded
@@ -1084,7 +1366,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Moves a video/image clip freely in timeline space and/or onto another VIDEO track.
-     * Moves any linked paired audio track in lockstep unless unlinked.
+     * Moves any linked paired audio track in lockstep unless unlinked, and shifts any Option B
+     * cross-track group members together while preserving each member's track & relative offsets.
      */
     fun moveClip(
         clipId: String,
@@ -1097,8 +1380,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (project.isTrackLocked(clip.trackId) || project.isTrackLocked(targetTrackId)) return
         val targetTrack = project.videoTracks.firstOrNull { it.id == targetTrackId } ?: return
 
+        val gid = clip.groupId
         val intervals = project.clips
-            .filter { it.trackId == targetTrack.id && it.id != clip.id }
+            .filter {
+                it.trackId == targetTrack.id &&
+                    it.id != clip.id &&
+                    (gid == null || it.groupId != gid || targetTrack.id != clip.trackId)
+            }
             .map { it.timelineStartMs to it.timelineEndMs }
         val resolvedStart = resolveNonOverlappingStart(
             intervals = intervals,
@@ -1109,34 +1397,51 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!recordUndo && continuousEditBaseline == null) {
             continuousEditBaseline = project
         }
-        val groupId = clip.linkGroupId
-        val updatedClips = project.clips.map {
-            if (it.id == clipId) it.copy(trackId = targetTrack.id, timelineStartMs = resolvedStart) else it
-        }
-        val updatedAudios = if (groupId != null) {
-            project.audioTracks.map { aud ->
-                if (aud.linkGroupId == groupId && !project.isTrackLocked(aud.trackId)) {
-                    val audIntervals = project.audioTracks
-                        .filter { it.trackId == aud.trackId && it.id != aud.id }
-                        .map { it.startOffsetMs to it.timelineEndMs }
-                    val safeAudStart = resolveNonOverlappingStart(
-                        intervals = audIntervals,
-                        requestedStartMs = resolvedStart,
-                        itemDurationMs = aud.trimmedDurationMs
-                    )
-                    aud.copy(startOffsetMs = safeAudStart)
-                } else aud
+        val nextProj = if (gid != null) {
+            shiftCrossTrackGroup(
+                project = project,
+                groupId = gid,
+                anchorType = EditorTrackType.VIDEO,
+                anchorId = clip.id,
+                anchorOriginStartMs = clip.timelineStartMs,
+                anchorTargetStartMs = resolvedStart,
+                anchorTargetTrackId = targetTrack.id,
+                anchorLinkGroupId = clip.linkGroupId
+            )
+        } else {
+            val linkId = clip.linkGroupId
+            val updatedClips = project.clips.map {
+                if (it.id == clipId) it.copy(trackId = targetTrack.id, timelineStartMs = resolvedStart) else it
             }
-        } else project.audioTracks
-
-        val nextProj = project.copy(
-            clips = updatedClips,
-            audioTracks = updatedAudios,
-            updatedAtMs = System.currentTimeMillis()
-        ).ensureTracksAndClamp()
+            val updatedAudios = if (linkId != null) {
+                project.audioTracks.map { aud ->
+                    if (aud.linkGroupId == linkId && !project.isTrackLocked(aud.trackId)) {
+                        val audIntervals = project.audioTracks
+                            .filter { it.trackId == aud.trackId && it.id != aud.id }
+                            .map { it.startOffsetMs to it.timelineEndMs }
+                        val safeAudStart = resolveNonOverlappingStart(
+                            intervals = audIntervals,
+                            requestedStartMs = resolvedStart,
+                            itemDurationMs = aud.trimmedDurationMs
+                        )
+                        aud.copy(startOffsetMs = safeAudStart)
+                    } else aud
+                }
+            } else project.audioTracks
+            project.copy(
+                clips = updatedClips,
+                audioTracks = updatedAudios,
+                updatedAtMs = System.currentTimeMillis()
+            ).ensureTracksAndClamp()
+        }
 
         if (recordUndo) {
-            commitProject(nextProj, activeClipId = clipId)
+            val preserveMulti = _uiState.value.selectedTimelineKeys.size >= 2
+            commitProject(
+                nextProj,
+                activeClipId = if (preserveMulti) null else clipId,
+                selectedTimelineKeys = if (preserveMulti) _uiState.value.selectedTimelineKeys else null
+            )
         } else {
             _uiState.update {
                 it.copy(
@@ -1245,7 +1550,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
         commitProject(
             project.copy(clips = updatedClips, audioTracks = updatedAudios).ensureTracksAndClamp(),
-            activeClipId = secondPart.id
+            activeClipId = secondPart.id,
+            activeAudioClipId = null,
+            activeTextId = null,
+            selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.VIDEO, secondPart.id))
         )
         loadClipVisuals(secondPart)
     }
@@ -1310,7 +1618,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             project.copy(clips = unlinkedClips, audioTracks = updatedAudios).ensureTracksAndClamp(),
             activeClipId = null,
             activeAudioClipId = secondPart.id,
-            activeTextId = null
+            activeTextId = null,
+            selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.AUDIO, secondPart.id))
         )
     }
 
@@ -1351,7 +1660,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             project.copy(textOverlays = updatedTexts).ensureTracksAndClamp(),
             activeClipId = null,
             activeAudioClipId = null,
-            activeTextId = secondPart.id
+            activeTextId = secondPart.id,
+            selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.TEXT, secondPart.id))
         )
     }
 
@@ -1539,7 +1849,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val clone = active.copy(
             id = UUID.randomUUID().toString(),
             timelineStartMs = startPos,
-            linkGroupId = cloneLinkId
+            linkGroupId = cloneLinkId,
+            groupId = null
         )
         val clonedAudio = if (active.linkGroupId != null && cloneLinkId != null) {
             project.audioTracks.firstOrNull { it.linkGroupId == active.linkGroupId }?.let { linked ->
@@ -1554,7 +1865,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val audClone = linked.copy(
                     id = UUID.randomUUID().toString(),
                     startOffsetMs = audStart,
-                    linkGroupId = cloneLinkId
+                    linkGroupId = cloneLinkId,
+                    groupId = null
                 )
                 _waveforms.value[linked.id]?.let { peaks ->
                     _waveforms.update { it + (audClone.id to peaks) }
@@ -1576,7 +1888,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             ).ensureTracksAndClamp(),
             activeClipId = clone.id,
             activeAudioClipId = null,
-            activeTextId = null
+            activeTextId = null,
+            selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.VIDEO, clone.id))
         )
         loadClipVisuals(clone)
     }
@@ -1609,7 +1922,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             project.copy(clips = remaining, audioTracks = remainingAudios).ensureTracksAndClamp(),
             activeClipId = nextActive,
             activeAudioClipId = null,
-            activeTextId = null
+            activeTextId = null,
+            selectedTimelineKeys = nextActive?.let { setOf(timelineItemKey(EditorTrackType.VIDEO, it)) } ?: emptySet()
         )
     }
 
@@ -2121,13 +2435,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             project.copy(textOverlays = project.textOverlays + overlay).ensureTracksAndClamp(),
             activeClipId = null,
             activeAudioClipId = null,
-            activeTextId = overlay.id
+            activeTextId = overlay.id,
+            selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.TEXT, overlay.id))
         )
         _uiState.update {
             it.copy(
                 activeTextId = overlay.id,
                 activeAudioClipId = null,
                 activeClipId = null,
+                selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.TEXT, overlay.id)),
                 activeTool = if (it.isToolSheetExpanded) EditorToolTab.TEXT else null,
                 activeSheet = if (it.isToolSheetExpanded) EditorSheetType.TEXT_STYLE else null
             )
@@ -2255,13 +2571,57 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val target = project.textOverlays.firstOrNull { it.id == id } ?: return
         if (project.isTrackLocked(target.trackId) || project.isTrackLocked(targetTrackId)) return
         val track = project.textTracks.firstOrNull { it.id == targetTrackId } ?: return
-        val span = (newDurationMs ?: target.durationMs).coerceAtLeast(250L)
+        val gid = target.groupId
+        if (gid == null || newDurationMs != null) {
+            val span = (newDurationMs ?: target.durationMs).coerceAtLeast(250L)
+            val intervals = project.textOverlays
+                .filter { it.trackId == track.id && it.id != id }
+                .map { it.startMs to it.endMs }
+            val safeStart = resolveNonOverlappingStart(intervals, requestedStartMs.coerceAtLeast(0L), span)
+            updateTextOverlay(id, recordUndo) {
+                it.copy(trackId = track.id, startMs = safeStart, endMs = safeStart + span)
+            }
+            return
+        }
+
         val intervals = project.textOverlays
-            .filter { it.trackId == track.id && it.id != id }
+            .filter {
+                it.trackId == track.id &&
+                    it.id != id &&
+                    (it.groupId != gid || track.id != target.trackId)
+            }
             .map { it.startMs to it.endMs }
-        val safeStart = resolveNonOverlappingStart(intervals, requestedStartMs.coerceAtLeast(0L), span)
-        updateTextOverlay(id, recordUndo) {
-            it.copy(trackId = track.id, startMs = safeStart, endMs = safeStart + span)
+        val safeStart = resolveNonOverlappingStart(intervals, requestedStartMs.coerceAtLeast(0L), target.durationMs)
+        if (!recordUndo && continuousEditBaseline == null) {
+            continuousEditBaseline = project
+        }
+        val nextProj = shiftCrossTrackGroup(
+            project = project,
+            groupId = gid,
+            anchorType = EditorTrackType.TEXT,
+            anchorId = target.id,
+            anchorOriginStartMs = target.startMs,
+            anchorTargetStartMs = safeStart,
+            anchorTargetTrackId = track.id,
+            anchorLinkGroupId = null
+        )
+        if (recordUndo) {
+            val preserveMulti = _uiState.value.selectedTimelineKeys.size >= 2
+            commitProject(
+                nextProj,
+                activeClipId = null,
+                activeAudioClipId = null,
+                activeTextId = if (preserveMulti) null else id,
+                selectedTimelineKeys = if (preserveMulti) _uiState.value.selectedTimelineKeys else null
+            )
+        } else {
+            _uiState.update {
+                it.copy(
+                    project = nextProj,
+                    playheadMs = it.playheadMs.coerceIn(0L, nextProj.totalDurationMs),
+                    hasUnsavedChanges = nextProj != lastSavedProject
+                )
+            }
         }
     }
 
@@ -2297,11 +2657,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val clone = target.copy(
             id = UUID.randomUUID().toString(),
             startMs = nextStart,
-            endMs = nextStart + span
+            endMs = nextStart + span,
+            groupId = null
         )
         commitProject(
             project.copy(textOverlays = project.textOverlays + clone).ensureTracksAndClamp(),
-            activeTextId = clone.id
+            activeClipId = null,
+            activeAudioClipId = null,
+            activeTextId = clone.id,
+            selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.TEXT, clone.id))
         )
     }
 
@@ -2311,9 +2675,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (project.isTrackLocked(target.trackId)) return
         val updated = project.textOverlays.filterNot { it.id == id }
         val wasActive = _uiState.value.activeTextId == id
+        val remainingKeys = _uiState.value.selectedTimelineKeys - timelineItemKey(EditorTrackType.TEXT, id)
         commitProject(
             project.copy(textOverlays = updated).ensureTracksAndClamp(),
-            activeTextId = if (wasActive) null else _uiState.value.activeTextId
+            activeTextId = if (wasActive) null else _uiState.value.activeTextId,
+            selectedTimelineKeys = remainingKeys
         )
         if (wasActive) {
             _uiState.update { it.copy(activeTool = null, activeSheet = null, isToolSheetExpanded = false) }
@@ -2474,8 +2840,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (project.isTrackLocked(audio.trackId) || project.isTrackLocked(targetTrackId)) return
         val track = project.audioTimelineTracks.firstOrNull { it.id == targetTrackId } ?: return
 
+        val gid = audio.groupId
         val intervals = project.audioTracks
-            .filter { it.trackId == track.id && it.id != audio.id }
+            .filter {
+                it.trackId == track.id &&
+                    it.id != audio.id &&
+                    (gid == null || it.groupId != gid || track.id != audio.trackId)
+            }
             .map { it.startOffsetMs to it.timelineEndMs }
         val resolvedStart = resolveNonOverlappingStart(
             intervals = intervals,
@@ -2485,34 +2856,53 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!recordUndo && continuousEditBaseline == null) {
             continuousEditBaseline = project
         }
-        val groupId = audio.linkGroupId
-        val updatedAudios = project.audioTracks.map {
-            if (it.id == id) it.copy(trackId = track.id, startOffsetMs = resolvedStart) else it
-        }
-        val updatedClips = if (groupId != null) {
-            project.clips.map { c ->
-                if (c.linkGroupId == groupId && !project.isTrackLocked(c.trackId)) {
-                    val clipIntervals = project.clips
-                        .filter { it.trackId == c.trackId && it.id != c.id }
-                        .map { it.timelineStartMs to it.timelineEndMs }
-                    val safeClipStart = resolveNonOverlappingStart(
-                        intervals = clipIntervals,
-                        requestedStartMs = resolvedStart,
-                        itemDurationMs = c.effectiveDurationMs
-                    )
-                    c.copy(timelineStartMs = safeClipStart)
-                } else c
-            }
-        } else project.clips
 
-        val nextProj = project.copy(
-            audioTracks = updatedAudios,
-            clips = updatedClips,
-            updatedAtMs = System.currentTimeMillis()
-        ).ensureTracksAndClamp()
+        val nextProj = if (gid != null) {
+            shiftCrossTrackGroup(
+                project = project,
+                groupId = gid,
+                anchorType = EditorTrackType.AUDIO,
+                anchorId = audio.id,
+                anchorOriginStartMs = audio.startOffsetMs,
+                anchorTargetStartMs = resolvedStart,
+                anchorTargetTrackId = track.id,
+                anchorLinkGroupId = audio.linkGroupId
+            )
+        } else {
+            val linkId = audio.linkGroupId
+            val updatedAudios = project.audioTracks.map {
+                if (it.id == id) it.copy(trackId = track.id, startOffsetMs = resolvedStart) else it
+            }
+            val updatedClips = if (linkId != null) {
+                project.clips.map { c ->
+                    if (c.linkGroupId == linkId && !project.isTrackLocked(c.trackId)) {
+                        val clipIntervals = project.clips
+                            .filter { it.trackId == c.trackId && it.id != c.id }
+                            .map { it.timelineStartMs to it.timelineEndMs }
+                        val safeClipStart = resolveNonOverlappingStart(
+                            intervals = clipIntervals,
+                            requestedStartMs = resolvedStart,
+                            itemDurationMs = c.effectiveDurationMs
+                        )
+                        c.copy(timelineStartMs = safeClipStart)
+                    } else c
+                }
+            } else project.clips
+            project.copy(
+                audioTracks = updatedAudios,
+                clips = updatedClips,
+                updatedAtMs = System.currentTimeMillis()
+            ).ensureTracksAndClamp()
+        }
 
         if (recordUndo) {
-            commitProject(nextProj, activeClipId = null, activeAudioClipId = id)
+            val preserveMulti = _uiState.value.selectedTimelineKeys.size >= 2
+            commitProject(
+                nextProj,
+                activeClipId = null,
+                activeAudioClipId = if (preserveMulti) null else id,
+                selectedTimelineKeys = if (preserveMulti) _uiState.value.selectedTimelineKeys else null
+            )
         } else {
             _uiState.update {
                 it.copy(
@@ -2540,7 +2930,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val clone = audio.copy(
             id = UUID.randomUUID().toString(),
             startOffsetMs = startPos,
-            linkGroupId = null
+            linkGroupId = null,
+            groupId = null
         )
         _waveforms.value[audio.id]?.let { peaks ->
             _waveforms.update { it + (clone.id to peaks) }
@@ -2548,7 +2939,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         commitProject(
             project.copy(audioTracks = project.audioTracks + clone).ensureTracksAndClamp(),
             activeClipId = null,
-            activeAudioClipId = clone.id
+            activeAudioClipId = clone.id,
+            activeTextId = null,
+            selectedTimelineKeys = setOf(timelineItemKey(EditorTrackType.AUDIO, clone.id))
         )
     }
 
@@ -2571,9 +2964,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             project.clips.map { if (it.linkGroupId == groupId) it.copy(linkGroupId = null, hasDetachedAudio = true) else it }
         } else project.clips
         val wasActive = _uiState.value.activeAudioClipId == id
+        val remainingKeys = _uiState.value.selectedTimelineKeys - timelineItemKey(EditorTrackType.AUDIO, id)
         commitProject(
             project.copy(audioTracks = updated, clips = updatedClips).ensureTracksAndClamp(),
-            activeAudioClipId = if (wasActive) null else _uiState.value.activeAudioClipId
+            activeAudioClipId = if (wasActive) null else _uiState.value.activeAudioClipId,
+            selectedTimelineKeys = remainingKeys
         )
         if (wasActive) {
             _uiState.update { it.copy(activeTool = null, activeSheet = null, isToolSheetExpanded = false) }
@@ -2788,7 +3183,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         updated: EditorProject,
         activeClipId: String? = _uiState.value.activeClipId,
         activeAudioClipId: String? = _uiState.value.activeAudioClipId,
-        activeTextId: String? = _uiState.value.activeTextId
+        activeTextId: String? = _uiState.value.activeTextId,
+        selectedTimelineKeys: Set<String>? = null
     ) {
         continuousEditBaseline = null
         val current = _uiState.value.project
@@ -2804,17 +3200,147 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val safeText = if (activeTextId != null) {
                 stamped.textOverlays.firstOrNull { t -> t.id == activeTextId }?.id
             } else null
+            val resolvedKeys = when {
+                selectedTimelineKeys != null -> pruneSelectedKeys(stamped, selectedTimelineKeys)
+                it.selectedTimelineKeys.size >= 2 -> pruneSelectedKeys(stamped, it.selectedTimelineKeys)
+                else -> buildSet {
+                    safeActive?.let { id -> add(timelineItemKey(EditorTrackType.VIDEO, id)) }
+                    safeAudio?.let { id -> add(timelineItemKey(EditorTrackType.AUDIO, id)) }
+                    safeText?.let { id -> add(timelineItemKey(EditorTrackType.TEXT, id)) }
+                }
+            }
             it.copy(
                 project = stamped,
-                activeClipId = safeActive,
-                activeAudioClipId = safeAudio,
-                activeTextId = safeText,
+                activeClipId = if (resolvedKeys.size >= 2) null else safeActive,
+                activeAudioClipId = if (resolvedKeys.size >= 2) null else safeAudio,
+                activeTextId = if (resolvedKeys.size >= 2) null else safeText,
+                selectedTimelineKeys = resolvedKeys,
                 playheadMs = it.playheadMs.coerceIn(0L, stamped.totalDurationMs),
                 hasUnsavedChanges = stamped != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty()
             )
         }
+    }
+
+    private fun pruneSelectedKeys(project: EditorProject, keys: Set<String>): Set<String> {
+        if (keys.isEmpty()) return emptySet()
+        val videoIds = project.clips.map { it.id }.toSet()
+        val audioIds = project.audioTracks.map { it.id }.toSet()
+        val textIds = project.textOverlays.map { it.id }.toSet()
+        return keys.filterTo(mutableSetOf()) { key ->
+            when {
+                key.startsWith("video:") -> key.removePrefix("video:") in videoIds
+                key.startsWith("audio:") -> key.removePrefix("audio:") in audioIds
+                key.startsWith("text:") -> key.removePrefix("text:") in textIds
+                else -> false
+            }
+        }
+    }
+
+    private fun shiftCrossTrackGroup(
+        project: EditorProject,
+        groupId: String,
+        anchorType: EditorTrackType,
+        anchorId: String,
+        anchorOriginStartMs: Long,
+        anchorTargetStartMs: Long,
+        anchorTargetTrackId: String,
+        anchorLinkGroupId: String?
+    ): EditorProject {
+        val rawDelta = anchorTargetStartMs - anchorOriginStartMs
+        val memberStarts = buildList {
+            project.clips.forEach { if (it.groupId == groupId && !project.isTrackLocked(it.trackId)) add(it.timelineStartMs) }
+            project.audioTracks.forEach { if (it.groupId == groupId && !project.isTrackLocked(it.trackId)) add(it.startOffsetMs) }
+            project.textOverlays.forEach { if (it.groupId == groupId && !project.isTrackLocked(it.trackId)) add(it.startMs) }
+        }
+        val minMemberStart = memberStarts.minOrNull() ?: 0L
+        val deltaMs = rawDelta.coerceAtLeast(-minMemberStart)
+
+        val updatedClips = project.clips.map { c ->
+            val isAnchor = anchorType == EditorTrackType.VIDEO && c.id == anchorId
+            val isGroupMember = c.groupId == groupId && !project.isTrackLocked(c.trackId)
+            val isLinkedFromAnchor = anchorLinkGroupId != null && c.linkGroupId == anchorLinkGroupId && !project.isTrackLocked(c.trackId)
+            when {
+                isAnchor -> {
+                    val safeStart = (c.timelineStartMs + deltaMs).coerceAtLeast(0L)
+                    c.copy(trackId = anchorTargetTrackId, timelineStartMs = safeStart)
+                }
+                isGroupMember -> {
+                    val desired = (c.timelineStartMs + deltaMs).coerceAtLeast(0L)
+                    val nonGroupIntervals = project.clips
+                        .filter { it.trackId == c.trackId && it.groupId != groupId && it.id != c.id }
+                        .map { it.timelineStartMs to it.timelineEndMs }
+                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, c.effectiveDurationMs)
+                    c.copy(timelineStartMs = safe)
+                }
+                isLinkedFromAnchor -> {
+                    val desired = (anchorOriginStartMs + deltaMs).coerceAtLeast(0L)
+                    val nonGroupIntervals = project.clips
+                        .filter { it.trackId == c.trackId && it.groupId != groupId && it.id != c.id }
+                        .map { it.timelineStartMs to it.timelineEndMs }
+                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, c.effectiveDurationMs)
+                    c.copy(timelineStartMs = safe)
+                }
+                else -> c
+            }
+        }
+
+        val updatedAudios = project.audioTracks.map { a ->
+            val isAnchor = anchorType == EditorTrackType.AUDIO && a.id == anchorId
+            val isGroupMember = a.groupId == groupId && !project.isTrackLocked(a.trackId)
+            val isLinkedFromAnchor = anchorLinkGroupId != null && a.linkGroupId == anchorLinkGroupId && !project.isTrackLocked(a.trackId)
+            when {
+                isAnchor -> {
+                    val safeStart = (a.startOffsetMs + deltaMs).coerceAtLeast(0L)
+                    a.copy(trackId = anchorTargetTrackId, startOffsetMs = safeStart)
+                }
+                isGroupMember -> {
+                    val desired = (a.startOffsetMs + deltaMs).coerceAtLeast(0L)
+                    val nonGroupIntervals = project.audioTracks
+                        .filter { it.trackId == a.trackId && it.groupId != groupId && it.id != a.id }
+                        .map { it.startOffsetMs to it.timelineEndMs }
+                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, a.trimmedDurationMs)
+                    a.copy(startOffsetMs = safe)
+                }
+                isLinkedFromAnchor -> {
+                    val desired = (anchorOriginStartMs + deltaMs).coerceAtLeast(0L)
+                    val nonGroupIntervals = project.audioTracks
+                        .filter { it.trackId == a.trackId && it.groupId != groupId && it.id != a.id }
+                        .map { it.startOffsetMs to it.timelineEndMs }
+                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, a.trimmedDurationMs)
+                    a.copy(startOffsetMs = safe)
+                }
+                else -> a
+            }
+        }
+
+        val updatedTexts = project.textOverlays.map { t ->
+            val isAnchor = anchorType == EditorTrackType.TEXT && t.id == anchorId
+            val isGroupMember = t.groupId == groupId && !project.isTrackLocked(t.trackId)
+            when {
+                isAnchor -> {
+                    val safeStart = (t.startMs + deltaMs).coerceAtLeast(0L)
+                    t.copy(trackId = anchorTargetTrackId, startMs = safeStart, endMs = safeStart + t.durationMs)
+                }
+                isGroupMember -> {
+                    val desired = (t.startMs + deltaMs).coerceAtLeast(0L)
+                    val nonGroupIntervals = project.textOverlays
+                        .filter { it.trackId == t.trackId && it.groupId != groupId && it.id != t.id }
+                        .map { it.startMs to it.endMs }
+                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, t.durationMs)
+                    t.copy(startMs = safe, endMs = safe + t.durationMs)
+                }
+                else -> t
+            }
+        }
+
+        return project.copy(
+            clips = updatedClips,
+            audioTracks = updatedAudios,
+            textOverlays = updatedTexts,
+            updatedAtMs = System.currentTimeMillis()
+        ).ensureTracksAndClamp()
     }
 
     private fun pushUndoSnapshot(snapshot: EditorProject) {

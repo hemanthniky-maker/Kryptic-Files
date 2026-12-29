@@ -763,4 +763,89 @@ class EditorViewModelRobolectricTest {
         val loadedTxt = loaded.textOverlays.first { it.id == "txt1" }
         assertEquals("montserrat", loadedTxt.fontKey)
     }
+
+    @Test
+    fun `openDraft starts unselected and multi-select cross-track grouping moves ungroups deletes and persists`() {
+        val vm = openTestProject(baseProject())
+
+        // Newly opened project starts with zero selection
+        assertNull(vm.uiState.value.activeClipId)
+        assertNull(vm.uiState.value.activeAudioClipId)
+        assertNull(vm.uiState.value.activeTextId)
+        assertTrue(vm.uiState.value.selectedTimelineKeys.isEmpty())
+
+        // Tap clip1 (single-select), open tool sheet, then tap aud1 (multi-select closes sheet)
+        vm.tapTimelineItem(EditorTrackType.VIDEO, "clip1")
+        assertEquals("clip1", vm.uiState.value.activeClipId)
+        assertEquals(setOf("video:clip1"), vm.uiState.value.selectedTimelineKeys)
+        vm.openSheet(EditorSheetType.SPEED)
+        assertTrue(vm.uiState.value.isToolSheetExpanded)
+
+        vm.tapTimelineItem(EditorTrackType.AUDIO, "aud1")
+        assertTrue(vm.uiState.value.isMultiSelected)
+        assertNull(vm.uiState.value.activeClipId)
+        assertNull(vm.uiState.value.activeAudioClipId)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+        assertEquals(setOf("video:clip1", "audio:aud1"), vm.uiState.value.selectedTimelineKeys)
+
+        // Tap txt1 to include a third track in the selection
+        vm.tapTimelineItem(EditorTrackType.TEXT, "txt1")
+        assertEquals(setOf("video:clip1", "audio:aud1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
+
+        // ensureItemSelectedForMenu must preserve existing multi-selection
+        vm.ensureItemSelectedForMenu(EditorTrackType.VIDEO, "clip1")
+        assertEquals(setOf("video:clip1", "audio:aud1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
+
+        // Tapping an already selected item removes it; leaving 2 items still multi-selected
+        vm.tapTimelineItem(EditorTrackType.VIDEO, "clip1")
+        assertEquals(setOf("audio:aud1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
+        // Re-add clip1 and group all 3 across tracks
+        vm.tapTimelineItem(EditorTrackType.VIDEO, "clip1")
+        vm.groupSelectedTimelineItems()
+
+        val grouped = vm.uiState.value.project!!
+        val gid = grouped.clips.first { it.id == "clip1" }.groupId
+        assertNotNull(gid)
+        assertEquals(gid, grouped.audioTracks.first { it.id == "aud1" }.groupId)
+        assertEquals(gid, grouped.textOverlays.first { it.id == "txt1" }.groupId)
+        // Unrelated items remain ungrouped
+        assertNull(grouped.clips.first { it.id == "img1" }.groupId)
+        assertNull(grouped.textOverlays.first { it.id == "txt2" }.groupId)
+
+        // Storage roundtrip persists groupId across all 3 track types
+        runBlocking { EditorStorage.saveDraft(app, grouped) }
+        val reloaded = runBlocking { EditorStorage.loadDraft(app, grouped.id) }!!
+        assertEquals(gid, reloaded.clips.first { it.id == "clip1" }.groupId)
+        assertEquals(gid, reloaded.audioTracks.first { it.id == "aud1" }.groupId)
+        assertEquals(gid, reloaded.textOverlays.first { it.id == "txt1" }.groupId)
+
+        // Move clip1 +150ms -> aud1 (1000->1150) and txt1 (1000->1150) shift identically on their own tracks
+        // (staying clear of non-group txt2 starting at 4200ms)
+        vm.moveClip("clip1", "v1", 150L, recordUndo = true)
+        val afterMove = vm.uiState.value.project!!
+        assertEquals(150L, afterMove.clips.first { it.id == "clip1" }.timelineStartMs)
+        assertEquals(1_150L, afterMove.audioTracks.first { it.id == "aud1" }.startOffsetMs)
+        assertEquals(1_150L, afterMove.textOverlays.first { it.id == "txt1" }.startMs)
+        // img1 not in group stays at 6000ms
+        assertEquals(6_000L, afterMove.clips.first { it.id == "img1" }.timelineStartMs)
+
+        // Ungroup clears groupId on all members
+        vm.ungroupTimelineItems("video:clip1")
+        val afterUngroup = vm.uiState.value.project!!
+        assertNull(afterUngroup.clips.first { it.id == "clip1" }.groupId)
+        assertNull(afterUngroup.audioTracks.first { it.id == "aud1" }.groupId)
+        assertNull(afterUngroup.textOverlays.first { it.id == "txt1" }.groupId)
+
+        // Re-group (items stay selected after ungroup), then delete group removes all 3 members (img1 remains)
+        assertEquals(setOf("video:clip1", "audio:aud1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
+        vm.groupSelectedTimelineItems()
+        val gid2 = vm.uiState.value.project!!.clips.first { it.id == "clip1" }.groupId!!
+        vm.deleteTimelineGroup(gid2)
+        val afterDelete = vm.uiState.value.project!!
+        assertFalse(afterDelete.clips.any { it.id == "clip1" })
+        assertTrue(afterDelete.clips.any { it.id == "img1" })
+        assertFalse(afterDelete.audioTracks.any { it.id == "aud1" })
+        assertFalse(afterDelete.textOverlays.any { it.id == "txt1" })
+        assertTrue(vm.uiState.value.selectedTimelineKeys.isEmpty())
+    }
 }

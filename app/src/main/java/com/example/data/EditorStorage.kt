@@ -467,6 +467,7 @@ object EditorStorage {
                     put("fadeInMs", c.fadeInMs)
                     put("fadeOutMs", c.fadeOutMs)
                     c.linkGroupId?.let { put("linkGroupId", it) }
+                    c.groupId?.let { put("groupId", it) }
                     put("hasDetachedAudio", c.hasDetachedAudio)
                     put("isReversed", c.isReversed)
                     c.reversedCachePath?.let { put("reversedCachePath", it) }
@@ -518,6 +519,7 @@ object EditorStorage {
                     put("pillPaddingHFactor", t.pillPaddingHFactor.toDouble())
                     put("pillPaddingVFactor", t.pillPaddingVFactor.toDouble())
                     put("isSubtitle", t.isSubtitle)
+                    t.groupId?.let { put("groupId", it) }
                 })
             }
         })
@@ -538,6 +540,7 @@ object EditorStorage {
                     put("fadeInMs", a.fadeInMs)
                     put("fadeOutMs", a.fadeOutMs)
                     a.linkGroupId?.let { put("linkGroupId", it) }
+                    a.groupId?.let { put("groupId", it) }
                     put("speed", a.speed.toDouble())
                     put("isReversed", a.isReversed)
                     a.reversedCachePath?.let { put("reversedCachePath", it) }
@@ -606,6 +609,7 @@ object EditorStorage {
                     fadeInMs = c.optLong("fadeInMs", 0L),
                     fadeOutMs = c.optLong("fadeOutMs", 0L),
                     linkGroupId = c.optString("linkGroupId", "").ifBlank { null },
+                    groupId = c.optString("groupId", "").ifBlank { null },
                     hasDetachedAudio = c.optBoolean("hasDetachedAudio", false),
                     isReversed = hasRev,
                     reversedCachePath = if (hasRev) revPath else null,
@@ -669,7 +673,8 @@ object EditorStorage {
                     pillCornerRadiusFactor = t.optDouble("pillCornerRadiusFactor", 0.36).toFloat(),
                     pillPaddingHFactor = t.optDouble("pillPaddingHFactor", 0.55).toFloat(),
                     pillPaddingVFactor = t.optDouble("pillPaddingVFactor", 0.28).toFloat(),
-                    isSubtitle = t.optBoolean("isSubtitle", false)
+                    isSubtitle = t.optBoolean("isSubtitle", false),
+                    groupId = t.optString("groupId", "").ifBlank { null }
                 )
             }
         }
@@ -697,6 +702,7 @@ object EditorStorage {
                     fadeInMs = a.optLong("fadeInMs", 0L),
                     fadeOutMs = a.optLong("fadeOutMs", 0L),
                     linkGroupId = a.optString("linkGroupId", "").ifBlank { null },
+                    groupId = a.optString("groupId", "").ifBlank { null },
                     speed = a.optDouble("speed", 1.0).toFloat(),
                     isReversed = hasRev,
                     reversedCachePath = if (hasRev) revPath else null
