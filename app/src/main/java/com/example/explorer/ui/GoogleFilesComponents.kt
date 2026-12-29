@@ -1,6 +1,5 @@
 package com.example.explorer.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,11 +33,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -347,14 +350,33 @@ fun EdgeDateSlider(
     ticks: List<DatePeriodTick>,
     activeLabel: String,
     scrollFraction: Float,
+    totalItems: Int = 0,
+    isListScrolling: Boolean = false,
+    labelForIndex: ((Int) -> String)? = null,
     onScrubToIndex: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (ticks.isEmpty()) return
     var isDragging by remember { mutableStateOf(false) }
+    var showPill by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(scrollFraction.coerceIn(0f, 1f)) }
     var trackHeightPx by remember { mutableFloatStateOf(1f) }
     var previewLabel by remember { mutableStateOf(activeLabel) }
+
+    LaunchedEffect(activeLabel) {
+        if (!isDragging && activeLabel.isNotBlank()) {
+            previewLabel = activeLabel
+        }
+    }
+
+    LaunchedEffect(isDragging, isListScrolling, scrollFraction) {
+        if (isDragging || isListScrolling) {
+            showPill = true
+        } else if (showPill) {
+            delay(1100L)
+            showPill = false
+        }
+    }
 
     val displayFraction = if (isDragging) dragFraction else scrollFraction.coerceIn(0f, 1f)
     val density = LocalDensity.current
@@ -364,13 +386,28 @@ fun EdgeDateSlider(
         (displayFraction * (trackHeightPx - thumbHeightPx).coerceAtLeast(0f)).toDp()
     }
 
+    val currentTicks by rememberUpdatedState(ticks)
+    val currentTotalItems by rememberUpdatedState(totalItems)
+    val currentTrackHeightPx by rememberUpdatedState(trackHeightPx)
+    val currentDisplayFraction by rememberUpdatedState(displayFraction)
+    val currentLabelForIndex by rememberUpdatedState(labelForIndex)
+    val currentOnScrubToIndex by rememberUpdatedState(onScrubToIndex)
+
     fun scrubAt(yPx: Float) {
-        val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        val activeTicks = currentTicks
+        if (activeTicks.isEmpty()) return
+        val usable = (currentTrackHeightPx - thumbHeightPx).coerceAtLeast(1f)
         val frac = ((yPx - thumbHeightPx * 0.5f) / usable).coerceIn(0f, 1f)
         dragFraction = frac
-        val nearest = ticks.minByOrNull { kotlin.math.abs(it.fraction - frac) } ?: ticks.first()
-        previewLabel = nearest.label
-        onScrubToIndex(nearest.targetIndex)
+        val nearestTick = activeTicks.minByOrNull { kotlin.math.abs(it.fraction - frac) } ?: activeTicks.first()
+        val count = currentTotalItems
+        val targetIndex = if (count > 1) {
+            (frac * (count - 1)).toInt().coerceIn(0, count - 1)
+        } else {
+            nearestTick.targetIndex
+        }
+        previewLabel = currentLabelForIndex?.invoke(targetIndex)?.takeIf { it.isNotBlank() } ?: nearestTick.label
+        currentOnScrubToIndex(targetIndex)
     }
 
     Box(
@@ -380,20 +417,21 @@ fun EdgeDateSlider(
             .padding(vertical = 12.dp)
             .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
     ) {
-        // Floating pill ONLY while actively dragging
-        if (isDragging && previewLabel.isNotBlank()) {
+        // Floating date pill visible while dragging AND actively scrolling
+        val labelToShow = previewLabel.ifBlank { activeLabel }
+        if ((isDragging || showPill) && labelToShow.isNotBlank()) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary,
+                color = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
                 tonalElevation = 4.dp,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = (-54).dp, y = (thumbYDp + 6.dp).coerceAtLeast(0.dp))
+                    .offset(x = (-50).dp, y = (thumbYDp + 6.dp).coerceAtLeast(0.dp))
             ) {
                 Text(
-                    text = previewLabel,
+                    text = labelToShow,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    color = if (isDragging) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                 )
@@ -407,18 +445,18 @@ fun EdgeDateSlider(
                 .offset(y = thumbYDp)
                 .width(48.dp)
                 .height(thumbHeightDp)
-                .pointerInput(ticks, trackHeightPx) {
+                .pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onDragStart = {
                             isDragging = true
-                            val startY = displayFraction * (trackHeightPx - thumbHeightPx).coerceAtLeast(1f) + thumbHeightPx * 0.5f
+                            val startY = currentDisplayFraction * (currentTrackHeightPx - thumbHeightPx).coerceAtLeast(1f) + thumbHeightPx * 0.5f
                             scrubAt(startY)
                         },
                         onDragEnd = { isDragging = false },
                         onDragCancel = { isDragging = false },
                         onVerticalDrag = { change, dragAmount ->
                             change.consume()
-                            val curY = dragFraction * (trackHeightPx - thumbHeightPx).coerceAtLeast(1f) + thumbHeightPx * 0.5f
+                            val curY = dragFraction * (currentTrackHeightPx - thumbHeightPx).coerceAtLeast(1f) + thumbHeightPx * 0.5f
                             scrubAt(curY + dragAmount)
                         }
                     )
@@ -563,8 +601,8 @@ fun Modifier.dragSelectOnLongPress(
                             if (idx != lastAppliedTarget) {
                                 lastAppliedTarget = idx
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                applyRange(idx)
                             }
-                            applyRange(idx)
                         }
                     }
                     delay(16L)
@@ -585,8 +623,8 @@ fun Modifier.dragSelectOnLongPress(
                         if (idx != lastAppliedTarget) {
                             lastAppliedTarget = idx
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            applyRange(idx)
                         }
-                        applyRange(idx)
                     }
                 }
             } finally {
@@ -629,6 +667,8 @@ fun Modifier.dragSelectGridOnLongPress(
             val pointerId = down.id
             val downPos = down.position
             var lastPos = downPos
+            var lastPointerX = lastPos.x
+            var lastPointerY = lastPos.y
             var longPressTriggered = false
             var movedPastSlopBeforeLongPress = false
 
@@ -665,7 +705,8 @@ fun Modifier.dragSelectGridOnLongPress(
             val initialSelected = currentSelected
             val anchorIndex = hitIdx
             val addMode = hitKey !in currentSelected
-            var lastPointerY = lastPos.y
+            lastPointerX = lastPos.x
+            lastPointerY = lastPos.y
             var lastAppliedTarget = hitIdx
 
             fun applyRange(targetIdx: Int) {
@@ -693,12 +734,12 @@ fun Modifier.dragSelectGridOnLongPress(
                     }
                     if (delta != 0f) {
                         gridState.scrollBy(delta)
-                        indexAt(gridState.layoutInfo.viewportSize.width / 2f, lastPointerY)?.let { idx ->
+                        indexAt(lastPointerX, lastPointerY)?.let { idx ->
                             if (idx != lastAppliedTarget) {
                                 lastAppliedTarget = idx
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                applyRange(idx)
                             }
-                            applyRange(idx)
                         }
                     }
                     delay(16L)
@@ -713,14 +754,15 @@ fun Modifier.dragSelectGridOnLongPress(
                         change.consume()
                         break
                     }
+                    lastPointerX = change.position.x
                     lastPointerY = change.position.y
                     change.consume()
-                    indexAt(change.position.x, change.position.y)?.let { idx ->
+                    indexAt(lastPointerX, lastPointerY)?.let { idx ->
                         if (idx != lastAppliedTarget) {
                             lastAppliedTarget = idx
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            applyRange(idx)
                         }
-                        applyRange(idx)
                     }
                 }
             } finally {
@@ -739,6 +781,7 @@ fun SelectionOverflowTopBar(
     onSelectAllToggle: () -> Unit,
     onMoveTo: (() -> Unit)? = null,
     onCopyTo: (() -> Unit)? = null,
+    onMoveToVault: (() -> Unit)? = null,
     onCompress: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
@@ -769,6 +812,20 @@ fun SelectionOverflowTopBar(
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.weight(1f)
         )
+        if (onShare != null) {
+            IconButton(
+                onClick = onShare,
+                modifier = Modifier.testTag("selection_bar_share")
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = "Share selected", tint = MaterialTheme.colorScheme.onBackground)
+            }
+        }
+        IconButton(
+            onClick = onDeletePermanently,
+            modifier = Modifier.testTag("selection_bar_delete")
+        ) {
+            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete selected", tint = MaterialTheme.colorScheme.error)
+        }
         Box {
             IconButton(
                 onClick = { menuOpen = true },
@@ -776,7 +833,11 @@ fun SelectionOverflowTopBar(
             ) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = "Selection actions", tint = MaterialTheme.colorScheme.onBackground)
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                offset = DpOffset(x = (-10).dp, y = 4.dp)
+            ) {
                 DropdownMenuItem(
                     text = { Text(if (allSelected) "Clear selection" else "Select all") },
                     onClick = { menuOpen = false; onSelectAllToggle() }
@@ -793,12 +854,6 @@ fun SelectionOverflowTopBar(
                         onClick = { menuOpen = false; onSendToDismantle() }
                     )
                 }
-                if (onShare != null) {
-                    DropdownMenuItem(
-                        text = { Text("Share") },
-                        onClick = { menuOpen = false; onShare() }
-                    )
-                }
                 if (onMoveTo != null) {
                     DropdownMenuItem(
                         text = { Text("Move to") },
@@ -809,6 +864,12 @@ fun SelectionOverflowTopBar(
                     DropdownMenuItem(
                         text = { Text("Copy to") },
                         onClick = { menuOpen = false; onCopyTo() }
+                    )
+                }
+                if (onMoveToVault != null) {
+                    DropdownMenuItem(
+                        text = { Text("Move to Vault") },
+                        onClick = { menuOpen = false; onMoveToVault() }
                     )
                 }
                 if (onCompress != null) {
@@ -847,10 +908,6 @@ fun SelectionOverflowTopBar(
                         onClick = { menuOpen = false; onInfo() }
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                    onClick = { menuOpen = false; onDeletePermanently() }
-                )
             }
         }
     }
@@ -931,7 +988,11 @@ fun ApkItemRow(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    offset = DpOffset(x = (-10).dp, y = 4.dp)
+                ) {
                     DropdownMenuItem(text = { Text("Select") }, onClick = { menuOpen = false; onSelect() })
                     DropdownMenuItem(text = { Text("Install") }, onClick = { menuOpen = false; onInstall() })
                     DropdownMenuItem(text = { Text("Compress") }, onClick = { menuOpen = false; onCompress() })

@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.explorer.core.BookmarkEntity
@@ -104,6 +105,7 @@ fun CategoryItemsScreen(
     onEditItem: ((ExplorerItem) -> Unit)? = null,
     onCopyItems: ((List<ExplorerItem>) -> Unit)? = null,
     onCutItems: ((List<ExplorerItem>) -> Unit)? = null,
+    onMoveToVault: ((List<ExplorerItem>) -> Unit)? = null,
     onZipItems: ((List<ExplorerItem>) -> Unit)? = null,
     onShareUris: ((List<Uri>) -> Unit)? = null,
     onMoveToTrash: ((List<ExplorerItem>) -> Unit)? = null,
@@ -114,8 +116,8 @@ fun CategoryItemsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    var rawItems by remember { mutableStateOf<List<ExplorerItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var rawItems by remember(category) { mutableStateOf<List<ExplorerItem>>(emptyList()) }
+    var isLoading by remember(category) { mutableStateOf(true) }
     var selectedFolderTab by remember(category) { mutableStateOf("All") }
     var topMenuOpen by remember { mutableStateOf(false) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
@@ -131,15 +133,17 @@ fun CategoryItemsScreen(
             }
         )
     }
-    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedKeys by remember(category) { mutableStateOf<Set<String>>(emptySet()) }
     val isSelectionMode = selectedKeys.isNotEmpty()
 
     LaunchedEffect(category, showHidden, refreshSignal) {
-        isLoading = true
+        if (rawItems.isEmpty()) isLoading = true
         val loaded = searchRepository.loadCategoryItems(category, showHidden)
         rawItems = loaded
         val validKeys = loaded.mapTo(HashSet()) { it.key }
-        selectedKeys = selectedKeys.intersect(validKeys)
+        if (selectedKeys.isNotEmpty()) {
+            selectedKeys = selectedKeys.intersect(validKeys)
+        }
         isLoading = false
     }
 
@@ -216,13 +220,30 @@ fun CategoryItemsScreen(
 
     val scrollFraction by remember(totalLazySlots, viewMode) {
         derivedStateOf {
-            val idx = if (viewMode == ExplorerViewMode.LIST) listState.firstVisibleItemIndex
-            else gridState.firstVisibleItemIndex
-            (idx.toFloat() / (totalLazySlots - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            if (viewMode == ExplorerViewMode.LIST) {
+                val info = listState.layoutInfo
+                if (!listState.canScrollForward && info.visibleItemsInfo.isNotEmpty()) 1f
+                else (listState.firstVisibleItemIndex.toFloat() / (totalLazySlots - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            } else {
+                val info = gridState.layoutInfo
+                if (!gridState.canScrollForward && info.visibleItemsInfo.isNotEmpty()) 1f
+                else (gridState.firstVisibleItemIndex.toFloat() / (totalLazySlots - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            }
         }
     }
 
-    val currentMonthLabel by remember(flatKeysWithHeaders, filteredItems, viewMode, datePeriodTicks) {
+    val itemTimeByKey = remember(filteredItems) {
+        filteredItems.associate { it.key to it.lastModifiedMs }
+    }
+
+    fun dateLabelForSlot(slotIdx: Int): String {
+        val key = (slotIdx until flatKeysWithHeaders.size).firstNotNullOfOrNull { flatKeysWithHeaders.getOrNull(it) }
+            ?: (slotIdx.coerceAtMost(flatKeysWithHeaders.lastIndex) downTo 0).firstNotNullOfOrNull { flatKeysWithHeaders.getOrNull(it) }
+        val ts = key?.let { itemTimeByKey[it] } ?: filteredItems.firstOrNull()?.lastModifiedMs ?: 0L
+        return dateGroupLabel(ts)
+    }
+
+    val currentDateLabel by remember(flatKeysWithHeaders, itemTimeByKey, viewMode, datePeriodTicks) {
         derivedStateOf {
             if (datePeriodTicks.isEmpty()) return@derivedStateOf ""
             val idx = if (viewMode == ExplorerViewMode.LIST) {
@@ -230,10 +251,14 @@ fun CategoryItemsScreen(
             } else {
                 gridState.firstVisibleItemIndex
             }
-            val key = (idx until flatKeysWithHeaders.size).firstNotNullOfOrNull { flatKeysWithHeaders.getOrNull(it) }
-            val approx = key?.let { k -> filteredItems.firstOrNull { it.key == k } }
-                ?: filteredItems.firstOrNull()
-            monthYearLabel(approx?.lastModifiedMs ?: 0L)
+            dateLabelForSlot(idx)
+        }
+    }
+
+    val isActivelyScrolling by remember(viewMode) {
+        derivedStateOf {
+            if (viewMode == ExplorerViewMode.LIST) listState.isScrollInProgress
+            else gridState.isScrollInProgress
         }
     }
 
@@ -253,10 +278,6 @@ fun CategoryItemsScreen(
         } else {
             onOpenItem(item)
         }
-    }
-
-    fun handleLongPress(item: ExplorerItem) {
-        selectedKeys = if (item.key in selectedKeys) selectedKeys - item.key else selectedKeys + item.key
     }
 
     fun toggleDateGroup(dayItems: List<ExplorerItem>) {
@@ -307,6 +328,13 @@ fun CategoryItemsScreen(
                     }
                 },
                 onCopyTo = onCopyItems?.let { cb ->
+                    {
+                        val list = selectedItems
+                        selectedKeys = emptySet()
+                        cb(list)
+                    }
+                },
+                onMoveToVault = onMoveToVault?.let { cb ->
                     {
                         val list = selectedItems
                         selectedKeys = emptySet()
@@ -371,7 +399,11 @@ fun CategoryItemsScreen(
                     IconButton(onClick = { topMenuOpen = true }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
                     }
-                    DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
+                    DropdownMenu(
+                        expanded = topMenuOpen,
+                        onDismissRequest = { topMenuOpen = false },
+                        offset = DpOffset(x = (-10).dp, y = 4.dp)
+                    ) {
                         if (filteredItems.isNotEmpty()) {
                             DropdownMenuItem(
                                 text = { Text("Select all") },
@@ -452,7 +484,7 @@ fun CategoryItemsScreen(
                             selected = item.key in selectedKeys,
                             isSelectionMode = isSelectionMode,
                             onClick = { handleTap(item) },
-                            onLongClick = { handleLongPress(item) },
+                            onLongClick = {},
                             onSelect = { selectedKeys = selectedKeys + item.key },
                             onInstall = { (onInstallApk ?: onOpenItem)(item) },
                             onCompress = { onZipItems?.invoke(listOf(item)) },
@@ -498,7 +530,7 @@ fun CategoryItemsScreen(
                                     selected = item.key in selectedKeys,
                                     isSelectionMode = isSelectionMode,
                                     onClick = { handleTap(item) },
-                                    onLongClick = { handleLongPress(item) },
+                                    onLongClick = {},
                                     onMoreClick = { onOpenItemActions(item) }
                                 )
                             }
@@ -510,7 +542,7 @@ fun CategoryItemsScreen(
                                 selected = item.key in selectedKeys,
                                 isSelectionMode = isSelectionMode,
                                 onClick = { handleTap(item) },
-                                onLongClick = { handleLongPress(item) },
+                                onLongClick = {},
                                 onMoreClick = { onOpenItemActions(item) }
                             )
                         }
@@ -556,7 +588,7 @@ fun CategoryItemsScreen(
                                         selected = item.key in selectedKeys,
                                         isSelectionMode = isSelectionMode,
                                         onClick = { handleTap(item) },
-                                        onLongClick = { handleLongPress(item) }
+                                        onLongClick = {}
                                     )
                                 } else {
                                     CollectionGridTile(
@@ -564,7 +596,7 @@ fun CategoryItemsScreen(
                                         selected = item.key in selectedKeys,
                                         isSelectionMode = isSelectionMode,
                                         onClick = { handleTap(item) },
-                                        onLongClick = { handleLongPress(item) },
+                                        onLongClick = {},
                                         onMoreClick = { onOpenItemActions(item) }
                                     )
                                 }
@@ -578,7 +610,7 @@ fun CategoryItemsScreen(
                                     selected = item.key in selectedKeys,
                                     isSelectionMode = isSelectionMode,
                                     onClick = { handleTap(item) },
-                                    onLongClick = { handleLongPress(item) }
+                                    onLongClick = {}
                                 )
                             } else {
                                 CollectionGridTile(
@@ -586,7 +618,7 @@ fun CategoryItemsScreen(
                                     selected = item.key in selectedKeys,
                                     isSelectionMode = isSelectionMode,
                                     onClick = { handleTap(item) },
-                                    onLongClick = { handleLongPress(item) },
+                                    onLongClick = {},
                                     onMoreClick = { onOpenItemActions(item) }
                                 )
                             }
@@ -598,8 +630,11 @@ fun CategoryItemsScreen(
             if (datePeriodTicks.isNotEmpty() && category != ExplorerCategory.APKS && !isSelectionMode) {
                 EdgeDateSlider(
                     ticks = datePeriodTicks,
-                    activeLabel = currentMonthLabel,
+                    activeLabel = currentDateLabel,
                     scrollFraction = scrollFraction,
+                    totalItems = flatKeysWithHeaders.size,
+                    isListScrolling = isActivelyScrolling,
+                    labelForIndex = ::dateLabelForSlot,
                     onScrubToIndex = { targetIdx ->
                         scope.launch {
                             if (viewMode == ExplorerViewMode.LIST) {
@@ -696,9 +731,11 @@ fun RecentsScreen(
     onOpenItem: (ExplorerItem) -> Unit,
     onOpenItemInList: ((ExplorerItem, List<ExplorerItem>) -> Unit)? = null,
     onOpenItemActions: ((ExplorerItem) -> Unit)? = null,
+    onShowProperties: ((ExplorerItem) -> Unit)? = null,
     onEditItem: ((ExplorerItem) -> Unit)? = null,
     onCopyItems: ((List<ExplorerItem>) -> Unit)? = null,
     onCutItems: ((List<ExplorerItem>) -> Unit)? = null,
+    onMoveToVault: ((List<ExplorerItem>) -> Unit)? = null,
     onZipItems: ((List<ExplorerItem>) -> Unit)? = null,
     onShareUris: ((List<Uri>) -> Unit)? = null,
     onMoveToTrash: ((List<ExplorerItem>) -> Unit)? = null,
@@ -767,6 +804,14 @@ fun RecentsScreen(
     }
     val selectedItems = remember(sortedItems, selectedKeys) { sortedItems.filter { it.key in selectedKeys } }
 
+    LaunchedEffect(sortedItems) {
+        if (selectedKeys.isNotEmpty()) {
+            val valid = sortedItems.mapTo(HashSet()) { it.key }
+            val next = selectedKeys.intersect(valid)
+            if (next != selectedKeys) selectedKeys = next
+        }
+    }
+
     BackHandler {
         if (isSelectionMode) selectedKeys = emptySet() else onBack()
     }
@@ -779,10 +824,6 @@ fun RecentsScreen(
         } else {
             onOpenItem(item)
         }
-    }
-
-    fun handleLongPress(item: ExplorerItem) {
-        selectedKeys = if (item.key in selectedKeys) selectedKeys - item.key else selectedKeys + item.key
     }
 
     Column(
@@ -830,6 +871,13 @@ fun RecentsScreen(
                         cb(list)
                     }
                 },
+                onMoveToVault = onMoveToVault?.let { cb ->
+                    {
+                        val list = selectedItems
+                        selectedKeys = emptySet()
+                        cb(list)
+                    }
+                },
                 onCompress = onZipItems?.let { cb ->
                     {
                         val list = selectedItems
@@ -846,7 +894,12 @@ fun RecentsScreen(
                 onMergePdfs = if (selectedPdfs.size >= 2 && selectedPdfs.size == selectedItems.size && onMergePdfs != null) {
                     { selectedKeys = emptySet(); onMergePdfs(selectedPdfs) }
                 } else null,
-                onDeletePermanently = { confirmBulkDelete = true }
+                onDeletePermanently = { confirmBulkDelete = true },
+                onInfo = single?.let { s ->
+                    onShowProperties?.let { cb ->
+                        { selectedKeys = emptySet(); cb(s) }
+                    }
+                }
             )
         } else {
             Row(
@@ -874,7 +927,11 @@ fun RecentsScreen(
                     IconButton(onClick = { topMenuOpen = true }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
                     }
-                    DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
+                    DropdownMenu(
+                        expanded = topMenuOpen,
+                        onDismissRequest = { topMenuOpen = false },
+                        offset = DpOffset(x = (-10).dp, y = 4.dp)
+                    ) {
                         if (sortedItems.isNotEmpty()) {
                             DropdownMenuItem(
                                 text = { Text("Select all") },
@@ -945,7 +1002,7 @@ fun RecentsScreen(
                             selected = item.key in selectedKeys,
                             isSelectionMode = isSelectionMode,
                             onClick = { handleTap(item) },
-                            onLongClick = { handleLongPress(item) },
+                            onLongClick = {},
                             onMoreClick = { onOpenItemActions?.invoke(item) }
                         )
                     }
@@ -979,7 +1036,7 @@ fun RecentsScreen(
                             selected = item.key in selectedKeys,
                             isSelectionMode = isSelectionMode,
                             onClick = { handleTap(item) },
-                            onLongClick = { handleLongPress(item) },
+                            onLongClick = {},
                             onMoreClick = { onOpenItemActions?.invoke(item) }
                         )
                     }
@@ -1017,6 +1074,7 @@ fun RecentsScreen(
 fun TrashScreen(
     storageRepository: StorageRepository,
     onBack: () -> Unit,
+    onTrashChanged: (() -> Unit)? = null,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -1028,11 +1086,34 @@ fun TrashScreen(
     var pendingDeleteEntry by remember { mutableStateOf<TrashEntryEntity?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var topMenuOpen by remember { mutableStateOf(false) }
+    var sortField by remember { mutableStateOf(ExplorerSortField.DATE) }
+    var sortAscending by remember { mutableStateOf(false) }
     val isSelectionMode = selectedIds.isNotEmpty()
     val listState = rememberLazyListState()
 
+    val sortedEntries = remember(entries, sortField, sortAscending) {
+        val comparator = when (sortField) {
+            ExplorerSortField.NAME -> compareBy<TrashEntryEntity> { it.originalName.lowercase(Locale.getDefault()) }
+            ExplorerSortField.DATE -> compareBy<TrashEntryEntity> { it.deletedAtMs }
+            ExplorerSortField.SIZE -> compareBy<TrashEntryEntity> { it.sizeBytes }
+            ExplorerSortField.TYPE -> compareBy<TrashEntryEntity> { it.mimeType.lowercase(Locale.getDefault()) }
+                .thenBy { it.originalName.lowercase(Locale.getDefault()) }
+        }
+        if (sortAscending) entries.sortedWith(comparator) else entries.sortedWith(comparator.reversed())
+    }
+
     LaunchedEffect(Unit) {
-        storageRepository.purgeExpiredTrash()
+        if (storageRepository.purgeExpiredTrash() > 0) {
+            onTrashChanged?.invoke()
+        }
+    }
+
+    LaunchedEffect(entries) {
+        if (selectedIds.isNotEmpty()) {
+            val valid = entries.mapTo(HashSet()) { it.id }
+            val next = selectedIds.intersect(valid)
+            if (next != selectedIds) selectedIds = next
+        }
     }
 
     BackHandler {
@@ -1045,8 +1126,8 @@ fun TrashScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         if (isSelectionMode) {
-            val targets = entries.filter { it.id in selectedIds }
-            val allSelected = entries.isNotEmpty() && selectedIds.size >= entries.size
+            val targets = sortedEntries.filter { it.id in selectedIds }
+            val allSelected = sortedEntries.isNotEmpty() && selectedIds.size >= sortedEntries.size
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1071,6 +1152,7 @@ fun TrashScreen(
                             targets.forEach { entry ->
                                 if (storageRepository.restoreTrashEntry(entry).isSuccess) restored++
                             }
+                            if (restored > 0) onTrashChanged?.invoke()
                             onShowMessage("Restored $restored item(s)")
                         }
                     }
@@ -1084,12 +1166,16 @@ fun TrashScreen(
                     IconButton(onClick = { topMenuOpen = true }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
                     }
-                    DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
+                    DropdownMenu(
+                        expanded = topMenuOpen,
+                        onDismissRequest = { topMenuOpen = false },
+                        offset = DpOffset(x = (-10).dp, y = 4.dp)
+                    ) {
                         DropdownMenuItem(
                             text = { Text(if (allSelected) "Clear selection" else "Select all") },
                             onClick = {
                                 topMenuOpen = false
-                                selectedIds = if (allSelected) emptySet() else entries.mapTo(HashSet()) { it.id }
+                                selectedIds = if (allSelected) emptySet() else sortedEntries.mapTo(HashSet()) { it.id }
                             }
                         )
                     }
@@ -1115,20 +1201,67 @@ fun TrashScreen(
                     TextButton(onClick = { confirmEmpty = true }) {
                         Text("Empty", color = MaterialTheme.colorScheme.error)
                     }
+                    Box {
+                        IconButton(onClick = { topMenuOpen = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                        }
+                        DropdownMenu(
+                            expanded = topMenuOpen,
+                            onDismissRequest = { topMenuOpen = false },
+                            offset = DpOffset(x = (-10).dp, y = 4.dp)
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Select all") },
+                                onClick = {
+                                    topMenuOpen = false
+                                    selectedIds = sortedEntries.mapTo(HashSet()) { it.id }
+                                }
+                            )
+                            HorizontalDivider()
+                            Text(
+                                text = "Sort by",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            ExplorerSortField.entries.forEach { sf ->
+                                val active = sortField == sf
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (active) "${sf.label} ${if (sortAscending) "↑" else "↓"}" else sf.label,
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        topMenuOpen = false
+                                        if (sortField == sf) sortAscending = !sortAscending
+                                        else {
+                                            sortField = sf
+                                            sortAscending = sf == ExplorerSortField.NAME
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        if (entries.isEmpty()) {
+        Text(
+            text = "Items are automatically deleted after 30 days",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+        if (sortedEntries.isEmpty()) {
             EmptyState("Trash is empty.")
         } else {
-            Text(
-                text = "Items are permanently deleted after 30 days",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-            )
-            val entryKeys = remember(entries) { entries.map { it.id } }
+            val entryKeys = remember(sortedEntries) { sortedEntries.map { it.id } }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -1149,7 +1282,7 @@ fun TrashScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                items(entries, key = { it.id }) { entry ->
+                items(sortedEntries, key = { it.id }) { entry ->
                     val selected = entry.id in selectedIds
                     TrashRow(
                         entry = entry,
@@ -1161,13 +1294,14 @@ fun TrashScreen(
                                 selectedIds = if (selected) selectedIds - entry.id else selectedIds + entry.id
                             }
                         },
-                        onLongClick = {
-                            selectedIds = if (selected) selectedIds - entry.id else selectedIds + entry.id
-                        },
+                        onLongClick = {},
                         onRestore = {
                             scope.launch {
                                 storageRepository.restoreTrashEntry(entry)
-                                    .onSuccess { onShowMessage("Restored ${entry.originalName}") }
+                                    .onSuccess {
+                                        onTrashChanged?.invoke()
+                                        onShowMessage("Restored ${entry.originalName}")
+                                    }
                                     .onFailure { onShowMessage(it.message ?: "Restore failed") }
                             }
                         },
@@ -1187,6 +1321,7 @@ fun TrashScreen(
                 pendingDeleteEntry = null
                 scope.launch {
                     storageRepository.permanentlyDeleteTrashEntry(entry)
+                    onTrashChanged?.invoke()
                     onShowMessage("Deleted permanently")
                 }
             }
@@ -1194,7 +1329,7 @@ fun TrashScreen(
     }
 
     if (confirmBulkDelete) {
-        val targets = entries.filter { it.id in selectedIds }
+        val targets = sortedEntries.filter { it.id in selectedIds }
         KrypticConfirmDeleteDialog(
             title = if (targets.size == 1) "Delete \"${targets.first().originalName}\" permanently?" else "Delete ${targets.size} items permanently?",
             confirmLabel = "Delete",
@@ -1208,6 +1343,7 @@ fun TrashScreen(
                         storageRepository.permanentlyDeleteTrashEntry(it)
                         removed++
                     }
+                    if (removed > 0) onTrashChanged?.invoke()
                     onShowMessage("Deleted $removed item(s)")
                 }
             }
@@ -1216,14 +1352,15 @@ fun TrashScreen(
 
     if (confirmEmpty) {
         KrypticConfirmDeleteDialog(
-            title = "Empty Trash (${entries.size} items)?",
-            confirmLabel = "Empty Trash",
+            title = "Delete all ${entries.size} items permanently?",
+            confirmLabel = "Delete permanently",
             onDismiss = { confirmEmpty = false },
             onConfirm = {
                 confirmEmpty = false
                 selectedIds = emptySet()
                 scope.launch {
                     val count = storageRepository.emptyTrash()
+                    if (count > 0) onTrashChanged?.invoke()
                     onShowMessage("Removed $count item(s)")
                 }
             }
@@ -1259,7 +1396,8 @@ private fun TrashRow(
             sourceKind = ExplorerSourceKind.DIRECT
         )
     }
-    val daysLeft = remember(entry.deletedAtMs) {
+    val currentDay = System.currentTimeMillis() / (24L * 60L * 60L * 1000L)
+    val daysLeft = remember(entry.deletedAtMs, currentDay) {
         val elapsedMs = (System.currentTimeMillis() - entry.deletedAtMs).coerceAtLeast(0L)
         val elapsedDays = (elapsedMs / (24L * 60L * 60L * 1000L)).toInt()
         (StorageRepository.TRASH_RETENTION_DAYS - elapsedDays).coerceAtLeast(0)
@@ -1302,10 +1440,11 @@ private fun TrashRow(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
+            val expiryLabel = if (daysLeft <= 0) "Expires today" else "$daysLeft days left"
             Text(
-                text = "${ExplorerFormatters.formatSize(context, entry.sizeBytes)} · ${daysLeft}d left",
+                text = "${ExplorerFormatters.formatSize(context, entry.sizeBytes)} · $expiryLabel",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (daysLeft <= 3) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         if (!isSelectionMode) {

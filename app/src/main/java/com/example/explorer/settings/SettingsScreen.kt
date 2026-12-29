@@ -4,8 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,15 +46,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.explorer.core.ExplorerFormatters
+import com.example.explorer.storage.DirectSaveHelper
+import com.example.explorer.ui.InAppFilePickerDialog
+import com.example.explorer.ui.InAppFolderPickerDialog
+import com.example.explorer.ui.defaultStorageRoot
 import com.example.model.ExplorerSortField
 import com.example.model.ExplorerViewMode
 import com.example.ui.theme.KrypticMonoStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun SettingsScreen(
     settingsRepository: SettingsRepository,
     onBack: () -> Unit,
+    onFilesChanged: (File?) -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -67,40 +73,11 @@ fun SettingsScreen(
     var cacheBytes by remember { mutableLongStateOf(0L) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showBackupFolderPicker by remember { mutableStateOf(false) }
+    var showRestoreFilePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         cacheBytes = settingsRepository.calculateCacheSizeBytes()
-    }
-
-    val backupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val json = settingsRepository.exportSettingsJson()
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                }.onSuccess { onShowMessage("Settings exported") }
-                    .onFailure { onShowMessage(it.message ?: "Export failed") }
-            }
-        }
-    }
-
-    val restoreLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val text = runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                }.getOrNull()
-                if (text != null) {
-                    settingsRepository.importSettingsJson(text)
-                        .onSuccess { onShowMessage("Settings restored") }
-                        .onFailure { onShowMessage("Invalid backup file") }
-                }
-            }
-        }
     }
 
     Column(
@@ -190,7 +167,7 @@ fun SettingsScreen(
                         valueRange = 0f..15f,
                         steps = 14
                     )
-                    ToggleRow("Hide Safe folder from Explorer", settings.hideSafeFolder) {
+                    ToggleRow("Hide Vault from Explorer", settings.hideSafeFolder) {
                         scope.launch { settingsRepository.setHideSafeFolder(it) }
                     }
                 }
@@ -240,11 +217,11 @@ fun SettingsScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = { backupLauncher.launch("kryptic_explorer_settings.json") },
+                            onClick = { showBackupFolderPicker = true },
                             modifier = Modifier.weight(1f)
                         ) { Text("Backup JSON") }
                         OutlinedButton(
-                            onClick = { restoreLauncher.launch(arrayOf("application/json", "*/*")) },
+                            onClick = { showRestoreFilePicker = true },
                             modifier = Modifier.weight(1f)
                         ) { Text("Restore JSON") }
                     }
@@ -318,6 +295,58 @@ fun SettingsScreen(
                 Text("Version ${pkgInfo?.versionName ?: "1.0"}\nFast local file manager with direct storage access.")
             },
             confirmButton = { TextButton(onClick = { showAboutDialog = false }) { Text("OK") } }
+        )
+    }
+
+    if (showBackupFolderPicker) {
+        InAppFolderPickerDialog(
+            title = "Save backup JSON to folder",
+            initialDir = remember { File(defaultStorageRoot(), "Download").takeIf { it.exists() } ?: defaultStorageRoot() },
+            confirmLabel = "Save here",
+            onDismiss = { showBackupFolderPicker = false },
+            onSelectFolder = { dir ->
+                showBackupFolderPicker = false
+                scope.launch {
+                    val json = settingsRepository.exportSettingsJson()
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            if (!dir.exists()) dir.mkdirs()
+                            val outFile = File(dir, "kryptic_explorer_settings.json")
+                            outFile.writeText(json, Charsets.UTF_8)
+                            DirectSaveHelper.scanFiles(context, listOf(outFile))
+                            outFile
+                        }
+                    }.onSuccess { out ->
+                        onFilesChanged(out)
+                        onShowMessage("Saved ${out.name} to ${dir.name}")
+                    }.onFailure { onShowMessage(it.message ?: "Export failed") }
+                }
+            }
+        )
+    }
+
+    if (showRestoreFilePicker) {
+        InAppFilePickerDialog(
+            title = "Select backup JSON",
+            allowMultiple = false,
+            allowedExtensions = setOf("json"),
+            onDismiss = { showRestoreFilePicker = false },
+            onConfirmFiles = { files ->
+                showRestoreFilePicker = false
+                val picked = files.firstOrNull() ?: return@InAppFilePickerDialog
+                scope.launch {
+                    val text = runCatching {
+                        withContext(Dispatchers.IO) { picked.readText(Charsets.UTF_8) }
+                    }.getOrNull()
+                    if (text != null) {
+                        settingsRepository.importSettingsJson(text)
+                            .onSuccess { onShowMessage("Settings restored") }
+                            .onFailure { onShowMessage("Invalid backup file") }
+                    } else {
+                        onShowMessage("Could not read file")
+                    }
+                }
+            }
         )
     }
 }

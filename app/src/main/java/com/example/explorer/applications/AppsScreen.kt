@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,11 +45,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -56,21 +58,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.search.ExplorerCategory
 import com.example.explorer.search.SearchRepository
 import com.example.explorer.ui.ApkItemRow
+import com.example.explorer.ui.DeleteChoiceDialog
+import com.example.explorer.ui.SelectionOverflowTopBar
+import com.example.explorer.ui.dragSelectOnLongPress
 import com.example.model.ExplorerItem
 import com.example.ui.theme.KrypticMonoStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class AppFilter(val label: String) {
     INSTALLED("Installed"),
@@ -99,28 +112,66 @@ fun AppsScreen(
     onShowProperties: ((ExplorerItem) -> Unit)? = null,
     onShowMessage: (String) -> Unit
 ) {
-    BackHandler(onBack = onBack)
-
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val apkListState = rememberLazyListState()
 
     var allApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var apkFiles by remember { mutableStateOf<List<ExplorerItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var isLoadingApps by remember { mutableStateOf(true) }
     var filter by remember { mutableStateOf(AppFilter.INSTALLED) }
     var sort by remember { mutableStateOf(AppSort.NAME) }
     var sortAscending by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     var topMenuOpen by remember { mutableStateOf(false) }
     var selectedApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var selectedApkKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBulkDeleteApks by remember { mutableStateOf(false) }
+    val isApkSelectionMode = filter == AppFilter.APKS && selectedApkKeys.isNotEmpty()
+
+    BackHandler {
+        if (isApkSelectionMode) {
+            selectedApkKeys = emptySet()
+        } else {
+            onBack()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        isLoadingApps = true
+        val loadedApps = appsRepository.listVisibleApps()
+        if (loadedApps.isNotEmpty() || allApps.isEmpty()) {
+            allApps = loadedApps
+        }
+        isLoadingApps = false
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    val refreshed = appsRepository.listVisibleApps()
+                    if (refreshed.isNotEmpty() || allApps.isEmpty()) {
+                        allApps = refreshed
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(searchRepository, showHidden, refreshSignal) {
-        isLoading = true
-        allApps = appsRepository.listVisibleApps()
         if (searchRepository != null) {
-            apkFiles = searchRepository.loadCategoryItems(ExplorerCategory.APKS, showHidden)
+            val loadedApks = searchRepository.loadCategoryItems(ExplorerCategory.APKS, showHidden)
+            apkFiles = loadedApks
+            val validKeys = loadedApks.mapTo(HashSet()) { it.key }
+            if (selectedApkKeys.isNotEmpty()) {
+                selectedApkKeys = selectedApkKeys.intersect(validKeys)
+            }
         }
-        isLoading = false
     }
 
     val displayedApps = remember(allApps, filter, sort, sortAscending, query) {
@@ -159,6 +210,10 @@ fun AppsScreen(
         if (sortAscending) base.sortedWith(comp) else base.sortedWith(comp.reversed())
     }
 
+    val selectedApkItems = remember(displayedApks, selectedApkKeys) {
+        displayedApks.filter { it.key in selectedApkKeys }
+    }
+
     val count = if (filter == AppFilter.APKS) displayedApks.size else displayedApps.size
 
     Column(
@@ -166,50 +221,90 @@ fun AppsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("apps_back_button")) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-            }
-            Text(
-                text = "Apps ($count)",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.weight(1f)
-            )
-            Box {
-                IconButton(onClick = { topMenuOpen = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Sort options")
+        if (isApkSelectionMode) {
+            val allApksSelected = displayedApks.isNotEmpty() && selectedApkItems.size >= displayedApks.size
+            val singleApk = selectedApkItems.singleOrNull()
+            SelectionOverflowTopBar(
+                selectedCount = selectedApkItems.size,
+                allSelected = allApksSelected,
+                singleSelectedItem = singleApk,
+                onClose = { selectedApkKeys = emptySet() },
+                onSelectAllToggle = {
+                    selectedApkKeys = if (allApksSelected) emptySet() else displayedApks.mapTo(HashSet()) { it.key }
+                },
+                onCompress = onZipItems?.let { cb ->
+                    {
+                        val list = selectedApkItems
+                        selectedApkKeys = emptySet()
+                        cb(list)
+                    }
+                },
+                onDeletePermanently = { confirmBulkDeleteApks = true },
+                onInfo = singleApk?.let { s ->
+                    onShowProperties?.let { cb ->
+                        { selectedApkKeys = emptySet(); cb(s) }
+                    }
                 }
-                DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
-                    Text(
-                        text = "Sort by",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                    AppSort.entries.forEach { sf ->
-                        val active = sort == sf
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (active) "${sf.label} ${if (sortAscending) "↑" else "↓"}" else sf.label,
-                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            onClick = {
-                                topMenuOpen = false
-                                if (sort == sf) sortAscending = !sortAscending
-                                else {
-                                    sort = sf
-                                    sortAscending = sf == AppSort.NAME
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("apps_back_button")) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text(
+                    text = "Apps ($count)",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f)
+                )
+                Box {
+                    IconButton(onClick = { topMenuOpen = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "Sort options")
+                    }
+                    DropdownMenu(
+                        expanded = topMenuOpen,
+                        onDismissRequest = { topMenuOpen = false },
+                        offset = DpOffset(x = (-10).dp, y = 4.dp)
+                    ) {
+                        if (filter == AppFilter.APKS && displayedApks.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Select all") },
+                                onClick = {
+                                    topMenuOpen = false
+                                    selectedApkKeys = displayedApks.mapTo(HashSet()) { it.key }
                                 }
-                            }
+                            )
+                        }
+                        Text(
+                            text = "Sort by",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
+                        AppSort.entries.forEach { sf ->
+                            val active = sort == sf
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (active) "${sf.label} ${if (sortAscending) "↑" else "↓"}" else sf.label,
+                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    topMenuOpen = false
+                                    if (sort == sf) sortAscending = !sortAscending
+                                    else {
+                                        sort = sf
+                                        sortAscending = sf == AppSort.NAME
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -279,13 +374,16 @@ fun AppsScreen(
             AppFilter.entries.forEach { f ->
                 FilterChip(
                     selected = filter == f,
-                    onClick = { filter = f },
+                    onClick = {
+                        filter = f
+                        if (f != AppFilter.APKS) selectedApkKeys = emptySet()
+                    },
                     label = { Text(f.label) }
                 )
             }
         }
 
-        if (isLoading) {
+        if (isLoadingApps && filter != AppFilter.APKS && allApps.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
@@ -299,18 +397,36 @@ fun AppsScreen(
                     )
                 }
             } else {
+                val apkKeys = remember(displayedApks) { displayedApks.map { it.key } }
                 LazyColumn(
+                    state = apkListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .dragSelectOnLongPress(
+                            listState = apkListState,
+                            itemKeysByIndex = apkKeys,
+                            selectedKeys = selectedApkKeys,
+                            onSelectionChange = { selectedApkKeys = it },
+                            haptics = haptics
+                        ),
                     contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(displayedApks, key = { it.key }) { item ->
+                        val isSelected = item.key in selectedApkKeys
                         ApkItemRow(
                             item = item,
-                            selected = false,
-                            isSelectionMode = false,
-                            onClick = { onInspectApkUri(item.uri, item.name) },
+                            selected = isSelected,
+                            isSelectionMode = isApkSelectionMode,
+                            onClick = {
+                                if (isApkSelectionMode) {
+                                    selectedApkKeys = if (isSelected) selectedApkKeys - item.key else selectedApkKeys + item.key
+                                } else {
+                                    onInspectApkUri(item.uri, item.name)
+                                }
+                            },
                             onLongClick = {},
-                            onSelect = {},
+                            onSelect = { selectedApkKeys = selectedApkKeys + item.key },
                             onInstall = { (onInstallApk ?: { onInspectApkUri(it.uri, it.name) })(item) },
                             onCompress = { onZipItems?.invoke(listOf(item)) },
                             onTrash = { onMoveToTrash?.invoke(listOf(item)) },
@@ -334,8 +450,10 @@ fun AppsScreen(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 items(displayedApps, key = { it.packageName }) { app ->
-                    val iconBmp = remember(app.packageName) {
-                        runCatching { app.icon?.toBitmap(96, 96)?.asImageBitmap() }.getOrNull()
+                    val iconBmp by produceState<ImageBitmap?>(initialValue = null, app.packageName) {
+                        value = withContext(Dispatchers.Default) {
+                            runCatching { app.icon?.toBitmap(96, 96)?.asImageBitmap() }.getOrNull()
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -346,9 +464,10 @@ fun AppsScreen(
                             .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (iconBmp != null) {
+                        val bmp = iconBmp
+                        if (bmp != null) {
                             Image(
-                                bitmap = iconBmp,
+                                bitmap = bmp,
                                 contentDescription = app.appName,
                                 modifier = Modifier
                                     .size(48.dp)
@@ -402,7 +521,7 @@ fun AppsScreen(
             text = {
                 Column(
                     modifier = Modifier
-                        .heightIn(max = 320.dp)
+                        .heightIn(max = 280.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -410,18 +529,8 @@ fun AppsScreen(
                     Text("Version: ${app.versionName}", style = MaterialTheme.typography.bodySmall)
                     Text("Size: ${ExplorerFormatters.formatSize(context, app.apkSizeBytes)}", style = MaterialTheme.typography.bodySmall)
                     Text("Installed: ${ExplorerFormatters.formatFullDate(app.installedAtMs)}", style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    appsRepository.extractApkBackup(app)
-                                        .onSuccess { onShowMessage("Backed up ${it.name}") }
-                                        .onFailure { onShowMessage(it.message ?: "Backup failed") }
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Backup") }
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
@@ -432,17 +541,11 @@ fun AppsScreen(
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("Share") }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { appsRepository.openAppSettings(app.packageName) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("App info") }
                         if (!app.isSystemApp) {
                             OutlinedButton(
                                 onClick = {
                                     selectedApp = null
-                                    appsRepository.uninstallApp(app.packageName)
+                                    appsRepository.openAppSettings(app.packageName)
                                 },
                                 modifier = Modifier.weight(1f)
                             ) { Text("Uninstall", color = MaterialTheme.colorScheme.error) }
@@ -457,9 +560,28 @@ fun AppsScreen(
                         onShowMessage("Cannot launch app")
                     }
                 }) { Text("Open") }
+            }
+        )
+    }
+
+    if (confirmBulkDeleteApks) {
+        val targets = selectedApkItems
+        DeleteChoiceDialog(
+            title = if (targets.size == 1) "Delete \"${targets.first().name}\"?" else "Delete ${targets.size} APKs?",
+            onDismiss = { confirmBulkDeleteApks = false },
+            onMoveToTrash = onMoveToTrash?.let { cb ->
+                {
+                    confirmBulkDeleteApks = false
+                    selectedApkKeys = emptySet()
+                    cb(targets)
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { selectedApp = null }) { Text("Close") }
+            onDeletePermanently = onDeleteItems?.let { cb ->
+                {
+                    confirmBulkDeleteApks = false
+                    selectedApkKeys = emptySet()
+                    cb(targets)
+                }
             }
         )
     }

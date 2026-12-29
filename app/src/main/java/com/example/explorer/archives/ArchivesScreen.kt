@@ -4,8 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +67,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.core.MicroTypeBadge
 import com.example.explorer.storage.DirectSaveHelper
+import com.example.explorer.ui.InAppFilePickerDialog
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -129,37 +128,7 @@ fun ArchivesScreen(
         }
     }
 
-    val openArchiveLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isBusy = true
-                runCatching {
-                    val name = DocumentFile.fromSingleUri(context, uri)?.name ?: "archive.zip"
-                    val staged = archiveRepository.stageToTemp(uri, name)
-                    currentFile = staged
-                    currentName = name
-                    selectedPaths = emptySet()
-                    inspectFile(staged, "")
-                }.onFailure {
-                    isBusy = false
-                    onShowMessage(it.message ?: "Failed to load archive")
-                }
-            }
-        }
-    }
-
-    val pickFilesToCompressLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            createSourceUris = uris.map { uri ->
-                uri to (DocumentFile.fromSingleUri(context, uri)?.name ?: "file")
-            }
-            showCreateDialog = true
-        }
-    }
+    var activeFilePicker by remember { mutableStateOf<String?>(null) } // "OPEN" or "CREATE"
 
     suspend fun extractDirectlyToLocalFolder() {
         val archiveFile = currentFile ?: return
@@ -213,13 +182,13 @@ fun ArchivesScreen(
                 modifier = Modifier.weight(1f)
             )
             IconButton(
-                onClick = { openArchiveLauncher.launch(arrayOf("*/*")) },
+                onClick = { activeFilePicker = "OPEN" },
                 modifier = Modifier.testTag("archives_open_button")
             ) {
                 Icon(Icons.Rounded.FolderOpen, contentDescription = "Open archive")
             }
             IconButton(
-                onClick = { pickFilesToCompressLauncher.launch(arrayOf("*/*")) },
+                onClick = { activeFilePicker = "CREATE" },
                 modifier = Modifier.testTag("archives_create_button")
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Create archive")
@@ -245,10 +214,10 @@ fun ArchivesScreen(
                     )
                     Text("ZIP · 7Z · TAR · GZ · RAR4", style = KrypticMonoStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(onClick = { openArchiveLauncher.launch(arrayOf("*/*")) }) {
+                        OutlinedButton(onClick = { activeFilePicker = "OPEN" }) {
                             Text("Open")
                         }
-                        Button(onClick = { pickFilesToCompressLauncher.launch(arrayOf("*/*")) }) {
+                        Button(onClick = { activeFilePicker = "CREATE" }) {
                             Text("Create")
                         }
                     }
@@ -478,6 +447,38 @@ fun ArchivesScreen(
                         }
                         .onFailure { onShowMessage(it.message ?: "Archive creation failed") }
                     isBusy = false
+                }
+            }
+        )
+    }
+
+    activeFilePicker?.let { mode ->
+        InAppFilePickerDialog(
+            title = if (mode == "OPEN") "Open archive" else "Select files to archive",
+            allowMultiple = mode != "OPEN",
+            allowedExtensions = if (mode == "OPEN") setOf("zip", "7z", "tar", "gz", "tgz", "rar", "cbz", "cbr") else null,
+            onDismiss = { activeFilePicker = null },
+            onConfirmFiles = { files ->
+                activeFilePicker = null
+                if (files.isEmpty()) return@InAppFilePickerDialog
+                if (mode == "OPEN") {
+                    val picked = files.first()
+                    scope.launch {
+                        isBusy = true
+                        runCatching {
+                            val staged = archiveRepository.stageToTemp(Uri.fromFile(picked), picked.name)
+                            currentFile = staged
+                            currentName = picked.name
+                            selectedPaths = emptySet()
+                            inspectFile(staged, "")
+                        }.onFailure {
+                            isBusy = false
+                            onShowMessage(it.message ?: "Failed to load archive")
+                        }
+                    }
+                } else {
+                    createSourceUris = files.map { Uri.fromFile(it) to it.name }
+                    showCreateDialog = true
                 }
             }
         )

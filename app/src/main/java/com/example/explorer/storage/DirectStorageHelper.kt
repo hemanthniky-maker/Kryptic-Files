@@ -149,9 +149,17 @@ object DirectStorageHelper {
         } else item.uri
     }
 
+    private fun sanitizeName(name: String): String {
+        val cleaned = name.trim()
+            .replace('/', '_')
+            .replace('\\', '_')
+            .replace("\u0000", "")
+        require(cleaned.isNotBlank() && cleaned != "." && cleaned != "..") { "Invalid name." }
+        return cleaned
+    }
+
     fun createFolder(parentPath: String, name: String): Result<File> = runCatching {
-        val safe = name.trim().replace('/', '_')
-        require(safe.isNotBlank()) { "Folder name cannot be empty." }
+        val safe = sanitizeName(name)
         val target = File(parentPath, safe)
         require(!target.exists()) { "A file or folder with that name already exists." }
         require(target.mkdirs()) { "Unable to create folder here." }
@@ -159,8 +167,7 @@ object DirectStorageHelper {
     }
 
     fun createTextFile(parentPath: String, name: String, content: String = ""): Result<File> = runCatching {
-        val safe = name.trim().replace('/', '_')
-        require(safe.isNotBlank()) { "File name cannot be empty." }
+        val safe = sanitizeName(name)
         val target = File(parentPath, safe)
         require(!target.exists()) { "File already exists." }
         target.writeText(content, Charsets.UTF_8)
@@ -168,8 +175,7 @@ object DirectStorageHelper {
     }
 
     fun rename(item: ExplorerItem, newName: String): Result<File> = runCatching {
-        val safe = newName.trim().replace('/', '_')
-        require(safe.isNotBlank()) { "Name cannot be empty." }
+        val safe = sanitizeName(newName)
         val src = File(item.documentId)
         val dst = File(src.parentFile, safe)
         require(!dst.exists()) { "An item named \"$safe\" already exists." }
@@ -193,6 +199,13 @@ object DirectStorageHelper {
     ): File {
         require(src.exists()) { "Source missing: ${src.name}" }
         destDir.mkdirs()
+        if (src.isDirectory) {
+            val srcCanon = src.canonicalPath
+            val destCanon = destDir.canonicalPath
+            require(destCanon != srcCanon && !destCanon.startsWith("$srcCanon${File.separator}")) {
+                "Cannot copy or move a folder into itself."
+            }
+        }
         val candidate = File(destDir, src.name)
         val finalTarget = when {
             !candidate.exists() -> candidate
@@ -205,16 +218,24 @@ object DirectStorageHelper {
             }
             else -> uniqueFile(destDir, src.name)
         }
+        if (move && src.canonicalPath == finalTarget.canonicalPath) return finalTarget
         if (move && src.renameTo(finalTarget)) return finalTarget
         if (src.isDirectory) {
             finalTarget.mkdirs()
             src.listFiles()?.forEach { child ->
                 copyOrMoveInto(child, finalTarget, move = false, conflict = conflict)
             }
-            if (move) src.deleteRecursively()
+            if (move) {
+                check(src.deleteRecursively()) { "Copied ${src.name}, but could not remove original." }
+            }
         } else {
             copyFileChunked(src, finalTarget)
-            if (move) src.delete()
+            check(finalTarget.exists() && finalTarget.length() == src.length()) {
+                "Copy verification failed for ${src.name}."
+            }
+            if (move) {
+                check(src.delete()) { "Copied ${src.name}, but could not remove original." }
+            }
         }
         return finalTarget
     }
@@ -237,7 +258,7 @@ object DirectStorageHelper {
             }
             else -> uniqueFile(destDir, desiredName)
         }
-        val buf = ByteArray(64 * 1024)
+        val buf = ByteArray(1024 * 1024)
         context.contentResolver.openInputStream(srcUri)?.use { input ->
             FileOutputStream(finalTarget).use { out ->
                 while (true) {
@@ -257,7 +278,7 @@ object DirectStorageHelper {
     }.getOrDefault(false)
 
     private fun copyFileChunked(src: File, dst: File) {
-        val buf = ByteArray(64 * 1024)
+        val buf = ByteArray(1024 * 1024)
         FileInputStream(src).use { input ->
             FileOutputStream(dst).use { out ->
                 while (true) {
@@ -270,12 +291,14 @@ object DirectStorageHelper {
         }
     }
 
-    private fun uniqueFile(dir: File, name: String): File {
-        val base = name.substringBeforeLast('.')
-        val ext = ExplorerFormatters.extensionOf(name)
+    fun uniqueFile(dir: File, name: String): File {
+        val dot = name.lastIndexOf('.')
+        val hasExt = dot > 0 && dot < name.lastIndex
+        val base = if (hasExt) name.substring(0, dot) else name
+        val ext = if (hasExt) name.substring(dot + 1) else ""
         var counter = 1
         while (counter < 999) {
-            val candidateName = if (ext.isNotBlank()) "$base ($counter).$ext" else "$name ($counter)"
+            val candidateName = if (ext.isNotBlank()) "$base ($counter).$ext" else "$base ($counter)"
             val f = File(dir, candidateName)
             if (!f.exists()) return f
             counter++

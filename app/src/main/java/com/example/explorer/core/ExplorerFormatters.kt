@@ -108,32 +108,33 @@ object ExplorerFormatters {
         val ext = extensionOf(name)
         val mime = mimeType.lowercase(Locale.US)
         val pathLower = folderPath.lowercase(Locale.US)
+        val segments = pathLower.split('/').filter { it.isNotBlank() }
         return when {
-            pathLower.contains("whatsapp") -> "WHATSAPP"
-            pathLower.contains("telegram") -> "TELEGRAM"
-            pathLower.contains("bluetooth") -> "BLUETOOTH"
-            pathLower.contains("screenshot") && (mime.startsWith("image/") || ext in imageExts) -> "SCREENSHOTS"
-            pathLower.contains("dcim") && (mime.startsWith("image/") || ext in imageExts) -> "CAMERA"
-            (pathLower.contains("screenrec") || pathLower.contains("recordings")) && (mime.startsWith("video/") || ext in videoExts) -> "SCREEN_REC"
             ext == "apk" || mime == "application/vnd.android.package-archive" -> "APKS"
             ext in archiveExts || mime.contains("zip") || mime.contains("tar") || mime.contains("compressed") -> "ARCHIVES"
             ext == "pdf" || mime == "application/pdf" -> "PDF"
-            ext in textExts || mime.startsWith("text/") || ext in codeExts -> "TEXT"
+            segments.any { it == "screenshots" } && (mime.startsWith("image/") || ext in imageExts) -> "SCREENSHOTS"
+            segments.any { it == "screenrecord" || it == "screenrecords" || it == "screen recordings" || it == "recordings" } &&
+                (mime.startsWith("video/") || ext in videoExts) -> "SCREEN_REC"
             mime.startsWith("image/") || ext in imageExts -> "IMAGES"
             mime.startsWith("video/") || ext in videoExts -> "VIDEOS"
             mime.startsWith("audio/") || ext in audioExts -> "AUDIO"
             ext in docExts -> "DOCUMENTS"
-            pathLower.contains("download") -> "DOWNLOADS"
+            ext in textExts || mime.startsWith("text/") || ext in codeExts -> "TEXT"
+            segments.any { it == "download" || it == "downloads" } -> "DOWNLOADS"
+            pathLower.contains("whatsapp") -> "WHATSAPP"
+            pathLower.contains("telegram") -> "TELEGRAM"
+            pathLower.contains("bluetooth") -> "BLUETOOTH"
             else -> "OTHER"
         }
     }
 
-    val videoExts = setOf("mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "ts", "flv", "wmv")
+    val videoExts = setOf("mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "flv", "wmv", "mts", "m2ts")
     val imageExts = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "svg", "dng")
     val audioExts = setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma")
     val archiveExts = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz")
     val textExts = setOf("txt", "md", "log", "csv", "srt", "vtt")
-    val codeExts = setOf("json", "xml", "html", "htm", "css", "js", "kt", "java", "py", "sh", "yaml", "yml", "gradle", "properties")
+    val codeExts = setOf("json", "xml", "html", "htm", "css", "js", "ts", "kt", "java", "py", "sh", "yaml", "yml", "gradle", "properties")
     val docExts = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "rtf", "epub")
 }
 

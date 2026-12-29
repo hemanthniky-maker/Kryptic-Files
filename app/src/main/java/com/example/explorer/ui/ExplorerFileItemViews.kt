@@ -11,14 +11,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,11 +30,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AudioFile
@@ -52,14 +49,14 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -129,7 +126,14 @@ private suspend fun loadRichThumbnail(context: Context, item: ExplorerItem): Bit
                     }
                     val bytes = retriever.embeddedPicture
                     if (bytes != null && bytes.isNotEmpty()) {
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        var sample = 1
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 256) {
+                            sample *= 2
+                        }
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                     } else null
                 } catch (_: Throwable) {
                     null
@@ -232,17 +236,21 @@ fun ExplorerFileThumb(
         }
     }
 
+    val isApk = item.fileType == ExplorerFileType.APK
     Box(
         modifier = modifier
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            .background(if (isApk) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center
     ) {
         when {
             item.isImage -> {
+                val cacheKey = "${item.key}_${item.lastModifiedMs}"
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(item.uri)
+                        .memoryCacheKey(cacheKey)
+                        .diskCacheKey(cacheKey)
                         .crossfade(true)
                         .size(320)
                         .build(),
@@ -255,9 +263,9 @@ fun ExplorerFileThumb(
                 Image(
                     bitmap = richBmp!!.asImageBitmap(),
                     contentDescription = item.name,
-                    contentScale = if (item.fileType == ExplorerFileType.APK) ContentScale.Fit else ContentScale.Crop,
-                    modifier = if (item.fileType == ExplorerFileType.APK) {
-                        Modifier.fillMaxSize().padding(6.dp)
+                    contentScale = if (isApk) ContentScale.Fit else ContentScale.Crop,
+                    modifier = if (isApk) {
+                        Modifier.fillMaxSize().padding(2.dp)
                     } else {
                         Modifier.fillMaxSize()
                     }
@@ -336,7 +344,8 @@ fun GridColumnsMenuButton(
         }
         DropdownMenu(
             expanded = expanded,
-            onDismissRequest = { expanded = false }
+            onDismissRequest = { expanded = false },
+            offset = DpOffset(x = (-10).dp, y = 4.dp)
         ) {
             DropdownMenuItem(
                 text = { Text("List view") },
@@ -548,152 +557,37 @@ fun CollectionGridTile(
             }
         }
         Spacer(Modifier.height(6.dp))
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = ExplorerFormatters.formatSize(context, item.sizeBytes),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-fun CollectionSelectionBar(
-    selectedItems: List<ExplorerItem>,
-    onEdit: ((ExplorerItem) -> Unit)? = null,
-    onCopy: ((List<ExplorerItem>) -> Unit)? = null,
-    onCut: ((List<ExplorerItem>) -> Unit)? = null,
-    onZip: ((List<ExplorerItem>) -> Unit)? = null,
-    onShare: ((List<Uri>) -> Unit)? = null,
-    onTrash: ((List<ExplorerItem>) -> Unit)? = null,
-    onDelete: ((List<ExplorerItem>) -> Unit)? = null,
-    onImagesToPdf: ((List<ExplorerItem>) -> Unit)? = null,
-    onMergePdfs: ((List<ExplorerItem>) -> Unit)? = null,
-    onBatchConvertImages: ((List<ExplorerItem>) -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    if (selectedItems.isEmpty()) return
-    var confirmDelete by remember { mutableStateOf(false) }
-
-    val singleEditable = selectedItems.singleOrNull()?.takeIf { it.isImage || it.isVideo }
-    val selectedImages = remember(selectedItems) { selectedItems.filter { it.isImage } }
-    val selectedPdfs = remember(selectedItems) {
-        selectedItems.filter { !it.isDirectory && (it.name.endsWith(".pdf", ignoreCase = true) || it.mimeType == "application/pdf") }
-    }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 4.dp
-    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                .padding(start = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (singleEditable != null && onEdit != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.Edit,
-                    label = "Edit",
-                    tint = MaterialTheme.colorScheme.primary,
-                    onClick = { onEdit(singleEditable) }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = ExplorerFormatters.formatSize(context, item.sizeBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
                 )
             }
-            if (onCopy != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.ContentCopy,
-                    label = "Copy",
-                    onClick = { onCopy(selectedItems) }
-                )
-            }
-            if (onCut != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.ContentCut,
-                    label = "Move",
-                    onClick = { onCut(selectedItems) }
-                )
-            }
-            if (onZip != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.FolderZip,
-                    label = "Zip",
-                    onClick = { onZip(selectedItems) }
-                )
-            }
-            if (selectedImages.isNotEmpty() && selectedImages.size == selectedItems.size && onImagesToPdf != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.PictureAsPdf,
-                    label = "To PDF",
-                    tint = MaterialTheme.colorScheme.primary,
-                    onClick = { onImagesToPdf(selectedImages) }
-                )
-            }
-            if (selectedImages.size >= 2 && selectedImages.size == selectedItems.size && onBatchConvertImages != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.Transform,
-                    label = "Convert",
-                    tint = MaterialTheme.colorScheme.primary,
-                    onClick = { onBatchConvertImages(selectedImages) }
-                )
-            }
-            if (selectedPdfs.size >= 2 && selectedPdfs.size == selectedItems.size && onMergePdfs != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.PictureAsPdf,
-                    label = "Merge PDF",
-                    tint = MaterialTheme.colorScheme.primary,
-                    onClick = { onMergePdfs(selectedPdfs) }
-                )
-            }
-            if (onShare != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.Share,
-                    label = "Share",
-                    onClick = { onShare(selectedItems.map { it.uri }) }
-                )
-            }
-            if (onTrash != null || onDelete != null) {
-                SelectionActionPill(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = "Delete",
-                    tint = MaterialTheme.colorScheme.error,
-                    onClick = { confirmDelete = true }
-                )
+            if (!isSelectionMode) {
+                IconButton(onClick = onMoreClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Actions",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
-    }
-
-    if (confirmDelete && (onTrash != null || onDelete != null)) {
-        DeleteChoiceDialog(
-            title = if (selectedItems.size == 1) "Delete \"${selectedItems.first().name}\"?" else "Delete ${selectedItems.size} items?",
-            message = "Choose whether to move selected item(s) to Trash or permanently delete them from storage.",
-            onDismiss = { confirmDelete = false },
-            onMoveToTrash = onTrash?.let { cb ->
-                {
-                    confirmDelete = false
-                    cb(selectedItems)
-                }
-            },
-            onDeletePermanently = onDelete?.let { cb ->
-                {
-                    confirmDelete = false
-                    cb(selectedItems)
-                }
-            }
-        )
     }
 }
 
@@ -845,30 +739,6 @@ fun KrypticConfirmDeleteDialog(
     )
 }
 
-@Composable
-private fun SelectionActionPill(
-    icon: ImageVector,
-    label: String,
-    tint: Color = MaterialTheme.colorScheme.onSurface,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = tint,
-            maxLines = 1
-        )
-    }
-}
 
 @Composable
 fun ExplorerFilePropertiesDialog(
@@ -916,6 +786,7 @@ fun ExplorerQuickActionsDialog(
     onShare: () -> Unit,
     onCopy: () -> Unit,
     onCut: () -> Unit,
+    onMoveToVault: (() -> Unit)? = null,
     onZip: () -> Unit,
     onInfo: () -> Unit,
     onTrash: () -> Unit,
@@ -955,10 +826,13 @@ fun ExplorerQuickActionsDialog(
                     ) { onDismiss(); onEdit() }
                 }
                 QuickActionRow(icon = Icons.Rounded.Share, label = "Share") { onDismiss(); onShare() }
-                QuickActionRow(icon = Icons.Rounded.ContentCopy, label = "Copy") { onDismiss(); onCopy() }
-                QuickActionRow(icon = Icons.Rounded.ContentCut, label = "Move") { onDismiss(); onCut() }
+                QuickActionRow(icon = Icons.Rounded.ContentCopy, label = "Copy to") { onDismiss(); onCopy() }
+                QuickActionRow(icon = Icons.Rounded.ContentCut, label = "Move to") { onDismiss(); onCut() }
+                if (!item.isDirectory && onMoveToVault != null) {
+                    QuickActionRow(icon = Icons.Rounded.Lock, label = "Move to Vault") { onDismiss(); onMoveToVault() }
+                }
                 QuickActionRow(icon = Icons.Rounded.FolderZip, label = "Compress to ZIP") { onDismiss(); onZip() }
-                QuickActionRow(icon = Icons.AutoMirrored.Rounded.DriveFileMove, label = "File info") { onDismiss(); onInfo() }
+                QuickActionRow(icon = Icons.Rounded.Info, label = "File info") { onDismiss(); onInfo() }
                 QuickActionRow(
                     icon = Icons.Rounded.DeleteOutline,
                     label = "Delete",

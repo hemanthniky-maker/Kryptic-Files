@@ -58,7 +58,7 @@ import com.example.model.ExplorerItem
 import com.example.model.ExplorerSourceKind
 import java.io.File
 
-private fun defaultStorageRoot(): File {
+fun defaultStorageRoot(): File {
     @Suppress("DEPRECATION")
     return Environment.getExternalStorageDirectory()
 }
@@ -292,6 +292,8 @@ fun InAppFolderPickerDialog(
 @Composable
 fun InAppFilePickerDialog(
     title: String = "Add files",
+    allowMultiple: Boolean = true,
+    allowedExtensions: Set<String>? = null,
     onDismiss: () -> Unit,
     onConfirmFiles: (List<File>) -> Unit
 ) {
@@ -299,12 +301,20 @@ fun InAppFilePickerDialog(
     val rootDir = remember { defaultStorageRoot() }
     var currentDir by remember { mutableStateOf(rootDir) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val normalizedExtensions = remember(allowedExtensions) {
+        allowedExtensions?.map { it.trim().lowercase().removePrefix(".") }?.toSet()
+    }
 
-    val entries = remember(currentDir) {
+    val entries = remember(currentDir, normalizedExtensions) {
         runCatching {
             val all = currentDir.listFiles()?.filter { !it.name.startsWith(".") }.orEmpty()
             val dirs = all.filter { it.isDirectory }.sortedBy { it.name.lowercase() }
-            val files = all.filter { it.isFile }.sortedByDescending { it.lastModified() }
+            val files = all.filter { file ->
+                file.isFile && (
+                    normalizedExtensions == null ||
+                        ExplorerFormatters.extensionOf(file.name) in normalizedExtensions
+                    )
+            }.sortedByDescending { it.lastModified() }
             dirs + files
         }.getOrDefault(emptyList())
     }
@@ -343,7 +353,7 @@ fun InAppFilePickerDialog(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (selectedPaths.isEmpty()) title else "${selectedPaths.size} selected",
+                            text = if (selectedPaths.isEmpty() || !allowMultiple) title else "${selectedPaths.size} selected",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -398,10 +408,10 @@ fun InAppFilePickerDialog(
                                         if (file.isDirectory) {
                                             currentDir = file
                                         } else {
-                                            selectedPaths = if (isSelected) {
-                                                selectedPaths - file.absolutePath
-                                            } else {
-                                                selectedPaths + file.absolutePath
+                                            selectedPaths = when {
+                                                isSelected -> selectedPaths - file.absolutePath
+                                                allowMultiple -> selectedPaths + file.absolutePath
+                                                else -> setOf(file.absolutePath)
                                             }
                                         }
                                     }
@@ -466,7 +476,11 @@ fun InAppFilePickerDialog(
                         modifier = Modifier.testTag("file_picker_confirm")
                     ) {
                         Text(
-                            if (selectedPaths.isEmpty()) "Add" else "Add (${selectedPaths.size})",
+                            text = when {
+                                !allowMultiple -> "Select"
+                                selectedPaths.isEmpty() -> "Add"
+                                else -> "Add (${selectedPaths.size})"
+                            },
                             fontWeight = FontWeight.SemiBold
                         )
                     }

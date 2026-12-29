@@ -5,8 +5,6 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,8 +24,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -73,6 +73,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +89,7 @@ import com.example.R
 import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.storage.DirectSaveHelper
 import com.example.explorer.ui.DeleteChoiceDialog
+import com.example.explorer.ui.InAppFilePickerDialog
 import com.example.explorer.utilities.MediaUtilitiesRepository
 import com.example.ui.components.formatTimecode
 import com.example.ui.theme.KrypticMonoStyle
@@ -97,15 +100,16 @@ import kotlinx.coroutines.launch
 fun VideoPlayerScreen(
     uri: Uri,
     title: String,
+    videoList: List<Pair<Uri, String>> = emptyList(),
     onBack: () -> Unit,
     onEditInTab2: (Uri) -> Unit,
-    onOpenWith: (() -> Unit)? = null,
-    onMoveToTrash: (() -> Unit)? = null,
-    onCopyTo: (() -> Unit)? = null,
-    onMoveTo: (() -> Unit)? = null,
-    onMoveToVault: (() -> Unit)? = null,
-    onDeletePermanently: (() -> Unit)? = null,
-    onFileInfo: (() -> Unit)? = null,
+    onOpenWith: ((Uri) -> Unit)? = null,
+    onMoveToTrash: ((Uri, String) -> Unit)? = null,
+    onCopyTo: ((Uri, String) -> Unit)? = null,
+    onMoveTo: ((Uri, String) -> Unit)? = null,
+    onMoveToVault: ((Uri, String) -> Unit)? = null,
+    onDeletePermanently: ((Uri, String) -> Unit)? = null,
+    onFileInfo: ((Uri, String) -> Unit)? = null,
     mediaUtilitiesRepository: MediaUtilitiesRepository? = null,
     onFilesChanged: (() -> Unit)? = null,
     onNotify: ((String) -> Unit)? = null
@@ -115,7 +119,17 @@ fun VideoPlayerScreen(
     val scope = rememberCoroutineScope()
     val activity = context as? Activity
 
-    var subtitleUri by remember { mutableStateOf<Uri?>(null) }
+    val effectiveList = remember(videoList, uri, title) {
+        if (videoList.isNotEmpty()) videoList else listOf(uri to title)
+    }
+    var activeUri by remember(uri) { mutableStateOf(uri) }
+    var activeTitle by remember(uri, title) { mutableStateOf(title) }
+    val activeIdx = remember(effectiveList, activeUri) {
+        effectiveList.indexOfFirst { it.first == activeUri }.coerceAtLeast(0)
+    }
+
+    var subtitleUri by remember(activeUri) { mutableStateOf<Uri?>(null) }
+    var showSrtPicker by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1f) }
     var isPlaying by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -128,9 +142,20 @@ fun VideoPlayerScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     var isLandscape by remember { mutableStateOf(false) }
 
-    var videoScale by remember(uri) { mutableFloatStateOf(1f) }
-    var videoOffset by remember(uri) { mutableStateOf(Offset.Zero) }
+    var videoScale by remember(activeUri) { mutableFloatStateOf(1f) }
+    var videoOffset by remember(activeUri) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun switchVideo(delta: Int) {
+        if (effectiveList.size <= 1) return
+        val nextIdx = (activeIdx + delta).coerceIn(0, effectiveList.lastIndex)
+        if (nextIdx != activeIdx) {
+            val (nextUri, nextTitle) = effectiveList[nextIdx]
+            activeUri = nextUri
+            activeTitle = nextTitle
+            positionMs = 0L
+        }
+    }
 
     fun clampOffset(raw: Offset, s: Float): Offset {
         if (s <= 1f || containerSize.width == 0 || containerSize.height == 0) return Offset.Zero
@@ -142,24 +167,25 @@ fun VideoPlayerScreen(
         )
     }
 
-    val srtPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { picked ->
-        if (picked != null) subtitleUri = picked
-    }
-
     val player = remember {
         ExoPlayer.Builder(context).build().apply {
             playWhenReady = true
         }
     }
 
-    LaunchedEffect(uri, subtitleUri) {
-        val prevPos = player.currentPosition.coerceAtLeast(0L)
-        val itemBuilder = MediaItem.Builder().setUri(uri)
+    LaunchedEffect(activeUri, subtitleUri) {
+        val prevPos = if (player.currentMediaItem?.localConfiguration?.uri == activeUri) {
+            player.currentPosition.coerceAtLeast(0L)
+        } else 0L
+        val itemBuilder = MediaItem.Builder().setUri(activeUri)
         subtitleUri?.let { sub ->
+            val subMime = if (sub.toString().lowercase().endsWith(".vtt")) {
+                MimeTypes.TEXT_VTT
+            } else {
+                MimeTypes.APPLICATION_SUBRIP
+            }
             val subConfig = MediaItem.SubtitleConfiguration.Builder(sub)
-                .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+                .setMimeType(subMime)
                 .setLanguage("en")
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
@@ -212,8 +238,12 @@ fun VideoPlayerScreen(
                     }
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(activeUri, effectiveList.size) {
+                var accumDx = 0f
+                var swiped = false
                 awaitEachGesture {
+                    accumDx = 0f
+                    swiped = false
                     awaitFirstDown(requireUnconsumed = false)
                     do {
                         val event = awaitPointerEvent()
@@ -234,6 +264,14 @@ fun VideoPlayerScreen(
                             val p = event.calculatePan()
                             if (p != Offset.Zero) {
                                 videoOffset = clampOffset(videoOffset + p, videoScale)
+                                event.changes.forEach { it.consume() }
+                            }
+                        } else if (count == 1 && effectiveList.size > 1 && !swiped) {
+                            val p = event.calculatePan()
+                            accumDx += p.x
+                            if (kotlin.math.abs(accumDx) > 110f && kotlin.math.abs(p.x) > kotlin.math.abs(p.y)) {
+                                swiped = true
+                                switchVideo(if (accumDx < 0f) 1 else -1)
                                 event.changes.forEach { it.consume() }
                             }
                         }
@@ -267,37 +305,50 @@ fun VideoPlayerScreen(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)
+                            listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
                         )
                     )
-                    .height(64.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .statusBarsPadding()
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("video_player_back")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-                }
-                Spacer(Modifier.weight(1f))
-                Box {
-                    IconButton(onClick = { overflowOpen = true }, modifier = Modifier.testTag("video_player_more")) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = Color.White)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("video_player_back")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
-                    DropdownMenu(
-                        expanded = overflowOpen,
-                        onDismissRequest = { overflowOpen = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Edit in Editor", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary) },
-                            onClick = {
-                                overflowOpen = false
-                                onEditInTab2(uri)
-                            }
-                        )
+                    Text(
+                        text = if (effectiveList.size > 1) "${activeIdx + 1}/${effectiveList.size} · $activeTitle" else activeTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box {
+                        IconButton(onClick = { overflowOpen = true }, modifier = Modifier.testTag("video_player_more")) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = Color.White)
+                        }
+                        DropdownMenu(
+                            expanded = overflowOpen,
+                            onDismissRequest = { overflowOpen = false },
+                            offset = DpOffset(x = (-10).dp, y = 4.dp)
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Edit in Editor", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary) },
+                                onClick = {
+                                    overflowOpen = false
+                                    onEditInTab2(activeUri)
+                                }
+                            )
                         if (mediaUtilitiesRepository != null) {
                             DropdownMenuItem(
                                 text = { Text("Compress video (H.264)") },
@@ -306,11 +357,11 @@ fun VideoPlayerScreen(
                                     player.pause()
                                     processingLabel = "Compressing video…"
                                     scope.launch {
-                                        val ext = ExplorerFormatters.extensionOf(title).ifBlank { "mp4" }
-                                        val res = mediaUtilitiesRepository.compressVideo(uri, ext, crf = 28)
+                                        val ext = ExplorerFormatters.extensionOf(activeTitle).ifBlank { "mp4" }
+                                        val res = mediaUtilitiesRepository.compressVideo(activeUri, ext, crf = 28)
                                         res.onSuccess { tmpFile ->
-                                            val base = title.substringBeforeLast('.').ifBlank { "video" }
-                                            val dir = DirectSaveHelper.resolveTargetDir(context, listOf(uri))
+                                            val base = activeTitle.substringBeforeLast('.').ifBlank { "video" }
+                                            val dir = DirectSaveHelper.resolveTargetDir(context, listOf(activeUri))
                                             val savedRes = DirectSaveHelper.copyFileToLocalDir(
                                                 context = context,
                                                 sourceFile = tmpFile,
@@ -342,32 +393,32 @@ fun VideoPlayerScreen(
                         if (onOpenWith != null) {
                             DropdownMenuItem(
                                 text = { Text("Open with") },
-                                onClick = { overflowOpen = false; onOpenWith() }
+                                onClick = { overflowOpen = false; onOpenWith(activeUri) }
                             )
                         }
                         DropdownMenuItem(
                             text = { Text(if (subtitleUri != null) "Change subtitles" else "Load subtitles (SRT)") },
                             onClick = {
                                 overflowOpen = false
-                                srtPicker.launch(arrayOf("application/x-subrip", "text/plain", "*/*"))
+                                showSrtPicker = true
                             }
                         )
                         if (onMoveTo != null) {
                             DropdownMenuItem(
                                 text = { Text("Move to") },
-                                onClick = { overflowOpen = false; onMoveTo() }
+                                onClick = { overflowOpen = false; onMoveTo(activeUri, activeTitle) }
                             )
                         }
                         if (onCopyTo != null) {
                             DropdownMenuItem(
                                 text = { Text("Copy to") },
-                                onClick = { overflowOpen = false; onCopyTo() }
+                                onClick = { overflowOpen = false; onCopyTo(activeUri, activeTitle) }
                             )
                         }
                         if (onMoveToVault != null) {
                             DropdownMenuItem(
-                                text = { Text("Move to Safe folder") },
-                                onClick = { overflowOpen = false; onMoveToVault() }
+                                text = { Text("Move to Vault") },
+                                onClick = { overflowOpen = false; onMoveToVault(activeUri, activeTitle) }
                             )
                         }
                         if (onMoveToTrash != null || onDeletePermanently != null) {
@@ -379,7 +430,7 @@ fun VideoPlayerScreen(
                         if (onFileInfo != null) {
                             DropdownMenuItem(
                                 text = { Text("File info") },
-                                onClick = { overflowOpen = false; onFileInfo() }
+                                onClick = { overflowOpen = false; onFileInfo(activeUri, activeTitle) }
                             )
                         }
                         DropdownMenuItem(
@@ -388,6 +439,7 @@ fun VideoPlayerScreen(
                         )
                     }
                 }
+            }
             }
         }
 
@@ -406,6 +458,7 @@ fun VideoPlayerScreen(
                             listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
                         )
                     )
+                    .navigationBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -556,11 +609,11 @@ fun VideoPlayerScreen(
                     player.pause()
                     processingLabel = "Converting to ${chosen.uppercase()}…"
                     scope.launch {
-                        val srcExt = ExplorerFormatters.extensionOf(title).ifBlank { "mp4" }
-                        val res = mediaUtilitiesRepository.convertMedia(uri, srcExt, chosen)
+                        val srcExt = ExplorerFormatters.extensionOf(activeTitle).ifBlank { "mp4" }
+                        val res = mediaUtilitiesRepository.convertMedia(activeUri, srcExt, chosen)
                         res.onSuccess { tmpFile ->
-                            val base = title.substringBeforeLast('.').ifBlank { "media" }
-                            val dir = DirectSaveHelper.resolveTargetDir(context, listOf(uri))
+                            val base = activeTitle.substringBeforeLast('.').ifBlank { "media" }
+                            val dir = DirectSaveHelper.resolveTargetDir(context, listOf(activeUri))
                             val savedRes = DirectSaveHelper.copyFileToLocalDir(
                                 context = context,
                                 sourceFile = tmpFile,
@@ -606,13 +659,29 @@ fun VideoPlayerScreen(
 
     if (confirmDelete && (onMoveToTrash != null || onDeletePermanently != null)) {
         DeleteChoiceDialog(
-            title = "Delete \"$title\"?",
+            title = "Delete \"$activeTitle\"?",
             onDismiss = { confirmDelete = false },
             onMoveToTrash = onMoveToTrash?.let { cb ->
-                { confirmDelete = false; cb() }
+                { confirmDelete = false; cb(activeUri, activeTitle) }
             },
             onDeletePermanently = onDeletePermanently?.let { cb ->
-                { confirmDelete = false; cb() }
+                { confirmDelete = false; cb(activeUri, activeTitle) }
+            }
+        )
+    }
+
+    if (showSrtPicker) {
+        InAppFilePickerDialog(
+            title = "Select subtitles (.srt / .vtt)",
+            allowMultiple = false,
+            allowedExtensions = setOf("srt", "vtt"),
+            onDismiss = { showSrtPicker = false },
+            onConfirmFiles = { files ->
+                showSrtPicker = false
+                files.firstOrNull()?.let { f ->
+                    subtitleUri = Uri.fromFile(f)
+                    onNotify?.invoke("Loaded ${f.name}")
+                }
             }
         )
     }

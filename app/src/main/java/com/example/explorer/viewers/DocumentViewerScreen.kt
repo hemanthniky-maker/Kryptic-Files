@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -92,42 +94,70 @@ fun DocumentViewerScreen(
     uri: Uri,
     title: String,
     mimeType: String,
+    docList: List<Triple<Uri, String, String>> = emptyList(),
     onBack: () -> Unit,
     onShare: (Uri) -> Unit,
     onNotify: (String) -> Unit,
-    onInfo: (() -> Unit)? = null,
-    onMoveToTrash: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null,
+    onInfo: ((Uri, String, String) -> Unit)? = null,
+    onMoveToTrash: ((Uri, String, String) -> Unit)? = null,
+    onDelete: ((Uri, String, String) -> Unit)? = null,
     pdfUtilitiesRepository: PdfUtilitiesRepository? = null,
     onFilesChanged: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
-    val ext = ExplorerFormatters.extensionOf(title)
-    val isPdf = ext == "pdf" || mimeType == "application/pdf"
+    val effectiveDocs = remember(docList, uri, title, mimeType) {
+        if (docList.isNotEmpty()) docList else listOf(Triple(uri, title, mimeType))
+    }
+    var activeUri by remember(uri) { mutableStateOf(uri) }
+    var activeTitle by remember(uri, title) { mutableStateOf(title) }
+    var activeMime by remember(uri, mimeType) { mutableStateOf(mimeType) }
+    val activeIdx = remember(effectiveDocs, activeUri) {
+        effectiveDocs.indexOfFirst { it.first == activeUri }.coerceAtLeast(0)
+    }
+    val switchDoc: (Int) -> Unit = { delta ->
+        if (effectiveDocs.size > 1) {
+            val next = (activeIdx + delta).coerceIn(0, effectiveDocs.lastIndex)
+            if (next != activeIdx) {
+                val (u, t, m) = effectiveDocs[next]
+                activeUri = u
+                activeTitle = t
+                activeMime = m
+            }
+        }
+    }
+
+    val ext = ExplorerFormatters.extensionOf(activeTitle)
+    val isPdf = ext == "pdf" || activeMime == "application/pdf"
     if (isPdf) {
         PdfViewerContent(
-            uri = uri,
-            title = title,
+            uri = activeUri,
+            title = activeTitle,
+            docCount = effectiveDocs.size,
+            docIndex = activeIdx,
+            onSwitchDoc = switchDoc,
             onBack = onBack,
             onShare = onShare,
             onNotify = onNotify,
-            onInfo = onInfo,
-            onMoveToTrash = onMoveToTrash,
-            onDelete = onDelete,
+            onInfo = onInfo?.let { cb -> { cb(activeUri, activeTitle, "application/pdf") } },
+            onMoveToTrash = onMoveToTrash?.let { cb -> { cb(activeUri, activeTitle, "application/pdf") } },
+            onDelete = onDelete?.let { cb -> { cb(activeUri, activeTitle, "application/pdf") } },
             pdfUtilitiesRepository = pdfUtilitiesRepository,
             onFilesChanged = onFilesChanged
         )
     } else {
         TextCodeViewerEditor(
-            uri = uri,
-            title = title,
+            uri = activeUri,
+            title = activeTitle,
             ext = ext,
+            docCount = effectiveDocs.size,
+            docIndex = activeIdx,
+            onSwitchDoc = switchDoc,
             onBack = onBack,
             onShare = onShare,
             onNotify = onNotify,
-            onInfo = onInfo,
-            onMoveToTrash = onMoveToTrash,
-            onDelete = onDelete
+            onInfo = onInfo?.let { cb -> { cb(activeUri, activeTitle, activeMime) } },
+            onMoveToTrash = onMoveToTrash?.let { cb -> { cb(activeUri, activeTitle, activeMime) } },
+            onDelete = onDelete?.let { cb -> { cb(activeUri, activeTitle, activeMime) } }
         )
     }
 }
@@ -136,6 +166,9 @@ fun DocumentViewerScreen(
 private fun PdfViewerContent(
     uri: Uri,
     title: String,
+    docCount: Int = 1,
+    docIndex: Int = 0,
+    onSwitchDoc: (Int) -> Unit = {},
     onBack: () -> Unit,
     onShare: (Uri) -> Unit,
     onNotify: (String) -> Unit,
@@ -147,16 +180,16 @@ private fun PdfViewerContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pfd by remember { mutableStateOf<ParcelFileDescriptor?>(null) }
-    var renderer by remember { mutableStateOf<PdfRenderer?>(null) }
-    var pageCount by remember { mutableIntStateOf(0) }
-    var pageIndex by remember { mutableIntStateOf(0) }
-    var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var pageAspect by remember { mutableFloatStateOf(0.707f) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var pfd by remember(uri) { mutableStateOf<ParcelFileDescriptor?>(null) }
+    var renderer by remember(uri) { mutableStateOf<PdfRenderer?>(null) }
+    var pageCount by remember(uri) { mutableIntStateOf(0) }
+    var pageIndex by remember(uri) { mutableIntStateOf(0) }
+    var pageBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    var pageAspect by remember(uri) { mutableFloatStateOf(0.707f) }
+    var scale by remember(uri) { mutableFloatStateOf(1f) }
+    var offset by remember(uri) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember(uri) { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showSplitDialog by remember { mutableStateOf(false) }
     var isSplitting by remember { mutableStateOf(false) }
@@ -215,7 +248,13 @@ private fun PdfViewerContent(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -225,8 +264,15 @@ private fun PdfViewerContent(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (pageCount > 0) {
-                    Text("Page ${pageIndex + 1} / $pageCount", style = KrypticMonoStyle.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val sub = buildString {
+                    if (pageCount > 0) append("Page ${pageIndex + 1} / $pageCount")
+                    if (docCount > 1) {
+                        if (isNotEmpty()) append(" · ")
+                        append("Doc ${docIndex + 1} / $docCount")
+                    }
+                }
+                if (sub.isNotBlank()) {
+                    Text(sub, style = KrypticMonoStyle.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (pdfUtilitiesRepository != null && pageCount > 1) {
@@ -272,9 +318,13 @@ private fun PdfViewerContent(
                         }
                     )
                 }
-                // Any-angle pinch zoom + pan: consumes multi-touch BEFORE verticalScroll can hijack vertical pinch!
-                .pointerInput(pageIndex) {
+                // Any-angle pinch zoom + pan + swipe between docs at 1x
+                .pointerInput(uri, pageIndex, docCount) {
+                    var accumDx = 0f
+                    var swiped = false
                     awaitEachGesture {
+                        accumDx = 0f
+                        swiped = false
                         awaitFirstDown(requireUnconsumed = false)
                         do {
                             val event = awaitPointerEvent()
@@ -295,6 +345,14 @@ private fun PdfViewerContent(
                                 val panChange = event.calculatePan()
                                 if (panChange != Offset.Zero) {
                                     offset = clampOffset(offset + panChange, scale)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } else if (pressedCount == 1 && docCount > 1 && !swiped) {
+                                val p = event.calculatePan()
+                                accumDx += p.x
+                                if (kotlin.math.abs(accumDx) > 120f && kotlin.math.abs(p.x) > kotlin.math.abs(p.y)) {
+                                    swiped = true
+                                    onSwitchDoc(if (accumDx < 0f) 1 else -1)
                                     event.changes.forEach { it.consume() }
                                 }
                             }
@@ -467,6 +525,9 @@ private fun TextCodeViewerEditor(
     uri: Uri,
     title: String,
     ext: String,
+    docCount: Int = 1,
+    docIndex: Int = 0,
+    onSwitchDoc: (Int) -> Unit = {},
     onBack: () -> Unit,
     onShare: (Uri) -> Unit,
     onNotify: (String) -> Unit,
@@ -476,7 +537,7 @@ private fun TextCodeViewerEditor(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var content by remember { mutableStateOf("") }
+    var content by remember(uri) { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
     var editMode by remember { mutableStateOf(false) }
     var fontScale by remember { mutableFloatStateOf(1f) }
@@ -501,7 +562,13 @@ private fun TextCodeViewerEditor(
     val effectiveFontSp = (12f * fontScale).coerceIn(9f, 30f).sp
     val effectiveLineSp = (19f * fontScale).coerceIn(14f, 44f).sp
 
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -512,10 +579,10 @@ private fun TextCodeViewerEditor(
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    text = if (kotlin.math.abs(fontScale - 1f) > 0.05f) {
-                        "${ext.uppercase().ifBlank { "TXT" }} · ${(fontScale * 100).roundToInt()}%"
-                    } else {
-                        ext.uppercase().ifBlank { "TXT" }
+                    text = buildString {
+                        append(ext.uppercase().ifBlank { "TXT" })
+                        if (kotlin.math.abs(fontScale - 1f) > 0.05f) append(" · ${(fontScale * 100).roundToInt()}%")
+                        if (docCount > 1) append(" · ${docIndex + 1}/$docCount")
                     },
                     style = KrypticMonoStyle.copy(fontSize = 9.sp),
                     color = MaterialTheme.colorScheme.primary
@@ -592,16 +659,29 @@ private fun TextCodeViewerEditor(
                             }
                         )
                     }
-                    // Any-angle pinch zoom scales text smoothly without scroll fighting
-                    .pointerInput(Unit) {
+                    // Any-angle pinch zoom scales text smoothly; swipe switches docs when not zoomed
+                    .pointerInput(uri, docCount) {
+                        var accumDx = 0f
+                        var swiped = false
                         awaitEachGesture {
+                            accumDx = 0f
+                            swiped = false
                             awaitFirstDown(requireUnconsumed = false)
                             do {
                                 val event = awaitPointerEvent()
-                                if (event.changes.count { it.pressed } >= 2) {
+                                val count = event.changes.count { it.pressed }
+                                if (count >= 2) {
                                     val zoom = event.calculateZoom()
                                     if (zoom != 1f) {
                                         fontScale = (fontScale * zoom).coerceIn(0.75f, 2.5f)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } else if (count == 1 && docCount > 1 && fontScale <= 1.05f && !swiped) {
+                                    val p = event.calculatePan()
+                                    accumDx += p.x
+                                    if (kotlin.math.abs(accumDx) > 140f && kotlin.math.abs(p.x) > kotlin.math.abs(p.y) * 1.4f) {
+                                        swiped = true
+                                        onSwitchDoc(if (accumDx < 0f) 1 else -1)
                                         event.changes.forEach { it.consume() }
                                     }
                                 }

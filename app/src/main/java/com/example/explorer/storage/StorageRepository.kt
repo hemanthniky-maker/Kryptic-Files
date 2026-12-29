@@ -1,6 +1,7 @@
 package com.example.explorer.storage
 
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
@@ -65,6 +66,24 @@ class StorageRepository(
 ) {
     private val trashVaultDir: File
         get() = File(context.filesDir, "explorer_trash").apply { mkdirs() }
+
+    private fun trashDirFor(sourceFile: File): File {
+        val primaryRoot = runCatching { android.os.Environment.getExternalStorageDirectory() }.getOrNull()
+        val samePrimary = primaryRoot != null && runCatching {
+            val s = sourceFile.canonicalPath
+            val r = primaryRoot.canonicalPath
+            s == r || s.startsWith("$r/")
+        }.getOrDefault(false)
+        if (samePrimary && primaryRoot != null) {
+            val dir = File(primaryRoot, ".kryptic_trash")
+            if (dir.exists() || dir.mkdirs()) {
+                val nomedia = File(dir, ".nomedia")
+                if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
+                if (dir.canWrite()) return dir
+            }
+        }
+        return trashVaultDir
+    }
 
     private val _clipboard = MutableStateFlow<FileClipboard?>(null)
     val clipboard: StateFlow<FileClipboard?> = _clipboard.asStateFlow()
@@ -175,6 +194,13 @@ class StorageRepository(
                 documentId = item.documentId
             )
         )
+    }
+
+    suspend fun removeRecentUris(uris: List<String>) = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext
+        uris.chunked(500).forEach { chunk ->
+            runCatching { recentFileDao.deleteByUris(chunk) }
+        }
     }
 
     suspend fun createFolder(treeUri: Uri, parentDocId: String, name: String): Result<Uri> =
@@ -424,7 +450,7 @@ class StorageRepository(
             finalName
         ) ?: error("Unable to create destination file: $finalName")
 
-        val buffer = ByteArray(64 * 1024)
+        val buffer = ByteArray(1024 * 1024)
         context.contentResolver.openInputStream(srcUri)?.use { input ->
             context.contentResolver.openOutputStream(targetUri)?.use { output ->
                 while (true) {
@@ -464,7 +490,7 @@ class StorageRepository(
                 var blobPath: String? = null
                 if (!item.isDirectory) {
                     val destFile = File(trashVaultDir, "$id.bin")
-                    val buffer = ByteArray(64 * 1024)
+                    val buffer = ByteArray(1024 * 1024)
                     context.contentResolver.openInputStream(item.uri)?.use { input ->
                         FileOutputStream(destFile).use { out ->
                             while (true) {
@@ -472,6 +498,7 @@ class StorageRepository(
                                 if (r <= 0) break
                                 out.write(buffer, 0, r)
                             }
+                            out.flush()
                         }
                     }
                     blobPath = destFile.absolutePath
@@ -509,20 +536,27 @@ class StorageRepository(
     suspend fun moveDirectItemsToTrash(items: List<ExplorerItem>): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             var count = 0
+            val scanPaths = mutableListOf<String>()
             items.forEach { item ->
                 if (item.sourceKind != ExplorerSourceKind.DIRECT) return@forEach
                 val src = File(item.documentId)
                 if (!src.exists()) return@forEach
+                val targetTrashDir = trashDirFor(src)
+                val srcCanon = runCatching { src.canonicalPath }.getOrDefault(src.absolutePath)
+                val trashCanon = runCatching { targetTrashDir.canonicalPath }.getOrDefault(targetTrashDir.absolutePath)
+                if (srcCanon == trashCanon || srcCanon.startsWith("$trashCanon${File.separator}")) {
+                    return@forEach
+                }
                 val id = UUID.randomUUID().toString()
                 val blob = if (src.isDirectory) {
-                    File(trashVaultDir, id)
+                    File(targetTrashDir, id)
                 } else {
-                    File(trashVaultDir, "$id.bin")
+                    File(targetTrashDir, "$id.bin")
                 }
                 val moved = if (!src.isDirectory) {
                     if (src.renameTo(blob)) true
                     else {
-                        val buf = ByteArray(64 * 1024)
+                        val buf = ByteArray(1024 * 1024)
                         FileInputStream(src).use { input ->
                             FileOutputStream(blob).use { out ->
                                 while (true) {
@@ -530,35 +564,65 @@ class StorageRepository(
                                     if (r <= 0) break
                                     out.write(buf, 0, r)
                                 }
+                                out.flush()
                             }
                         }
-                        src.delete()
+                        if (blob.exists() && blob.length() == src.length()) {
+                            val delOk = src.delete()
+                            if (!delOk) runCatching { blob.delete() }
+                            delOk
+                        } else {
+                            runCatching { blob.delete() }
+                            false
+                        }
                     }
                 } else {
                     if (src.renameTo(blob)) true
                     else {
                         runCatching {
-                            src.copyRecursively(blob, overwrite = true)
-                            src.deleteRecursively()
+                            val copied = src.copyRecursively(blob, overwrite = true)
+                            if (copied && src.deleteRecursively()) true
+                            else {
+                                runCatching { blob.deleteRecursively() }
+                                false
+                            }
                         }.getOrDefault(false)
                     }
                 }
                 if (moved) {
-                    trashDao.upsert(
-                        TrashEntryEntity(
-                            id = id,
-                            originalUri = item.uri.toString(),
-                            originalParentTreeUri = null,
-                            originalParentDocumentId = src.parentFile?.absolutePath,
-                            originalName = item.name,
-                            mimeType = item.mimeType,
-                            isDirectory = item.isDirectory,
-                            sizeBytes = item.sizeBytes,
-                            storageKind = "DIRECT_TRASH",
-                            blobPath = blob.absolutePath
+                    try {
+                        trashDao.upsert(
+                            TrashEntryEntity(
+                                id = id,
+                                originalUri = item.uri.toString(),
+                                originalParentTreeUri = null,
+                                originalParentDocumentId = src.parentFile?.absolutePath,
+                                originalName = item.name,
+                                mimeType = item.mimeType,
+                                isDirectory = item.isDirectory,
+                                sizeBytes = item.sizeBytes,
+                                storageKind = "DIRECT_TRASH",
+                                blobPath = blob.absolutePath
+                            )
                         )
-                    )
-                    count++
+                        scanPaths += src.absolutePath
+                        count++
+                    } catch (e: Throwable) {
+                        // Roll back move so blob isn't orphaned in .kryptic_trash
+                        if (!blob.renameTo(src)) {
+                            runCatching {
+                                if (blob.isDirectory) blob.copyRecursively(src, overwrite = false)
+                                else blob.copyTo(src, overwrite = false)
+                                blob.deleteRecursively()
+                            }
+                        }
+                        throw e
+                    }
+                }
+            }
+            if (scanPaths.isNotEmpty()) {
+                runCatching {
+                    MediaScannerConnection.scanFile(context, scanPaths.toTypedArray(), null, null)
                 }
             }
             count
@@ -566,26 +630,41 @@ class StorageRepository(
     }
 
     suspend fun restoreTrashEntry(entry: TrashEntryEntity, fallbackTreeUri: Uri? = null): Result<Unit> =
+        restoreTrashEntryWithFile(entry, fallbackTreeUri).map { Unit }
+
+    suspend fun restoreTrashEntryWithFile(entry: TrashEntryEntity, fallbackTreeUri: Uri? = null): Result<File?> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val blobFile = entry.blobPath?.let { File(it) }
                 require(blobFile != null && blobFile.exists()) { "Trash backup file is no longer available." }
                 if (entry.storageKind == "DIRECT_TRASH" && entry.originalParentDocumentId != null) {
                     val parentDir = File(entry.originalParentDocumentId).apply { mkdirs() }
-                    val dest = File(parentDir, entry.originalName)
+                    val dest = DirectStorageHelper.uniqueFile(parentDir, entry.originalName)
                     if (!blobFile.renameTo(dest)) {
                         if (blobFile.isDirectory) {
-                            blobFile.copyRecursively(dest, overwrite = true)
+                            check(blobFile.copyRecursively(dest, overwrite = false)) { "Restore failed." }
                             blobFile.deleteRecursively()
                         } else {
                             FileInputStream(blobFile).use { input ->
-                                FileOutputStream(dest).use { out -> input.copyTo(out, 64 * 1024) }
+                                FileOutputStream(dest).use { out ->
+                                    input.copyTo(out, 1024 * 1024)
+                                    out.flush()
+                                }
                             }
+                            check(dest.exists() && dest.length() == blobFile.length()) { "Restore verification failed." }
                             blobFile.delete()
                         }
                     }
+                    runCatching {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(dest.absolutePath),
+                            arrayOf(entry.mimeType.ifBlank { ExplorerFormatters.guessMimeType(dest.name) }),
+                            null
+                        )
+                    }
                     trashDao.deleteById(entry.id)
-                    return@runCatching
+                    return@runCatching dest
                 }
                 val treeUri = fallbackTreeUri
                     ?: entry.originalParentTreeUri?.let { Uri.parse(it) }
@@ -603,7 +682,7 @@ class StorageRepository(
                     entry.originalName
                 ) ?: error("Unable to restore to original folder.")
 
-                val buffer = ByteArray(64 * 1024)
+                val buffer = ByteArray(1024 * 1024)
                 FileInputStream(blobFile).use { input ->
                     context.contentResolver.openOutputStream(targetUri)?.use { out ->
                         while (true) {
@@ -611,10 +690,12 @@ class StorageRepository(
                             if (r <= 0) break
                             out.write(buffer, 0, r)
                         }
+                        out.flush()
                     } ?: error("Cannot write restored file.")
                 }
                 blobFile.delete()
                 trashDao.deleteById(entry.id)
+                null
             }
         }
 
@@ -629,17 +710,45 @@ class StorageRepository(
             entry.blobPath?.let { runCatching { File(it).deleteRecursively() } }
         }
         trashDao.clearAll()
+        sweepOrphanedTrashBlobs(emptySet())
         entries.size
     }
 
     suspend fun purgeExpiredTrash(nowMs: Long = System.currentTimeMillis()): Int = withContext(Dispatchers.IO) {
         val cutoffMs = nowMs - TRASH_RETENTION_MS
-        val expired = trashDao.getAll().filter { it.deletedAtMs > 0L && it.deletedAtMs <= cutoffMs }
+        val allEntries = trashDao.getAll()
+        val expired = allEntries.filter { it.deletedAtMs > 0L && it.deletedAtMs <= cutoffMs }
         expired.forEach { entry ->
             entry.blobPath?.let { runCatching { File(it).deleteRecursively() } }
             trashDao.deleteById(entry.id)
         }
-        expired.size
+        val activePaths = allEntries.filterNot { it in expired }
+            .mapNotNull { it.blobPath?.let { p -> runCatching { File(p).canonicalPath }.getOrDefault(p) } }
+            .toSet()
+        val swept = sweepOrphanedTrashBlobs(activePaths)
+        expired.size + swept
+    }
+
+    private fun sweepOrphanedTrashBlobs(activePaths: Set<String>): Int {
+        var removed = 0
+        val dirs = buildList {
+            add(trashVaultDir)
+            runCatching {
+                File(android.os.Environment.getExternalStorageDirectory(), ".kryptic_trash")
+            }.getOrNull()?.takeIf { it.exists() && it.isDirectory }?.let { add(it) }
+        }
+        for (dir in dirs) {
+            runCatching {
+                dir.listFiles()?.forEach { child ->
+                    if (child.name == ".nomedia") return@forEach
+                    val canon = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
+                    if (canon !in activePaths) {
+                        if (child.deleteRecursively()) removed++
+                    }
+                }
+            }
+        }
+        return removed
     }
 
     companion object {

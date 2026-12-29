@@ -23,7 +23,7 @@ object VaultCrypto {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "kryptic_explorer_vault_key_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
-    private const val CHUNK_SIZE = 64 * 1024 // 64 KB chunks for safe multi-GB video encryption
+    private const val CHUNK_SIZE = 1024 * 1024 // 1 MB frames: ~16x fewer Keystore inits, 100% backward compatible
 
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -90,8 +90,8 @@ object VaultCrypto {
     }
 
     /**
-     * Chunked AES-256-GCM encryption: each 64 KB frame stores [ivLen:1][iv][cipherLen:4][ciphertext+tag].
-     * Never buffers whole videos in memory.
+     * Chunked AES-256-GCM encryption: each 1 MB frame stores [ivLen:1][iv][cipherLen:4][ciphertext+tag].
+     * Backward compatible with older 64 KB frames because every frame encodes its own length.
      */
     suspend fun encryptStream(
         input: InputStream,
@@ -99,23 +99,28 @@ object VaultCrypto {
         onProgress: ((Long) -> Unit)? = null
     ): Long = withContext(Dispatchers.IO) {
         val key = getOrCreateKey()
-        val out = DataOutputStream(output)
+        val bufIn = java.io.BufferedInputStream(input, CHUNK_SIZE)
+        val out = DataOutputStream(java.io.BufferedOutputStream(output, CHUNK_SIZE))
         val buffer = ByteArray(CHUNK_SIZE)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
         var totalPlainBytes = 0L
 
         while (true) {
-            val read = input.read(buffer)
-            if (read <= 0) break
-            val plainChunk = if (read == buffer.size) buffer else buffer.copyOf(read)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
+            var filled = 0
+            while (filled < buffer.size) {
+                val read = bufIn.read(buffer, filled, buffer.size - filled)
+                if (read <= 0) break
+                filled += read
+            }
+            if (filled <= 0) break
             cipher.init(Cipher.ENCRYPT_MODE, key)
             val iv = cipher.iv
-            val encrypted = cipher.doFinal(plainChunk)
+            val encrypted = cipher.doFinal(buffer, 0, filled)
             out.writeByte(iv.size)
             out.write(iv)
             out.writeInt(encrypted.size)
             out.write(encrypted)
-            totalPlainBytes += read
+            totalPlainBytes += filled
             onProgress?.invoke(totalPlainBytes)
         }
         out.flush()
@@ -128,7 +133,9 @@ object VaultCrypto {
         onProgress: ((Long) -> Unit)? = null
     ): Long = withContext(Dispatchers.IO) {
         val key = getOrCreateKey()
-        val dataIn = DataInputStream(input)
+        val dataIn = DataInputStream(java.io.BufferedInputStream(input, CHUNK_SIZE))
+        val bufOut = java.io.BufferedOutputStream(output, CHUNK_SIZE)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
         var totalOut = 0L
 
         while (true) {
@@ -142,14 +149,13 @@ object VaultCrypto {
             val encLen = dataIn.readInt()
             val enc = ByteArray(encLen)
             dataIn.readFully(enc)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
             val plain = cipher.doFinal(enc)
-            output.write(plain)
+            bufOut.write(plain)
             totalOut += plain.size
             onProgress?.invoke(totalOut)
         }
-        output.flush()
+        bufOut.flush()
         totalOut
     }
 
@@ -162,14 +168,32 @@ object VaultCrypto {
             val length = file.length()
             if (length > 0L) {
                 val random = SecureRandom()
-                val junk = ByteArray(64 * 1024)
-                java.io.RandomAccessFile(file, "rws").use { raf ->
-                    var remaining = length
-                    while (remaining > 0L) {
-                        random.nextBytes(junk)
-                        val writeCount = minOf(remaining, junk.size.toLong()).toInt()
-                        raf.write(junk, 0, writeCount)
-                        remaining -= writeCount
+                val bufSize = minOf(length, 1024L * 1024L).toInt()
+                val junk = ByteArray(bufSize)
+                random.nextBytes(junk)
+                java.io.RandomAccessFile(file, "rw").use { raf ->
+                    if (length <= 5L * 1024L * 1024L) {
+                        var remaining = length
+                        while (remaining > 0L) {
+                            val writeCount = minOf(remaining, junk.size.toLong()).toInt()
+                            raf.write(junk, 0, writeCount)
+                            remaining -= writeCount
+                        }
+                    } else {
+                        // Encrypted blobs are AES-256-GCM framed; overwrite header + tail to destroy framing rapidly
+                        val headBytes = minOf(length, 4L * 1024L * 1024L)
+                        var remHead = headBytes
+                        while (remHead > 0L) {
+                            val writeCount = minOf(remHead, junk.size.toLong()).toInt()
+                            raf.write(junk, 0, writeCount)
+                            remHead -= writeCount
+                        }
+                        val tailLen = minOf(length, 1024L * 1024L)
+                        val tailStart = (length - tailLen).coerceAtLeast(0L)
+                        if (tailStart >= headBytes) {
+                            raf.seek(tailStart)
+                            raf.write(junk, 0, tailLen.toInt())
+                        }
                     }
                     raf.fd.sync()
                 }

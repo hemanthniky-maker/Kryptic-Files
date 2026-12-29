@@ -116,7 +116,7 @@ fun ExplorerToolsHubScreen(
             if (!hideSafeFolder) {
                 item {
                     ToolHubRow(
-                        title = "Safe folder",
+                        title = "Vault",
                         subtitle = "PIN & biometric lock",
                         icon = Icons.Rounded.Lock,
                         accent = MaterialTheme.colorScheme.error,

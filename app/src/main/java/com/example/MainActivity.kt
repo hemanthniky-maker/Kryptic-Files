@@ -113,8 +113,11 @@ import com.example.explorer.ui.ExplorerFilePropertiesDialog
 import com.example.explorer.ui.ExplorerQuickActionsDialog
 import com.example.explorer.ui.ExplorerSubRoute
 import com.example.explorer.ui.ExplorerToolsHubScreen
+import com.example.explorer.ui.InAppFilePickerDialog
+import com.example.explorer.ui.InAppFolderPickerDialog
 import com.example.explorer.ui.RecentsScreen
 import com.example.explorer.ui.TrashScreen
+import com.example.explorer.ui.defaultStorageRoot
 import com.example.explorer.ui.isFullScreen
 import com.example.explorer.utilities.ImageOutputFormat
 import com.example.explorer.utilities.ImageProcessOptions
@@ -127,6 +130,7 @@ import com.example.explorer.viewers.ImageViewerScreen
 import com.example.explorer.viewers.VideoPlayerScreen
 import com.example.model.ExplorerFileType
 import com.example.model.ExplorerItem
+import com.example.model.ExplorerLocation
 import com.example.model.ExplorerSourceKind
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -333,14 +337,8 @@ private fun KrypticApp(
         }
     }
 
-    // Editor extra audio track picker (zero-permission OpenDocument)
-    val editorAudioPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            editorViewModel.addAudioTrack(uri)
-        }
-    }
+    // Editor extra audio track picker (in-app browser)
+    var showEditorAudioPicker by remember { mutableStateOf(false) }
 
     val driveAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -798,7 +796,10 @@ private fun KrypticApp(
                             explorerViewModel.openSubRoute(ExplorerSubRoute.ImageViewer(imgs, idx))
                         }
                         ExplorerFileType.VIDEO -> {
-                            explorerViewModel.openSubRoute(ExplorerSubRoute.VideoPlayer(item.uri, item.name))
+                            val videos = contextList.filter { it.isVideo }
+                                .map { it.uri to it.name }
+                                .ifEmpty { listOf(item.uri to item.name) }
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.VideoPlayer(item.uri, item.name, videos))
                         }
                         ExplorerFileType.AUDIO -> {
                             val audioQueue = contextList.filter { it.fileType == ExplorerFileType.AUDIO }
@@ -807,7 +808,10 @@ private fun KrypticApp(
                             explorerViewModel.openSubRoute(ExplorerSubRoute.AudioPlayer(item.uri, item.name, audioQueue))
                         }
                         ExplorerFileType.DOCUMENT -> {
-                            explorerViewModel.openSubRoute(ExplorerSubRoute.DocumentViewer(item.uri, item.name, item.mimeType))
+                            val docs = contextList.filter { it.fileType == ExplorerFileType.DOCUMENT }
+                                .map { Triple(it.uri, it.name, it.mimeType) }
+                                .ifEmpty { listOf(Triple(item.uri, item.name, item.mimeType)) }
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.DocumentViewer(item.uri, item.name, item.mimeType, docs))
                         }
                         ExplorerFileType.APK -> {
                             explorerViewModel.openSubRoute(ExplorerSubRoute.ApkPreview(item.uri, item.name))
@@ -833,9 +837,37 @@ private fun KrypticApp(
                 val explorerFolderGridState = rememberLazyGridState()
                 var batchConvertTargets by remember { mutableStateOf<List<ExplorerItem>?>(null) }
                 var batchWorkLabel by remember { mutableStateOf<String?>(null) }
+                var pendingFolderTransfer by remember { mutableStateOf<Pair<Boolean, List<ExplorerItem>>?>(null) } // move? to items
 
                 fun refreshExplorerFiles(savedFile: java.io.File? = null) {
                     explorerViewModel.triggerFullRefreshAfterWrite(savedFile)
+                }
+
+                fun handleMoveToVault(items: List<ExplorerItem>, onComplete: ((Int) -> Unit)? = null) {
+                    val files = items.filterNot { it.isDirectory }
+                    if (files.isEmpty()) {
+                        onComplete?.invoke(0)
+                        return
+                    }
+                    explorerScope.launch {
+                        if (!c.vaultRepository.hasPin()) {
+                            explorerViewModel.openSubRoute(ExplorerSubRoute.Vault)
+                            viewModel.notifyMessage("Set a Vault PIN first, then tap + to add files.")
+                            onComplete?.invoke(0)
+                            return@launch
+                        }
+                        batchWorkLabel = if (files.size == 1) "Moving to Vault…" else "Moving 1/${files.size} to Vault…"
+                        explorerViewModel.moveItemsToVault(
+                            items = files,
+                            onProgress = { idx, total, _ ->
+                                batchWorkLabel = "Moving $idx/$total to Vault…"
+                            },
+                            onDone = { moved ->
+                                batchWorkLabel = null
+                                onComplete?.invoke(moved)
+                            }
+                        )
+                    }
                 }
 
                 fun runImagesToPdf(images: List<ExplorerItem>) {
@@ -952,8 +984,12 @@ private fun KrypticApp(
                             onOpenSubRoute = explorerViewModel::openSubRoute,
                             onRequestFullStorageAccess = ::requestFullStorageAccess,
                             onOpenDirectRoot = explorerViewModel::openDirectRoot,
-                            onCopyItems = explorerViewModel::copyItems,
-                            onCutItems = explorerViewModel::cutItems,
+                            onCopyItems = { list ->
+                                if (list.isNotEmpty()) pendingFolderTransfer = false to list
+                            },
+                            onCutItems = { list ->
+                                if (list.isNotEmpty()) pendingFolderTransfer = true to list
+                            },
                             onPasteClipboard = explorerViewModel::pasteClipboard,
                             onClearClipboard = explorerViewModel::clearClipboard,
                             onDuplicateItem = explorerViewModel::duplicateItem,
@@ -980,7 +1016,8 @@ private fun KrypticApp(
                             onSetSelectedKeys = explorerViewModel::setSelectedKeys,
                             onImagesToPdf = ::runImagesToPdf,
                             onMergePdfs = ::runMergePdfs,
-                            onBatchConvertImages = { batchConvertTargets = it }
+                            onBatchConvertImages = { batchConvertTargets = it },
+                            onMoveToVault = ::handleMoveToVault
                         )
                     }
 
@@ -999,14 +1036,13 @@ private fun KrypticApp(
                         onOpenItem = ::openExplorerItem,
                         onOpenItemInList = ::openExplorerItemFromList,
                         onOpenItemActions = { overlayActionItem = it },
+                        onShowProperties = explorerViewModel::showProperties,
                         onEditItem = ::editExplorerItem,
                         onCopyItems = { list ->
-                            explorerViewModel.copyItems(list)
-                            viewModel.notifyMessage("Copied ${list.size} item(s). Open a folder to paste.")
+                            if (list.isNotEmpty()) pendingFolderTransfer = false to list
                         },
                         onCutItems = { list ->
-                            explorerViewModel.cutItems(list)
-                            viewModel.notifyMessage("Selected ${list.size} item(s) to move. Open a folder to paste.")
+                            if (list.isNotEmpty()) pendingFolderTransfer = true to list
                         },
                         onZipItems = { list ->
                             explorerViewModel.openSubRoute(
@@ -1019,6 +1055,7 @@ private fun KrypticApp(
                         onImagesToPdf = ::runImagesToPdf,
                         onMergePdfs = ::runMergePdfs,
                         onBatchConvertImages = { batchConvertTargets = it },
+                        onMoveToVault = ::handleMoveToVault,
                         onShowMessage = viewModel::notifyMessage
                     )
 
@@ -1035,12 +1072,10 @@ private fun KrypticApp(
                         onOpenItemActions = { overlayActionItem = it },
                         onEditItem = ::editExplorerItem,
                         onCopyItems = { list ->
-                            explorerViewModel.copyItems(list)
-                            viewModel.notifyMessage("Copied ${list.size} item(s). Open a folder to paste.")
+                            if (list.isNotEmpty()) pendingFolderTransfer = false to list
                         },
                         onCutItems = { list ->
-                            explorerViewModel.cutItems(list)
-                            viewModel.notifyMessage("Selected ${list.size} item(s) to move. Open a folder to paste.")
+                            if (list.isNotEmpty()) pendingFolderTransfer = true to list
                         },
                         onZipItems = { list ->
                             explorerViewModel.openSubRoute(
@@ -1055,7 +1090,8 @@ private fun KrypticApp(
                         onInstallApk = { apk -> openExternally(apk.uri, "application/vnd.android.package-archive") },
                         onImagesToPdf = ::runImagesToPdf,
                         onMergePdfs = ::runMergePdfs,
-                        onBatchConvertImages = { batchConvertTargets = it }
+                        onBatchConvertImages = { batchConvertTargets = it },
+                        onMoveToVault = ::handleMoveToVault
                     )
 
                     ExplorerSubRoute.Favorites -> BookmarksListScreen(
@@ -1085,14 +1121,13 @@ private fun KrypticApp(
                         onOpenItem = ::openExplorerItem,
                         onOpenItemInList = ::openExplorerItemFromList,
                         onOpenItemActions = { overlayActionItem = it },
+                        onShowProperties = explorerViewModel::showProperties,
                         onEditItem = ::editExplorerItem,
                         onCopyItems = { list ->
-                            explorerViewModel.copyItems(list)
-                            viewModel.notifyMessage("Copied ${list.size} item(s). Open a folder to paste.")
+                            if (list.isNotEmpty()) pendingFolderTransfer = false to list
                         },
                         onCutItems = { list ->
-                            explorerViewModel.cutItems(list)
-                            viewModel.notifyMessage("Selected ${list.size} item(s) to move. Open a folder to paste.")
+                            if (list.isNotEmpty()) pendingFolderTransfer = true to list
                         },
                         onZipItems = { list ->
                             explorerViewModel.openSubRoute(
@@ -1104,12 +1139,14 @@ private fun KrypticApp(
                         onDeleteItems = { list -> explorerViewModel.deleteItemsNow(list) },
                         onImagesToPdf = ::runImagesToPdf,
                         onMergePdfs = ::runMergePdfs,
-                        onBatchConvertImages = { batchConvertTargets = it }
+                        onBatchConvertImages = { batchConvertTargets = it },
+                        onMoveToVault = ::handleMoveToVault
                     )
 
                     ExplorerSubRoute.Trash -> TrashScreen(
                         storageRepository = c.storageRepository,
                         onBack = explorerViewModel::backFromSubRoute,
+                        onTrashChanged = { refreshExplorerFiles(null) },
                         onShowMessage = viewModel::notifyMessage
                     )
 
@@ -1138,6 +1175,7 @@ private fun KrypticApp(
                         lanHttpServer = c.lanHttpServer,
                         remoteClientRepository = c.remoteClientRepository,
                         onBack = explorerViewModel::backFromSubRoute,
+                        onFilesChanged = ::refreshExplorerFiles,
                         onShowMessage = viewModel::notifyMessage
                     )
 
@@ -1165,13 +1203,15 @@ private fun KrypticApp(
                     ExplorerSubRoute.Vault -> VaultScreen(
                         vaultRepository = c.vaultRepository,
                         settingsRepository = c.settingsRepository,
+                        searchRepository = c.searchRepository,
+                        onFilesChanged = { refreshExplorerFiles(null) },
                         onBack = explorerViewModel::backFromSubRoute,
                         onPreviewDecrypted = { uri, name, mime ->
                             val type = ExplorerFileType.resolve(false, name, mime)
                             when (type) {
                                 ExplorerFileType.IMAGE -> explorerViewModel.openSubRoute(
                                     ExplorerSubRoute.ImageViewer(
-                                        listOf(
+                                        items = listOf(
                                             ExplorerItem(
                                                 uri = uri,
                                                 documentId = name,
@@ -1185,12 +1225,17 @@ private fun KrypticApp(
                                                 sourceKind = com.example.model.ExplorerSourceKind.SAF
                                             )
                                         ),
-                                        0
+                                        initialIndex = 0,
+                                        readOnly = true
                                     )
                                 )
-                                ExplorerFileType.VIDEO -> explorerViewModel.openSubRoute(ExplorerSubRoute.VideoPlayer(uri, name))
+                                ExplorerFileType.VIDEO -> explorerViewModel.openSubRoute(
+                                    ExplorerSubRoute.VideoPlayer(uri, name, readOnly = true)
+                                )
                                 ExplorerFileType.AUDIO -> explorerViewModel.openSubRoute(ExplorerSubRoute.AudioPlayer(uri, name))
-                                ExplorerFileType.DOCUMENT -> explorerViewModel.openSubRoute(ExplorerSubRoute.DocumentViewer(uri, name, mime))
+                                ExplorerFileType.DOCUMENT -> explorerViewModel.openSubRoute(
+                                    ExplorerSubRoute.DocumentViewer(uri, name, mime, readOnly = true)
+                                )
                                 else -> openExternally(uri, mime)
                             }
                         },
@@ -1200,6 +1245,7 @@ private fun KrypticApp(
                     ExplorerSubRoute.Settings -> SettingsScreen(
                         settingsRepository = c.settingsRepository,
                         onBack = explorerViewModel::backFromSubRoute,
+                        onFilesChanged = ::refreshExplorerFiles,
                         onShowMessage = viewModel::notifyMessage
                     )
 
@@ -1212,12 +1258,13 @@ private fun KrypticApp(
                             explorerViewModel.openSubRoute(ExplorerSubRoute.ImageEditor(img.uri, img.name))
                         },
                         onInfo = explorerViewModel::showProperties,
-                        onDelete = { img -> explorerViewModel.deleteSingleItemNow(img) },
-                        onOpenExternally = { img -> openExternally(img.uri, img.mimeType) },
-                        onMoveToTrash = { img -> explorerViewModel.moveItemsToTrash(listOf(img)) },
+                        onDelete = if (sub.readOnly) null else ({ img -> explorerViewModel.deleteSingleItemNow(img) }),
+                        onOpenExternally = if (sub.readOnly) null else ({ img -> openExternally(img.uri, img.mimeType) }),
+                        onMoveToTrash = if (sub.readOnly) null else ({ img -> explorerViewModel.moveItemsToTrash(listOf(img)) }),
                         imageUtilitiesRepository = c.imageUtilitiesRepository,
                         onFilesChanged = ::refreshExplorerFiles,
-                        onNotify = viewModel::notifyMessage
+                        onNotify = viewModel::notifyMessage,
+                        readOnlyPreview = sub.readOnly
                     )
 
                     is ExplorerSubRoute.ImageEditor -> ImageEditorScreen(
@@ -1234,42 +1281,42 @@ private fun KrypticApp(
                     )
 
                     is ExplorerSubRoute.VideoPlayer -> {
-                        val videoItem = remember(sub.uri, sub.title, displayedExplorerItems) {
-                            buildItemForUri(sub.uri, sub.title, "video/*")
-                        }
                         VideoPlayerScreen(
                             uri = sub.uri,
                             title = sub.title,
+                            videoList = sub.videoList,
                             onBack = explorerViewModel::backFromSubRoute,
                             onEditInTab2 = { vUri ->
                                 editorViewModel.openOrAddClips(listOf(vUri))
                                 navigateToRootTab(KrypticRoutes.EDITOR)
                             },
-                            onOpenWith = { openExternally(sub.uri, "video/*") },
-                            onMoveToTrash = {
-                                explorerViewModel.moveItemsToTrash(listOf(videoItem))
+                            onOpenWith = if (sub.readOnly) null else ({ activeUri -> openExternally(activeUri, "video/*") }),
+                            onMoveToTrash = if (sub.readOnly) null else ({ activeUri, activeTitle ->
+                                val item = buildItemForUri(activeUri, activeTitle, "video/*")
+                                explorerViewModel.moveItemsToTrash(listOf(item))
                                 explorerViewModel.backFromSubRoute()
-                            },
-                            onCopyTo = {
-                                explorerViewModel.copyItems(listOf(videoItem))
-                                viewModel.notifyMessage("Copied ${videoItem.name}. Open a folder to paste.")
-                                explorerViewModel.openSubRoute(ExplorerSubRoute.None)
-                            },
-                            onMoveTo = {
-                                explorerViewModel.cutItems(listOf(videoItem))
-                                viewModel.notifyMessage("Ready to move ${videoItem.name}. Open a folder to paste.")
-                                explorerViewModel.openSubRoute(ExplorerSubRoute.None)
-                            },
-                            onMoveToVault = {
-                                explorerViewModel.openSubRoute(ExplorerSubRoute.Vault)
-                                viewModel.notifyMessage("Tap + to add files to Safe folder.")
-                            },
-                            onDeletePermanently = {
-                                explorerViewModel.deleteSingleItemNow(videoItem) { deleted ->
+                            }),
+                            onCopyTo = if (sub.readOnly) null else ({ activeUri, activeTitle ->
+                                pendingFolderTransfer = false to listOf(buildItemForUri(activeUri, activeTitle, "video/*"))
+                            }),
+                            onMoveTo = if (sub.readOnly) null else ({ activeUri, activeTitle ->
+                                pendingFolderTransfer = true to listOf(buildItemForUri(activeUri, activeTitle, "video/*"))
+                            }),
+                            onMoveToVault = if (sub.readOnly) null else ({ activeUri, activeTitle ->
+                                val item = buildItemForUri(activeUri, activeTitle, "video/*")
+                                handleMoveToVault(listOf(item)) { moved ->
+                                    if (moved > 0) explorerViewModel.backFromSubRoute()
+                                }
+                            }),
+                            onDeletePermanently = if (sub.readOnly) null else ({ activeUri, activeTitle ->
+                                val item = buildItemForUri(activeUri, activeTitle, "video/*")
+                                explorerViewModel.deleteSingleItemNow(item) { deleted ->
                                     if (deleted) explorerViewModel.backFromSubRoute()
                                 }
+                            }),
+                            onFileInfo = { activeUri, activeTitle ->
+                                explorerViewModel.showProperties(buildItemForUri(activeUri, activeTitle, "video/*"))
                             },
-                            onFileInfo = { explorerViewModel.showProperties(videoItem) },
                             mediaUtilitiesRepository = c.mediaUtilitiesRepository,
                             onFilesChanged = ::refreshExplorerFiles,
                             onNotify = viewModel::notifyMessage
@@ -1292,26 +1339,26 @@ private fun KrypticApp(
                     )
 
                     is ExplorerSubRoute.DocumentViewer -> {
-                        val docItem = remember(sub.uri, sub.title, sub.mimeType, displayedExplorerItems) {
-                            buildItemForUri(sub.uri, sub.title, sub.mimeType)
-                        }
                         DocumentViewerScreen(
                             uri = sub.uri,
                             title = sub.title,
                             mimeType = sub.mimeType,
+                            docList = sub.docList,
                             onBack = explorerViewModel::backFromSubRoute,
                             onShare = { shareUrisHelper(listOf(it)) },
                             onNotify = viewModel::notifyMessage,
-                            onInfo = { explorerViewModel.showProperties(docItem) },
-                            onMoveToTrash = {
-                                explorerViewModel.moveItemsToTrash(listOf(docItem))
-                                explorerViewModel.backFromSubRoute()
+                            onInfo = { activeUri, activeTitle, activeMime ->
+                                explorerViewModel.showProperties(buildItemForUri(activeUri, activeTitle, activeMime))
                             },
-                            onDelete = {
-                                explorerViewModel.deleteSingleItemNow(docItem) { deleted ->
+                            onMoveToTrash = if (sub.readOnly) null else ({ activeUri, activeTitle, activeMime ->
+                                explorerViewModel.moveItemsToTrash(listOf(buildItemForUri(activeUri, activeTitle, activeMime)))
+                                explorerViewModel.backFromSubRoute()
+                            }),
+                            onDelete = if (sub.readOnly) null else ({ activeUri, activeTitle, activeMime ->
+                                explorerViewModel.deleteSingleItemNow(buildItemForUri(activeUri, activeTitle, activeMime)) { deleted ->
                                     if (deleted) explorerViewModel.backFromSubRoute()
                                 }
-                            },
+                            }),
                             pdfUtilitiesRepository = c.pdfUtilitiesRepository,
                             onFilesChanged = ::refreshExplorerFiles
                         )
@@ -1338,19 +1385,27 @@ private fun KrypticApp(
                     ExplorerQuickActionsDialog(
                         item = target,
                         onDismiss = { overlayActionItem = null },
-                        onOpen = { openExplorerItem(target) },
+                        onOpen = {
+                            val list = if (explorerState.location is ExplorerLocation.Home) {
+                                explorerRecentCarousel
+                            } else {
+                                displayedExplorerItems
+                            }
+                            openExplorerItemFromList(target, list)
+                        },
                         onEdit = if (target.isImage || target.isVideo) {
                             { editExplorerItem(target) }
                         } else null,
                         onShare = { shareUrisHelper(listOf(target.uri)) },
                         onCopy = {
-                            explorerViewModel.copyItems(listOf(target))
-                            viewModel.notifyMessage("Copied ${target.name}. Open a folder to paste.")
+                            pendingFolderTransfer = false to listOf(target)
                         },
                         onCut = {
-                            explorerViewModel.cutItems(listOf(target))
-                            viewModel.notifyMessage("Ready to move ${target.name}. Open a folder to paste.")
+                            pendingFolderTransfer = true to listOf(target)
                         },
+                        onMoveToVault = if (!target.isDirectory) {
+                            { handleMoveToVault(listOf(target)) }
+                        } else null,
                         onZip = {
                             explorerViewModel.openSubRoute(
                                 ExplorerSubRoute.Archives(createUris = listOf(target.uri to target.name))
@@ -1359,6 +1414,30 @@ private fun KrypticApp(
                         onInfo = { explorerViewModel.showProperties(target) },
                         onTrash = { explorerViewModel.moveItemsToTrash(listOf(target)) },
                         onDelete = { explorerViewModel.deleteSingleItemNow(target) }
+                    )
+                }
+
+                // In-app folder picker for Move to / Copy to everywhere in the app
+                pendingFolderTransfer?.let { (isMove, targets) ->
+                    val initial = remember(targets) {
+                        val firstPath = targets.firstOrNull()?.uri?.path
+                        firstPath?.let { java.io.File(it).parentFile }
+                            ?.takeIf { it.exists() && it.isDirectory }
+                            ?: defaultStorageRoot()
+                    }
+                    InAppFolderPickerDialog(
+                        title = if (isMove) "Move ${targets.size} item(s) to…" else "Copy ${targets.size} item(s) to…",
+                        initialDir = initial,
+                        confirmLabel = if (isMove) "Move here" else "Copy here",
+                        onDismiss = { pendingFolderTransfer = null },
+                        onSelectFolder = { destDir ->
+                            pendingFolderTransfer = null
+                            if (isMove) {
+                                explorerViewModel.moveItemsToDirectory(targets, destDir)
+                            } else {
+                                explorerViewModel.copyItemsToDirectory(targets, destDir)
+                            }
+                        }
                     )
                 }
 
@@ -1462,7 +1541,7 @@ private fun KrypticApp(
                         )
                     },
                     onPickAudioTrack = {
-                        editorAudioPickerLauncher.launch(arrayOf("audio/*"))
+                        showEditorAudioPicker = true
                     },
                     onOpenDraft = editorViewModel::openDraft,
                     onDeleteDraft = editorViewModel::deleteDraft,
@@ -1596,6 +1675,21 @@ private fun KrypticApp(
                     onCleanAnother = viewModel::resetToHome
                 )
             }
+        }
+
+        if (showEditorAudioPicker) {
+            InAppFilePickerDialog(
+                title = "Select audio track",
+                allowMultiple = false,
+                allowedExtensions = setOf("mp3", "m4a", "wav", "aac", "ogg", "flac", "opus"),
+                onDismiss = { showEditorAudioPicker = false },
+                onConfirmFiles = { files ->
+                    showEditorAudioPicker = false
+                    files.firstOrNull()?.let { f ->
+                        editorViewModel.addAudioTrack(Uri.fromFile(f))
+                    }
+                }
+            )
         }
     }
 }

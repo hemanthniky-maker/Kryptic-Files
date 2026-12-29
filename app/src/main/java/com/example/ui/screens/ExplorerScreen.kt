@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -112,6 +111,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -245,6 +245,7 @@ fun ExplorerScreen(
     onImagesToPdf: ((List<ExplorerItem>) -> Unit)? = null,
     onMergePdfs: ((List<ExplorerItem>) -> Unit)? = null,
     onBatchConvertImages: ((List<ExplorerItem>) -> Unit)? = null,
+    onMoveToVault: ((List<ExplorerItem>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -341,6 +342,13 @@ fun ExplorerScreen(
                             }
                         } else null,
                         onRename = singleWritable?.let { w -> { onRequestRename(w) } },
+                        onMoveToVault = if (allFiles.isNotEmpty() && onMoveToVault != null) {
+                            {
+                                val targets = allFiles
+                                onClearSelection()
+                                onMoveToVault(targets)
+                            }
+                        } else null,
                         onDeletePermanently = onRequestDeleteSelected,
                         onInfo = singleItem?.let { s -> { onClearSelection(); onShowProperties(s) } }
                     )
@@ -430,7 +438,8 @@ fun ExplorerScreen(
                                 }
                                 DropdownMenu(
                                     expanded = sortMenuExpanded,
-                                    onDismissRequest = { sortMenuExpanded = false }
+                                    onDismissRequest = { sortMenuExpanded = false },
+                                    offset = DpOffset(x = (-10).dp, y = 4.dp)
                                 ) {
                                     if (displayedItems.isNotEmpty()) {
                                         DropdownMenuItem(
@@ -678,7 +687,7 @@ fun ExplorerScreen(
                                                         else -> onOpenItem(item)
                                                     }
                                                 },
-                                                onLongClick = { onEnterSelection(item) },
+                                                onLongClick = {},
                                                 onMoreClick = { onOpenItemActions(item) }
                                             )
                                         }
@@ -721,7 +730,7 @@ fun ExplorerScreen(
                                                         else -> onOpenItem(item)
                                                     }
                                                 },
-                                                onLongClick = { onEnterSelection(item) }
+                                                onLongClick = {}
                                             )
                                         }
                                     }
@@ -832,6 +841,12 @@ fun ExplorerScreen(
                 }
                 SheetActionRow(Icons.Rounded.ContentCut, "Cut / Move") {
                     onCutItems(listOf(target))
+                }
+                if (!target.isDirectory && onMoveToVault != null) {
+                    SheetActionRow(Icons.Rounded.Lock, "Move to Vault") {
+                        onDismissItemActions()
+                        onMoveToVault(listOf(target))
+                    }
                 }
                 val isWritable = target.sourceKind == ExplorerSourceKind.SAF ||
                     target.sourceKind == ExplorerSourceKind.DIRECT
@@ -1193,10 +1208,11 @@ private fun ExplorerHomeContent(
                     }
                     DropdownMenu(
                         expanded = collectionsMenuOpen,
-                        onDismissRequest = { collectionsMenuOpen = false }
+                        onDismissRequest = { collectionsMenuOpen = false },
+                        offset = DpOffset(x = (-10).dp, y = 4.dp)
                     ) {
                         DropdownMenuItem(
-                            text = { Text(if (hideSafeFolder) "Show Safe folder" else "Hide Safe folder") },
+                            text = { Text(if (hideSafeFolder) "Show Vault" else "Hide Vault") },
                             onClick = {
                                 collectionsMenuOpen = false
                                 onToggleHideSafeFolder(!hideSafeFolder)
@@ -1222,7 +1238,7 @@ private fun ExplorerHomeContent(
                     add { mod ->
                         HomeGridCard(
                             icon = Icons.Rounded.Lock,
-                            title = "Safe folder",
+                            title = "Vault",
                             subtitle = if (counts.vault > 0) "${counts.vault} locked" else null,
                             onClick = { onOpenSubRoute(ExplorerSubRoute.Vault) },
                             modifier = mod.testTag("collection_vault")

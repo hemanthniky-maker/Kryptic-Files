@@ -167,6 +167,13 @@ class SearchRepository(
         )
     }
 
+    suspend fun removeUris(uris: List<String>) = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext
+        uris.chunked(500).forEach { chunk ->
+            indexedFileDao.deleteByUris(chunk)
+        }
+    }
+
     /**
      * Incrementally indexes app-owned MediaStore videos + all user-granted SAF roots
      * without requesting any broad storage permission.
@@ -176,57 +183,72 @@ class SearchRepository(
             var total = 0
             val batch = mutableListOf<IndexedFileEntity>()
 
-        // 1. App-owned MediaStore (Movies/Kryptic Dysmantle)
+        val hasFullAccess = DirectStorageHelper.hasFullStorageAccess(context)
+        // 1. MediaStore indexing: app-owned videos always; full MediaStore fallback when All Files Access isn't granted
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                val projection = arrayOf(
-                    MediaStore.Video.Media._ID,
-                    MediaStore.Video.Media.DISPLAY_NAME,
-                    MediaStore.Video.Media.MIME_TYPE,
-                    MediaStore.Video.Media.SIZE,
-                    MediaStore.Video.Media.DATE_ADDED,
-                    MediaStore.Video.Media.DATE_MODIFIED,
-                    MediaStore.Video.Media.RELATIVE_PATH
+            val collections = if (hasFullAccess) {
+                listOf(
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to true
                 )
-                context.contentResolver.query(
-                    collection, projection,
-                    "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?",
-                    arrayOf("${FileHelper.EXPORT_RELATIVE_DIR}%"),
-                    "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
-                )?.use { cursor ->
-                    val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-                    val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-                    val mimeIdx = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
-                    val sizeIdx = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
-                    val addIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
-                    val modIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
-                    val relIdx = cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
-                    while (cursor.moveToNext()) {
-                        val id = cursor.getLong(idIdx)
-                        val name = cursor.getString(nameIdx) ?: continue
-                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "video/mp4" else "video/mp4"
-                        val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
-                        val addedMs = if (addIdx >= 0) cursor.getLong(addIdx) * 1000L else 0L
-                        val modMs = if (modIdx >= 0) cursor.getLong(modIdx) * 1000L else addedMs
-                        val rel = if (relIdx >= 0) cursor.getString(relIdx).orEmpty() else FileHelper.EXPORT_RELATIVE_DIR
-                        val uri = ContentUris.withAppendedId(collection, id).toString()
-                        batch += IndexedFileEntity(
-                            uri = uri,
-                            documentId = id.toString(),
-                            rootTreeUri = "MEDIASTORE",
-                            folderPath = rel,
-                            name = name,
-                            extension = ExplorerFormatters.extensionOf(name),
-                            mimeType = mime,
-                            isDirectory = false,
-                            isHidden = ExplorerFormatters.isHiddenName(name),
-                            sizeBytes = size,
-                            createdAtMs = addedMs,
-                            lastModifiedMs = modMs,
-                            category = ExplorerFormatters.categorizeFile(name, mime, rel, false),
-                            sourceKind = "MEDIASTORE"
-                        )
+            } else {
+                listOf(
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to false,
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to false,
+                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to false,
+                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to false
+                )
+            }
+            for ((collection, appOwnedOnly) in collections) {
+                runCatching {
+                    val projection = arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.MIME_TYPE,
+                        MediaStore.MediaColumns.SIZE,
+                        MediaStore.MediaColumns.DATE_ADDED,
+                        MediaStore.MediaColumns.DATE_MODIFIED,
+                        MediaStore.MediaColumns.RELATIVE_PATH
+                    )
+                    val sel = if (appOwnedOnly) "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?" else null
+                    val selArgs = if (appOwnedOnly) arrayOf("${FileHelper.EXPORT_RELATIVE_DIR}%") else null
+                    context.contentResolver.query(
+                        collection, projection, sel, selArgs,
+                        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                    )?.use { cursor ->
+                        val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                        val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                        val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                        val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                        val addIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                        val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                        val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                        while (cursor.moveToNext() && batch.size < 15000) {
+                            val id = cursor.getLong(idIdx)
+                            val name = cursor.getString(nameIdx) ?: continue
+                            val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: ExplorerFormatters.guessMimeType(name)
+                            else ExplorerFormatters.guessMimeType(name)
+                            val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                            val addedMs = if (addIdx >= 0) cursor.getLong(addIdx) * 1000L else 0L
+                            val modMs = if (modIdx >= 0) cursor.getLong(modIdx) * 1000L else addedMs
+                            val rel = if (relIdx >= 0) cursor.getString(relIdx).orEmpty() else ""
+                            val uri = ContentUris.withAppendedId(collection, id).toString()
+                            batch += IndexedFileEntity(
+                                uri = uri,
+                                documentId = id.toString(),
+                                rootTreeUri = "MEDIASTORE",
+                                folderPath = rel,
+                                name = name,
+                                extension = ExplorerFormatters.extensionOf(name),
+                                mimeType = mime,
+                                isDirectory = false,
+                                isHidden = ExplorerFormatters.isHiddenName(name),
+                                sizeBytes = size,
+                                createdAtMs = addedMs,
+                                lastModifiedMs = modMs,
+                                category = ExplorerFormatters.categorizeFile(name, mime, rel, false),
+                                sourceKind = "MEDIASTORE"
+                            )
+                        }
                     }
                 }
             }
@@ -239,34 +261,32 @@ class SearchRepository(
         }
 
         // 2. Direct full-storage volumes when All Files Access is granted
-        if (DirectStorageHelper.hasFullStorageAccess(context)) {
+        if (hasFullAccess) {
             val directVolumes = DirectStorageHelper.listDirectVolumes(context)
             for (vol in directVolumes) {
                 val rootFile = File(vol.rootPath)
                 if (!rootFile.exists() || !rootFile.isDirectory) continue
+                val rootKey = "DIRECT:${vol.rootPath}"
                 val directItems = mutableListOf<IndexedFileEntity>()
                 walkDirectDir(
                     dir = rootFile,
-                    rootKey = "DIRECT:${vol.rootPath}",
+                    rootKey = rootKey,
                     folderPath = vol.label,
                     depth = 0,
-                    maxDepth = 8,
-                    maxCount = 25000,
+                    maxDepth = 10,
+                    maxCount = 50000,
                     out = directItems
                 )
-                if (directItems.isNotEmpty()) {
-                    val rootKey = "DIRECT:${vol.rootPath}"
-                    if (database != null) {
-                        database.withTransaction {
-                            indexedFileDao.deleteByRoot(rootKey)
-                            indexedFileDao.upsertAll(directItems)
-                        }
-                    } else {
+                if (database != null) {
+                    database.withTransaction {
                         indexedFileDao.deleteByRoot(rootKey)
-                        indexedFileDao.upsertAll(directItems)
+                        if (directItems.isNotEmpty()) indexedFileDao.upsertAll(directItems)
                     }
-                    total += directItems.size
+                } else {
+                    indexedFileDao.deleteByRoot(rootKey)
+                    if (directItems.isNotEmpty()) indexedFileDao.upsertAll(directItems)
                 }
+                total += directItems.size
             }
         }
 
@@ -280,22 +300,20 @@ class SearchRepository(
                 parentDocId = root.rootDocumentId,
                 folderPath = root.displayName,
                 depth = 0,
-                maxDepth = 6,
-                maxCount = maxFilesPerRoot,
+                maxDepth = 8,
+                maxCount = maxFilesPerRoot.coerceAtLeast(15000),
                 out = rootItems
             )
-            if (rootItems.isNotEmpty()) {
-                if (database != null) {
-                    database.withTransaction {
-                        indexedFileDao.deleteByRoot(root.treeUri)
-                        indexedFileDao.upsertAll(rootItems)
-                    }
-                } else {
+            if (database != null) {
+                database.withTransaction {
                     indexedFileDao.deleteByRoot(root.treeUri)
-                    indexedFileDao.upsertAll(rootItems)
+                    if (rootItems.isNotEmpty()) indexedFileDao.upsertAll(rootItems)
                 }
-                total += rootItems.size
+            } else {
+                indexedFileDao.deleteByRoot(root.treeUri)
+                if (rootItems.isNotEmpty()) indexedFileDao.upsertAll(rootItems)
             }
+            total += rootItems.size
         }
         total
         }
@@ -342,8 +360,8 @@ class SearchRepository(
                     lowerPath.endsWith("android/obb") ||
                     lowerName == ".thumbnails" ||
                     lowerName == ".trash" ||
-                    lowerName == ".cache" ||
-                    lowerName == "cache"
+                    lowerName == ".kryptic_trash" ||
+                    lowerName == ".cache"
                 if (!skip) {
                     subDirs += child to "$folderPath/$name"
                 }
@@ -430,18 +448,15 @@ class SearchRepository(
                     indexedFileDao.getRecentModified(monthAgo)
                 }
                 ExplorerCategory.UNKNOWN -> indexedFileDao.getUnknownFormats()
-                ExplorerCategory.IMAGES -> indexedFileDao.getAll().filter {
-                    it.category in setOf("IMAGES", "SCREENSHOTS", "CAMERA")
-                }
-                ExplorerCategory.VIDEOS -> indexedFileDao.getAll().filter {
-                    it.category in setOf("VIDEOS", "SCREEN_REC")
-                }
-                ExplorerCategory.DOWNLOADS -> indexedFileDao.getAll().filter {
-                    !it.isDirectory && (it.category == "DOWNLOADS" || it.folderPath.contains("download", ignoreCase = true))
-                }
-                ExplorerCategory.DOCUMENTS -> indexedFileDao.getAll().filter {
-                    it.category in setOf("DOCUMENTS", "PDF", "TEXT")
-                }
+                ExplorerCategory.IMAGES -> indexedFileDao.getImages()
+                ExplorerCategory.VIDEOS -> indexedFileDao.getVideos()
+                ExplorerCategory.AUDIO -> indexedFileDao.getAudio()
+                ExplorerCategory.DOWNLOADS -> indexedFileDao.getDownloads()
+                ExplorerCategory.DOCUMENTS -> indexedFileDao.getDocuments()
+                ExplorerCategory.WHATSAPP -> indexedFileDao.getByCategoryOrFolder("WHATSAPP", "whatsapp")
+                ExplorerCategory.TELEGRAM -> indexedFileDao.getByCategoryOrFolder("TELEGRAM", "telegram")
+                ExplorerCategory.BLUETOOTH -> indexedFileDao.getByCategoryOrFolder("BLUETOOTH", "bluetooth")
+                ExplorerCategory.APKS -> indexedFileDao.getApks()
                 else -> indexedFileDao.getByCategory(category.key)
             }
             raw.filter { showHidden || !it.isHidden }.map { it.toExplorerItem() }
@@ -456,15 +471,16 @@ class SearchRepository(
         var documents = 0L
         var apks = 0L
         for (f in files) {
-            when (f.category) {
-                "DOWNLOADS" -> downloads += f.sizeBytes
-                "IMAGES", "SCREENSHOTS", "CAMERA" -> images += f.sizeBytes
-                "VIDEOS", "SCREEN_REC" -> videos += f.sizeBytes
-                "AUDIO" -> audio += f.sizeBytes
-                "DOCUMENTS", "PDF", "TEXT" -> documents += f.sizeBytes
-                "APKS" -> apks += f.sizeBytes
+            val ext = f.extension.lowercase(Locale.US)
+            val mime = f.mimeType.lowercase(Locale.US)
+            when {
+                f.category == "APKS" || ext == "apk" || mime == "application/vnd.android.package-archive" -> apks += f.sizeBytes
+                f.category in setOf("IMAGES", "SCREENSHOTS", "CAMERA") || mime.startsWith("image/") || ext in ExplorerFormatters.imageExts -> images += f.sizeBytes
+                f.category in setOf("VIDEOS", "SCREEN_REC") || mime.startsWith("video/") || ext in ExplorerFormatters.videoExts -> videos += f.sizeBytes
+                f.category == "AUDIO" || mime.startsWith("audio/") || ext in ExplorerFormatters.audioExts -> audio += f.sizeBytes
+                f.category in setOf("DOCUMENTS", "PDF", "TEXT") || ext in ExplorerFormatters.docExts || ext in ExplorerFormatters.textExts || mime.startsWith("text/") || mime == "application/pdf" -> documents += f.sizeBytes
             }
-            if (f.category != "DOWNLOADS" && f.folderPath.contains("download", ignoreCase = true)) {
+            if (f.category == "DOWNLOADS" || f.folderPath.contains("download", ignoreCase = true)) {
                 downloads += f.sizeBytes
             }
         }

@@ -6,8 +6,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,9 +21,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -27,30 +39,21 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -70,6 +74,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
@@ -86,6 +91,7 @@ import com.example.model.ExplorerItem
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ImageViewerScreen(
     items: List<ExplorerItem>,
@@ -99,7 +105,8 @@ fun ImageViewerScreen(
     onMoveToTrash: ((ExplorerItem) -> Unit)? = null,
     imageUtilitiesRepository: ImageUtilitiesRepository? = null,
     onFilesChanged: (() -> Unit)? = null,
-    onNotify: ((String) -> Unit)? = null
+    onNotify: ((String) -> Unit)? = null,
+    readOnlyPreview: Boolean = false
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -118,10 +125,13 @@ fun ImageViewerScreen(
     }
 
     var itemList by remember(items) { mutableStateOf(items) }
-    var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, (itemList.size - 1).coerceAtLeast(0))) }
-    var scale by remember(currentIndex) { mutableFloatStateOf(1f) }
-    var offset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
-    var rotation by remember(currentIndex) { mutableFloatStateOf(0f) }
+    val safeInitial = initialIndex.coerceIn(0, (itemList.size - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { itemList.size.coerceAtLeast(1) })
+    val currentIndex = pagerState.currentPage.coerceIn(0, (itemList.size - 1).coerceAtLeast(0))
+
+    var scale by remember(pagerState.settledPage) { mutableFloatStateOf(1f) }
+    var offset by remember(pagerState.settledPage) { mutableStateOf(Offset.Zero) }
+    var rotation by remember(pagerState.settledPage) { mutableFloatStateOf(0f) }
     var slideshowActive by remember { mutableStateOf(false) }
     var showChrome by remember { mutableStateOf(true) }
     var moreMenuOpen by remember { mutableStateOf(false) }
@@ -140,7 +150,8 @@ fun ImageViewerScreen(
         if (!slideshowActive || itemList.size <= 1) return@LaunchedEffect
         while (slideshowActive) {
             delay(3200L)
-            currentIndex = (currentIndex + 1) % itemList.size
+            val next = (pagerState.currentPage + 1) % itemList.size
+            pagerState.animateScrollToPage(next)
         }
     }
 
@@ -156,206 +167,264 @@ fun ImageViewerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .onSizeChanged { containerSize = it }
-            .pointerInput(currentIndex) {
-                detectTapGestures(
-                    onTap = { showChrome = !showChrome },
-                    onDoubleTap = { tap ->
-                        if (scale > 1.25f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            val targetScale = 2.5f
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            val shifted = (center - tap) * (targetScale - 1f)
-                            scale = targetScale
-                            offset = clampOffset(shifted, targetScale)
-                        }
-                    }
-                )
-            }
-            .pointerInput(currentIndex) {
-                // Any-angle multi-touch pinch zoom + single-finger pan when zoomed
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val zoom = event.calculateZoom()
-                        val pan = event.calculatePan()
-                        val pointerCount = event.changes.count { it.pressed }
-                        if (pointerCount >= 2 || scale > 1.01f) {
-                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                            val nextOffset = if (nextScale > 1.01f) {
-                                clampOffset(offset + pan, nextScale)
-                            } else Offset.Zero
-                            if (nextScale != scale || nextOffset != offset) {
-                                scale = nextScale
-                                offset = nextOffset
-                                if (pointerCount >= 2) {
-                                    event.changes.forEach { it.consume() }
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = scale <= 1.02f,
+            beyondViewportPageCount = 1,
+            key = { idx -> itemList.getOrNull(idx)?.key ?: "empty_$idx" },
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val pageItem = itemList.getOrNull(page) ?: return@HorizontalPager
+            val isCurrentPage = page == pagerState.currentPage
+            val pageScale = if (isCurrentPage) scale else 1f
+            val pageOffset = if (isCurrentPage) offset else Offset.Zero
+            val pageRotation = if (isCurrentPage) rotation else 0f
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(pageItem.key) {
+                        detectTapGestures(
+                            onTap = { showChrome = !showChrome },
+                            onDoubleTap = { tap ->
+                                if (scale > 1.25f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    val targetScale = 2.5f
+                                    val center = Offset(size.width / 2f, size.height / 2f)
+                                    val shifted = (center - tap) * (targetScale - 1f)
+                                    scale = targetScale
+                                    offset = clampOffset(shifted, targetScale)
                                 }
                             }
+                        )
+                    }
+                    .pointerInput(pageItem.key) {
+                        // Pinch zoom + single-finger pan when zoomed; leaves single-finger swipes to HorizontalPager at 1x
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                val pointerCount = event.changes.count { it.pressed }
+                                if (pointerCount >= 2 || scale > 1.02f) {
+                                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                    val nextOffset = if (nextScale > 1.02f) {
+                                        clampOffset(offset + pan, nextScale)
+                                    } else Offset.Zero
+                                    if (nextScale != scale || nextOffset != offset) {
+                                        scale = nextScale
+                                        offset = nextOffset
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
                         }
-                    } while (event.changes.any { it.pressed })
-                }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = pageItem.uri,
+                    imageLoader = imageLoader,
+                    contentDescription = pageItem.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = pageScale
+                            scaleY = pageScale
+                            translationX = pageOffset.x
+                            translationY = pageOffset.y
+                            rotationZ = pageRotation
+                        }
+                )
             }
-    ) {
-        AsyncImage(
-            model = active.uri,
-            imageLoader = imageLoader,
-            contentDescription = active.name,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
-                    rotationZ = rotation
-                }
-        )
+        }
 
-        // Clean top bar matching reference (<  39/1,241   i)
+        // Smooth vertical gradient top overlay (no harsh horizontal band cutting across zoomed photos)
         AnimatedVisibility(
             visible = showChrome,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp)
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.62f),
+                                Color.Black.copy(alpha = 0.22f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(bottom = 14.dp)
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("image_viewer_back")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-                }
-                Text(
-                    text = if (itemList.size > 1) "${currentIndex + 1} / ${itemList.size}" else active.name,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                    color = Color.White,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f)
-                )
-                if (onInfo != null) {
-                    IconButton(onClick = { onInfo(active) }, modifier = Modifier.testTag("image_viewer_info")) {
-                        Icon(Icons.Rounded.Info, contentDescription = "File info", tint = Color.White)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("image_viewer_back")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                    Text(
+                        text = if (itemList.size > 1) "${currentIndex + 1} / ${itemList.size}" else active.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onInfo != null) {
+                        IconButton(onClick = { onInfo(active) }, modifier = Modifier.testTag("image_viewer_info")) {
+                            Icon(Icons.Rounded.Info, contentDescription = "File info", tint = Color.White)
+                        }
                     }
                 }
             }
         }
 
-        // Clean bottom action bar matching reference (Share | Edit | Delete | More)
+        // Smooth vertical gradient bottom overlay
         AnimatedVisibility(
             visible = showChrome,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ViewerBottomAction(
-                    icon = Icons.Rounded.Share,
-                    label = "Share",
-                    onClick = { onShare(active.uri) }
-                )
-                ViewerBottomAction(
-                    icon = Icons.Rounded.Edit,
-                    label = "Edit",
-                    onClick = { onEditImage(active) },
-                    modifier = Modifier.testTag("image_viewer_edit")
-                )
-                if (onDelete != null || onMoveToTrash != null) {
-                    ViewerBottomAction(
-                        icon = Icons.Rounded.DeleteOutline,
-                        label = "Delete",
-                        onClick = { confirmDelete = true },
-                        modifier = Modifier.testTag("image_viewer_delete")
-                    )
-                }
-                Box {
-                    ViewerBottomAction(
-                        icon = Icons.Rounded.MoreVert,
-                        label = "More",
-                        onClick = { moreMenuOpen = true }
-                    )
-                    DropdownMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Rotate 90°") },
-                            onClick = {
-                                moreMenuOpen = false
-                                rotation = (rotation + 90f) % 360f
-                            }
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.34f),
+                                Color.Black.copy(alpha = 0.72f)
+                            )
                         )
-                        if (itemList.size > 1) {
+                    )
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ViewerBottomAction(
+                        icon = Icons.Rounded.Share,
+                        label = "Share",
+                        onClick = { onShare(active.uri) }
+                    )
+                    if (!readOnlyPreview) {
+                        ViewerBottomAction(
+                            icon = Icons.Rounded.Edit,
+                            label = "Edit",
+                            onClick = { onEditImage(active) },
+                            modifier = Modifier.testTag("image_viewer_edit")
+                        )
+                    }
+                    if (!readOnlyPreview && (onDelete != null || onMoveToTrash != null)) {
+                        ViewerBottomAction(
+                            icon = Icons.Rounded.DeleteOutline,
+                            label = "Delete",
+                            onClick = { confirmDelete = true },
+                            modifier = Modifier.testTag("image_viewer_delete")
+                        )
+                    }
+                    Box {
+                        ViewerBottomAction(
+                            icon = Icons.Rounded.MoreVert,
+                            label = "More",
+                            onClick = { moreMenuOpen = true }
+                        )
+                        DropdownMenu(
+                            expanded = moreMenuOpen,
+                            onDismissRequest = { moreMenuOpen = false },
+                            offset = DpOffset(x = (-10).dp, y = 4.dp)
+                        ) {
                             DropdownMenuItem(
-                                text = { Text(if (slideshowActive) "Stop slideshow" else "Slideshow") },
+                                text = { Text("Rotate 90°") },
                                 onClick = {
                                     moreMenuOpen = false
-                                    slideshowActive = !slideshowActive
+                                    rotation = (rotation + 90f) % 360f
                                 }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Next photo") },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    currentIndex = (currentIndex + 1) % itemList.size
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Previous photo") },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    currentIndex = if (currentIndex == 0) itemList.lastIndex else currentIndex - 1
-                                }
-                            )
-                        }
-                        if (imageUtilitiesRepository != null) {
-                            DropdownMenuItem(
-                                text = { Text("Convert / Compress") },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    showConvertDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Set as wallpaper") },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    scope.launch {
-                                        imageUtilitiesRepository.setWallpaper(active.uri)
-                                            .onSuccess { onNotify?.invoke("Wallpaper updated") }
-                                            .onFailure { onNotify?.invoke(it.message ?: "Failed") }
+                            if (itemList.size > 1) {
+                                DropdownMenuItem(
+                                    text = { Text(if (slideshowActive) "Stop slideshow" else "Slideshow") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        slideshowActive = !slideshowActive
                                     }
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("EXIF metadata") },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    scope.launch {
-                                        exifRows = imageUtilitiesRepository.readExifMetadata(active.uri)
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Next photo") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        scope.launch {
+                                            pagerState.animateScrollToPage((currentIndex + 1) % itemList.size)
+                                        }
                                     }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Previous photo") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        val prev = if (currentIndex == 0) itemList.lastIndex else currentIndex - 1
+                                        scope.launch { pagerState.animateScrollToPage(prev) }
+                                    }
+                                )
+                            }
+                            if (imageUtilitiesRepository != null) {
+                                if (!readOnlyPreview) {
+                                    DropdownMenuItem(
+                                        text = { Text("Convert / Compress") },
+                                        onClick = {
+                                            moreMenuOpen = false
+                                            showConvertDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Set as wallpaper") },
+                                        onClick = {
+                                            moreMenuOpen = false
+                                            scope.launch {
+                                                imageUtilitiesRepository.setWallpaper(active.uri)
+                                                    .onSuccess { onNotify?.invoke("Wallpaper updated") }
+                                                    .onFailure { onNotify?.invoke(it.message ?: "Failed") }
+                                            }
+                                        }
+                                    )
                                 }
-                            )
-                        }
-                        if (onOpenExternally != null) {
-                            DropdownMenuItem(
-                                text = { Text("Open with") },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    onOpenExternally(active)
-                                }
-                            )
+                                DropdownMenuItem(
+                                    text = { Text("EXIF metadata") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        scope.launch {
+                                            exifRows = imageUtilitiesRepository.readExifMetadata(active.uri)
+                                        }
+                                    }
+                                )
+                            }
+                            if (!readOnlyPreview && onOpenExternally != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Open with") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        onOpenExternally(active)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -374,7 +443,10 @@ fun ImageViewerScreen(
                     val updated = itemList.filterNot { it.key == active.key }
                     itemList = updated
                     if (updated.isEmpty()) onBack()
-                    else currentIndex = currentIndex.coerceIn(0, updated.lastIndex)
+                    else {
+                        val target = currentIndex.coerceIn(0, updated.lastIndex)
+                        scope.launch { pagerState.scrollToPage(target) }
+                    }
                 }
             },
             onDeletePermanently = onDelete?.let { cb ->
@@ -384,7 +456,10 @@ fun ImageViewerScreen(
                     val updated = itemList.filterNot { it.key == active.key }
                     itemList = updated
                     if (updated.isEmpty()) onBack()
-                    else currentIndex = currentIndex.coerceIn(0, updated.lastIndex)
+                    else {
+                        val target = currentIndex.coerceIn(0, updated.lastIndex)
+                        scope.launch { pagerState.scrollToPage(target) }
+                    }
                 }
             }
         )
@@ -493,6 +568,7 @@ private fun ViewerBottomAction(
 ) {
     Column(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 6.dp),

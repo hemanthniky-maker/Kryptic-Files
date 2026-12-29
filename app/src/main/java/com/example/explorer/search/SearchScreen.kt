@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.explorer.ui.CollectionGridTile
@@ -89,6 +90,7 @@ fun SearchScreen(
     onOpenItem: (ExplorerItem) -> Unit,
     onOpenItemInList: ((ExplorerItem, List<ExplorerItem>) -> Unit)? = null,
     onOpenItemActions: (ExplorerItem) -> Unit,
+    onShowProperties: ((ExplorerItem) -> Unit)? = null,
     onEditItem: ((ExplorerItem) -> Unit)? = null,
     onCopyItems: ((List<ExplorerItem>) -> Unit)? = null,
     onCutItems: ((List<ExplorerItem>) -> Unit)? = null,
@@ -99,6 +101,7 @@ fun SearchScreen(
     onImagesToPdf: ((List<ExplorerItem>) -> Unit)? = null,
     onMergePdfs: ((List<ExplorerItem>) -> Unit)? = null,
     onBatchConvertImages: ((List<ExplorerItem>) -> Unit)? = null,
+    onMoveToVault: ((List<ExplorerItem>) -> Unit)? = null,
     onShowMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -155,10 +158,6 @@ fun SearchScreen(
                 onOpenItem(item)
             }
         }
-    }
-
-    fun handleLongPress(item: ExplorerItem) {
-        selectedKeys = if (item.key in selectedKeys) selectedKeys - item.key else selectedKeys + item.key
     }
 
     Column(
@@ -222,7 +221,19 @@ fun SearchScreen(
                 onMergePdfs = if (selectedPdfs.size >= 2 && selectedPdfs.size == selectedItems.size && onMergePdfs != null) {
                     { selectedKeys = emptySet(); onMergePdfs(selectedPdfs) }
                 } else null,
-                onDeletePermanently = { confirmBulkDelete = true }
+                onMoveToVault = if (selectedItems.any { !it.isDirectory } && onMoveToVault != null) {
+                    {
+                        val targets = selectedItems.filterNot { it.isDirectory }
+                        selectedKeys = emptySet()
+                        onMoveToVault(targets)
+                    }
+                } else null,
+                onDeletePermanently = { confirmBulkDelete = true },
+                onInfo = single?.let { s ->
+                    onShowProperties?.let { cb ->
+                        { selectedKeys = emptySet(); cb(s) }
+                    }
+                }
             )
         } else {
             // Sleek borderless search pill bar
@@ -296,7 +307,11 @@ fun SearchScreen(
                     IconButton(onClick = { topMenuOpen = true }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
                     }
-                    DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
+                    DropdownMenu(
+                        expanded = topMenuOpen,
+                        onDismissRequest = { topMenuOpen = false },
+                        offset = DpOffset(x = (-10).dp, y = 4.dp)
+                    ) {
                         if (results.isNotEmpty()) {
                             DropdownMenuItem(
                                 text = { Text("Select all") },
@@ -482,7 +497,7 @@ fun SearchScreen(
                             selected = item.key in selectedKeys,
                             isSelectionMode = isSelectionMode,
                             onClick = { handleTap(item) },
-                            onLongClick = { handleLongPress(item) },
+                            onLongClick = {},
                             onMoreClick = { onOpenItemActions(item) }
                         )
                     }
@@ -516,7 +531,7 @@ fun SearchScreen(
                             selected = item.key in selectedKeys,
                             isSelectionMode = isSelectionMode,
                             onClick = { handleTap(item) },
-                            onLongClick = { handleLongPress(item) },
+                            onLongClick = {},
                             onMoreClick = { onOpenItemActions(item) }
                         )
                     }

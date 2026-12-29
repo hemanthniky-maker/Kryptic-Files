@@ -50,6 +50,9 @@ interface RecentFileDao {
     @Query("DELETE FROM recent_files WHERE uri = :uri")
     suspend fun delete(uri: String)
 
+    @Query("DELETE FROM recent_files WHERE uri IN (:uris)")
+    suspend fun deleteByUris(uris: List<String>)
+
     @Query("DELETE FROM recent_files")
     suspend fun clearAll()
 }
@@ -71,6 +74,27 @@ interface IndexedFileDao {
     @Query("SELECT * FROM indexed_files WHERE isDirectory = 0 AND extension = '' ORDER BY lastModifiedMs DESC")
     suspend fun getUnknownFormats(): List<IndexedFileEntity>
 
+    @Query("SELECT * FROM indexed_files WHERE isDirectory = 0 AND (category IN ('IMAGES','SCREENSHOTS','CAMERA') OR lower(mimeType) LIKE 'image/%') ORDER BY lastModifiedMs DESC")
+    suspend fun getImages(): List<IndexedFileEntity>
+
+    @Query("SELECT * FROM indexed_files WHERE isDirectory = 0 AND (category IN ('VIDEOS','SCREEN_REC') OR lower(mimeType) LIKE 'video/%') ORDER BY lastModifiedMs DESC")
+    suspend fun getVideos(): List<IndexedFileEntity>
+
+    @Query("SELECT * FROM indexed_files WHERE isDirectory = 0 AND (category = 'AUDIO' OR lower(mimeType) LIKE 'audio/%') ORDER BY lastModifiedMs DESC")
+    suspend fun getAudio(): List<IndexedFileEntity>
+
+    @Query("SELECT * FROM indexed_files WHERE isDirectory = 0 AND (category IN ('DOCUMENTS','PDF','TEXT') OR lower(mimeType) LIKE 'text/%' OR lower(mimeType) = 'application/pdf') ORDER BY lastModifiedMs DESC")
+    suspend fun getDocuments(): List<IndexedFileEntity>
+
+    @Query("SELECT * FROM indexed_files WHERE isDirectory = 0 AND (category = 'APKS' OR lower(extension) = 'apk' OR lower(mimeType) = 'application/vnd.android.package-archive') ORDER BY lastModifiedMs DESC")
+    suspend fun getApks(): List<IndexedFileEntity>
+
+    @Query("SELECT * FROM indexed_files WHERE isDirectory = 0 AND (category = 'DOWNLOADS' OR lower(folderPath) LIKE '%download%') ORDER BY lastModifiedMs DESC")
+    suspend fun getDownloads(): List<IndexedFileEntity>
+
+    @Query("SELECT * FROM indexed_files WHERE isDirectory = 0 AND (category = :cat OR lower(folderPath) LIKE '%' || lower(:folderToken) || '%') ORDER BY lastModifiedMs DESC")
+    suspend fun getByCategoryOrFolder(cat: String, folderToken: String): List<IndexedFileEntity>
+
     @Query("SELECT * FROM indexed_files WHERE lower(name) LIKE '%' || lower(:term) || '%' OR lower(extension) LIKE '%' || lower(:term) || '%' ORDER BY lastModifiedMs DESC LIMIT 250")
     suspend fun searchByNameOrExt(term: String): List<IndexedFileEntity>
 
@@ -85,6 +109,12 @@ interface IndexedFileDao {
 
     @Query("DELETE FROM indexed_files WHERE rootTreeUri = :rootTreeUri")
     suspend fun deleteByRoot(rootTreeUri: String)
+
+    @Query("DELETE FROM indexed_files WHERE uri = :uri")
+    suspend fun deleteByUri(uri: String)
+
+    @Query("DELETE FROM indexed_files WHERE uri IN (:uris)")
+    suspend fun deleteByUris(uris: List<String>)
 
     @Query("DELETE FROM indexed_files")
     suspend fun clearAll()

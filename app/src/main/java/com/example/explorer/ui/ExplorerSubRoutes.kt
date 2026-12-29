@@ -26,15 +26,30 @@ sealed interface ExplorerSubRoute {
     data object Apps : ExplorerSubRoute
     data object Vault : ExplorerSubRoute
     data object Settings : ExplorerSubRoute
-    data class ImageViewer(val items: List<ExplorerItem>, val initialIndex: Int) : ExplorerSubRoute
+    data class ImageViewer(
+        val items: List<ExplorerItem>,
+        val initialIndex: Int,
+        val readOnly: Boolean = false
+    ) : ExplorerSubRoute
     data class ImageEditor(val uri: Uri, val title: String) : ExplorerSubRoute
-    data class VideoPlayer(val uri: Uri, val title: String) : ExplorerSubRoute
+    data class VideoPlayer(
+        val uri: Uri,
+        val title: String,
+        val videoList: List<Pair<Uri, String>> = emptyList(),
+        val readOnly: Boolean = false
+    ) : ExplorerSubRoute
     data class AudioPlayer(
         val uri: Uri,
         val title: String,
         val queue: List<Pair<Uri, String>> = emptyList()
     ) : ExplorerSubRoute
-    data class DocumentViewer(val uri: Uri, val title: String, val mimeType: String) : ExplorerSubRoute
+    data class DocumentViewer(
+        val uri: Uri,
+        val title: String,
+        val mimeType: String,
+        val docList: List<Triple<Uri, String, String>> = emptyList(),
+        val readOnly: Boolean = false
+    ) : ExplorerSubRoute
     data class ApkPreview(val uri: Uri, val title: String) : ExplorerSubRoute
 }
 

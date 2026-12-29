@@ -2,8 +2,6 @@ package com.example.explorer.utilities
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -44,14 +42,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.documentfile.provider.DocumentFile
 import com.example.explorer.core.ExplorerFormatters
+import com.example.explorer.storage.DirectSaveHelper
+import com.example.explorer.ui.InAppFilePickerDialog
+import com.example.explorer.ui.InAppFolderPickerDialog
+import com.example.explorer.ui.defaultStorageRoot
 import com.example.ui.theme.KrypticMonoStyle
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
 
 private enum class UtilityTab(val label: String) {
     IMAGE("Image"),
@@ -65,6 +63,7 @@ fun UtilitiesScreen(
     pdfRepo: PdfUtilitiesRepository,
     mediaRepo: MediaUtilitiesRepository,
     onBack: () -> Unit,
+    onFilesChanged: (File?) -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -75,6 +74,7 @@ fun UtilitiesScreen(
     var activeTab by remember { mutableStateOf(UtilityTab.IMAGE) }
     var isBusy by remember { mutableStateOf(false) }
     var pendingSaveFile by remember { mutableStateOf<File?>(null) }
+    var pendingBatchFiles by remember { mutableStateOf<List<File>>(emptyList()) }
 
     // Image state
     var imgUris by remember { mutableStateOf<List<Pair<Uri, String>>>(emptyList()) }
@@ -98,44 +98,11 @@ fun UtilitiesScreen(
     var mediaTargetExt by remember { mutableStateOf("mp3") }
     var mediaMetaRows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
 
-    val saveLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { destUri ->
-        val src = pendingSaveFile
-        pendingSaveFile = null
-        if (destUri != null && src != null) {
-            scope.launch {
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(destUri)?.use { out ->
-                        FileInputStream(src).use { it.copyTo(out, 64 * 1024) }
-                    }
-                }
-                onShowMessage("Saved ${src.name}")
-            }
-        }
-    }
+    // In-app picker state: "IMAGES", "PDF_IMAGES", "PDF_FILES", "MEDIA"
+    var activeFilePicker by remember { mutableStateOf<String?>(null) }
 
-    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
-            imgUris = uris.map { u -> u to (DocumentFile.fromSingleUri(context, u)?.name ?: "image.jpg") }
-            scope.launch { exifRows = imageRepo.readExifMetadata(uris.first()) }
-        }
-    }
-
-    val pickPdfImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) pdfImages = uris
-    }
-
-    val pickPdfFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) pdfFiles = uris
-    }
-
-    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            mediaUri = uri
-            mediaName = DocumentFile.fromSingleUri(context, uri)?.name ?: "media.mp4"
-            scope.launch { mediaMetaRows = mediaRepo.inspectMediaMetadata(uri) }
-        }
+    fun requestSaveFile(file: File) {
+        pendingSaveFile = file
     }
 
     Column(
@@ -198,7 +165,7 @@ fun UtilitiesScreen(
                                     text = if (imgUris.isEmpty()) "No images selected" else "${imgUris.size} image(s)",
                                     style = MaterialTheme.typography.titleSmall
                                 )
-                                OutlinedButton(onClick = { pickImages.launch(arrayOf("image/*")) }) {
+                                OutlinedButton(onClick = { activeFilePicker = "IMAGES" }) {
                                     Text("Pick")
                                 }
                             }
@@ -246,13 +213,16 @@ fun UtilitiesScreen(
                                                 val (u, n) = imgUris.first()
                                                 imageRepo.processImage(u, n, opts)
                                                     .onSuccess { file ->
-                                                        pendingSaveFile = file
-                                                        saveLauncher.launch(file.name)
+                                                        requestSaveFile(file)
                                                     }
                                                     .onFailure { onShowMessage(it.message ?: "Failed") }
                                             } else {
                                                 val results = imageRepo.batchProcess(imgUris, opts)
-                                                onShowMessage("Processed ${results.size} image(s) in cache")
+                                                if (results.isEmpty()) {
+                                                    onShowMessage("Batch processing failed")
+                                                } else {
+                                                    pendingBatchFiles = results
+                                                }
                                             }
                                             isBusy = false
                                         }
@@ -309,7 +279,7 @@ fun UtilitiesScreen(
                         ) {
                             Text("Images to PDF", style = MaterialTheme.typography.titleSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { pickPdfImages.launch(arrayOf("image/*")) }) {
+                                OutlinedButton(onClick = { activeFilePicker = "PDF_IMAGES" }) {
                                     Text(if (pdfImages.isEmpty()) "Pick Images" else "${pdfImages.size} selected")
                                 }
                                 Button(
@@ -319,8 +289,7 @@ fun UtilitiesScreen(
                                             isBusy = true
                                             pdfRepo.imagesToPdf(pdfImages)
                                                 .onSuccess { file ->
-                                                    pendingSaveFile = file
-                                                    saveLauncher.launch(file.name)
+                                                    requestSaveFile(file)
                                                 }
                                                 .onFailure { onShowMessage(it.message ?: "Failed") }
                                             isBusy = false
@@ -340,7 +309,7 @@ fun UtilitiesScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text("Merge / Split PDF", style = MaterialTheme.typography.titleSmall)
-                            OutlinedButton(onClick = { pickPdfFiles.launch(arrayOf("application/pdf")) }) {
+                            OutlinedButton(onClick = { activeFilePicker = "PDF_FILES" }) {
                                 Text(if (pdfFiles.isEmpty()) "Pick PDF(s)" else "${pdfFiles.size} PDF(s)")
                             }
                             Button(
@@ -350,8 +319,7 @@ fun UtilitiesScreen(
                                         isBusy = true
                                         pdfRepo.mergePdfs(pdfFiles)
                                             .onSuccess { file ->
-                                                pendingSaveFile = file
-                                                saveLauncher.launch(file.name)
+                                                requestSaveFile(file)
                                             }
                                             .onFailure { onShowMessage(it.message ?: "Merge failed") }
                                         isBusy = false
@@ -372,8 +340,7 @@ fun UtilitiesScreen(
                                                 splitTo.toIntOrNull() ?: 1
                                             )
                                                 .onSuccess { file ->
-                                                    pendingSaveFile = file
-                                                    saveLauncher.launch(file.name)
+                                                    requestSaveFile(file)
                                                 }
                                                 .onFailure { onShowMessage(it.message ?: "Split failed") }
                                             isBusy = false
@@ -401,7 +368,7 @@ fun UtilitiesScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(mediaName.ifBlank { "No media selected" }, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                OutlinedButton(onClick = { pickMedia.launch(arrayOf("video/*", "audio/*")) }) { Text("Pick") }
+                                OutlinedButton(onClick = { activeFilePicker = "MEDIA" }) { Text("Pick") }
                             }
                             Text("Video Compress CRF: $mediaCrf", style = MaterialTheme.typography.labelSmall)
                             Slider(value = mediaCrf.toFloat(), onValueChange = { mediaCrf = it.toInt() }, valueRange = 18f..36f)
@@ -413,8 +380,7 @@ fun UtilitiesScreen(
                                         isBusy = true
                                         mediaRepo.compressVideo(u, ExplorerFormatters.extensionOf(mediaName), mediaCrf)
                                             .onSuccess { file ->
-                                                pendingSaveFile = file
-                                                saveLauncher.launch(file.name)
+                                                requestSaveFile(file)
                                             }
                                             .onFailure { onShowMessage(it.message ?: "Compress failed") }
                                         isBusy = false
@@ -436,8 +402,7 @@ fun UtilitiesScreen(
                                         isBusy = true
                                         mediaRepo.convertMedia(u, ExplorerFormatters.extensionOf(mediaName), mediaTargetExt)
                                             .onSuccess { file ->
-                                                pendingSaveFile = file
-                                                saveLauncher.launch(file.name)
+                                                requestSaveFile(file)
                                             }
                                             .onFailure { onShowMessage(it.message ?: "Convert failed") }
                                         isBusy = false
@@ -470,5 +435,96 @@ fun UtilitiesScreen(
                 }
             }
         }
+    }
+
+    pendingSaveFile?.let { src ->
+        InAppFolderPickerDialog(
+            title = "Save ${src.name} to folder",
+            initialDir = remember { File(defaultStorageRoot(), "Download").takeIf { it.exists() } ?: defaultStorageRoot() },
+            confirmLabel = "Save here",
+            onDismiss = { pendingSaveFile = null },
+            onSelectFolder = { dir ->
+                pendingSaveFile = null
+                scope.launch {
+                    DirectSaveHelper.copyFileToLocalDir(context, src, dir, src.name)
+                        .onSuccess { saved ->
+                            runCatching { src.delete() }
+                            onFilesChanged(saved)
+                            onShowMessage("Saved ${saved.name} to ${DirectSaveHelper.displayFolderName(dir)}")
+                        }
+                        .onFailure { onShowMessage(it.message ?: "Save failed") }
+                }
+            }
+        )
+    }
+
+    if (pendingBatchFiles.isNotEmpty()) {
+        val batch = pendingBatchFiles
+        InAppFolderPickerDialog(
+            title = "Save ${batch.size} processed image(s)",
+            initialDir = remember { File(defaultStorageRoot(), "Download").takeIf { it.exists() } ?: defaultStorageRoot() },
+            confirmLabel = "Save here",
+            onDismiss = {
+                pendingBatchFiles = emptyList()
+                batch.forEach { runCatching { it.delete() } }
+            },
+            onSelectFolder = { dir ->
+                pendingBatchFiles = emptyList()
+                scope.launch {
+                    var savedCount = 0
+                    var lastSaved: File? = null
+                    batch.forEach { src ->
+                        DirectSaveHelper.copyFileToLocalDir(context, src, dir, src.name)
+                            .onSuccess { saved ->
+                                savedCount++
+                                lastSaved = saved
+                            }
+                        runCatching { src.delete() }
+                    }
+                    if (savedCount > 0) {
+                        onFilesChanged(lastSaved)
+                    }
+                    onShowMessage("Saved $savedCount image(s) to ${DirectSaveHelper.displayFolderName(dir)}")
+                }
+            }
+        )
+    }
+
+    activeFilePicker?.let { mode ->
+        val title = when (mode) {
+            "IMAGES" -> "Pick images"
+            "PDF_IMAGES" -> "Pick images for PDF"
+            "PDF_FILES" -> "Pick PDF files"
+            else -> "Pick audio or video"
+        }
+        val allowedExts = when (mode) {
+            "IMAGES", "PDF_IMAGES" -> setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif")
+            "PDF_FILES" -> setOf("pdf")
+            else -> setOf("mp4", "mkv", "mov", "webm", "avi", "mp3", "m4a", "wav", "flac", "ogg", "aac", "opus")
+        }
+        InAppFilePickerDialog(
+            title = title,
+            allowMultiple = mode != "MEDIA",
+            allowedExtensions = allowedExts,
+            onDismiss = { activeFilePicker = null },
+            onConfirmFiles = { files ->
+                activeFilePicker = null
+                if (files.isEmpty()) return@InAppFilePickerDialog
+                when (mode) {
+                    "IMAGES" -> {
+                        imgUris = files.map { f -> Uri.fromFile(f) to f.name }
+                        scope.launch { exifRows = imageRepo.readExifMetadata(Uri.fromFile(files.first())) }
+                    }
+                    "PDF_IMAGES" -> pdfImages = files.map { Uri.fromFile(it) }
+                    "PDF_FILES" -> pdfFiles = files.map { Uri.fromFile(it) }
+                    "MEDIA" -> {
+                        val first = files.first()
+                        mediaUri = Uri.fromFile(first)
+                        mediaName = first.name
+                        scope.launch { mediaMetaRows = mediaRepo.inspectMediaMetadata(Uri.fromFile(first)) }
+                    }
+                }
+            }
+        )
     }
 }

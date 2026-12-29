@@ -1,8 +1,7 @@
 package com.example.explorer.transfer
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -63,8 +62,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.explorer.core.ExplorerFormatters
 import com.example.explorer.core.MicroTypeBadge
 import com.example.explorer.core.NetworkServerEntity
+import com.example.explorer.storage.DirectSaveHelper
+import com.example.explorer.ui.InAppFilePickerDialog
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 private enum class TransferTab(val label: String) {
@@ -78,6 +80,7 @@ fun TransferScreen(
     lanHttpServer: LanHttpServer,
     remoteClientRepository: RemoteClientRepository,
     onBack: () -> Unit,
+    onFilesChanged: (File?) -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -102,44 +105,7 @@ fun TransferScreen(
         }
     }
 
-    val pickFilesToShareLan = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        uris.forEach { uri ->
-            val doc = DocumentFile.fromSingleUri(context, uri)
-            lanHttpServer.addSharedFile(
-                LanSharedFile(
-                    id = UUID.randomUUID().toString(),
-                    name = doc?.name ?: "file",
-                    uri = uri,
-                    mimeType = doc?.type ?: "application/octet-stream",
-                    sizeBytes = doc?.length() ?: 0L
-                )
-            )
-        }
-    }
-
-    val pickFileToUploadRemote = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        val server = activeServer ?: return@rememberLauncherForActivityResult
-        if (uri != null) {
-            scope.launch {
-                isRemoteLoading = true
-                val doc = DocumentFile.fromSingleUri(context, uri)
-                val name = doc?.name ?: "upload_${System.currentTimeMillis()}"
-                val size = doc?.length() ?: 0L
-                remoteClientRepository.uploadFile(server, remotePath, uri, name, size)
-                    .onSuccess {
-                        onShowMessage("Uploaded $name")
-                        remoteClientRepository.listDirectory(server, remotePath)
-                            .onSuccess { remoteEntries = it }
-                    }
-                    .onFailure { onShowMessage(it.message ?: "Upload failed") }
-                isRemoteLoading = false
-            }
-        }
-    }
+    var activeFilePicker by remember { mutableStateOf<String?>(null) } // "LAN" or "REMOTE"
 
     fun openServer(server: NetworkServerEntity, path: String = server.basePath) {
         activeServer = server
@@ -180,7 +146,7 @@ fun TransferScreen(
                 modifier = Modifier.weight(1f)
             )
             if (activeServer != null) {
-                IconButton(onClick = { pickFileToUploadRemote.launch(arrayOf("*/*")) }) {
+                IconButton(onClick = { activeFilePicker = "REMOTE" }) {
                     Icon(Icons.Rounded.Upload, contentDescription = "Upload")
                 }
             } else if (activeTab == TransferTab.SERVERS) {
@@ -225,7 +191,11 @@ fun TransferScreen(
                                         scope.launch {
                                             isRemoteLoading = true
                                             remoteClientRepository.downloadFile(server, entry.path, entry.name)
-                                                .onSuccess { onShowMessage("Saved to ${it.name}") }
+                                                .onSuccess { downloaded ->
+                                                    DirectSaveHelper.scanFiles(context, listOf(downloaded))
+                                                    onFilesChanged(downloaded)
+                                                    onShowMessage("Saved to ${downloaded.name}")
+                                                }
                                                 .onFailure { onShowMessage(it.message ?: "Download failed") }
                                             isRemoteLoading = false
                                         }
@@ -322,7 +292,7 @@ fun TransferScreen(
                                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedButton(onClick = { pickFilesToShareLan.launch(arrayOf("*/*")) }) {
+                                    OutlinedButton(onClick = { activeFilePicker = "LAN" }) {
                                         Text("Add Files")
                                     }
                                     Button(
@@ -468,6 +438,45 @@ fun TransferScreen(
                         shareName = share
                     )
                     onShowMessage("Server saved")
+                }
+            }
+        )
+    }
+
+    activeFilePicker?.let { mode ->
+        InAppFilePickerDialog(
+            title = if (mode == "LAN") "Share files over Wi-Fi" else "Upload file",
+            allowMultiple = mode == "LAN",
+            onDismiss = { activeFilePicker = null },
+            onConfirmFiles = { files ->
+                activeFilePicker = null
+                if (files.isEmpty()) return@InAppFilePickerDialog
+                if (mode == "LAN") {
+                    files.forEach { f ->
+                        lanHttpServer.addSharedFile(
+                            LanSharedFile(
+                                id = UUID.randomUUID().toString(),
+                                name = f.name,
+                                uri = Uri.fromFile(f),
+                                mimeType = ExplorerFormatters.guessMimeType(f.name),
+                                sizeBytes = f.length()
+                            )
+                        )
+                    }
+                } else {
+                    val server = activeServer ?: return@InAppFilePickerDialog
+                    val f = files.first()
+                    scope.launch {
+                        isRemoteLoading = true
+                        remoteClientRepository.uploadFile(server, remotePath, Uri.fromFile(f), f.name, f.length())
+                            .onSuccess {
+                                onShowMessage("Uploaded ${f.name}")
+                                remoteClientRepository.listDirectory(server, remotePath)
+                                    .onSuccess { remoteEntries = it }
+                            }
+                            .onFailure { onShowMessage(it.message ?: "Upload failed") }
+                        isRemoteLoading = false
+                    }
                 }
             }
         )
