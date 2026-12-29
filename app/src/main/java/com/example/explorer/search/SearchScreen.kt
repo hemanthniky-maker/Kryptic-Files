@@ -92,6 +92,7 @@ fun SearchScreen(
     onOpenItemActions: (ExplorerItem) -> Unit,
     onShowProperties: ((ExplorerItem) -> Unit)? = null,
     onEditItem: ((ExplorerItem) -> Unit)? = null,
+    onSendMultipleToEditor: ((List<Uri>) -> Unit)? = null,
     onCopyItems: ((List<ExplorerItem>) -> Unit)? = null,
     onCutItems: ((List<ExplorerItem>) -> Unit)? = null,
     onZipItems: ((List<ExplorerItem>) -> Unit)? = null,
@@ -170,6 +171,7 @@ fun SearchScreen(
             val single = selectedItems.singleOrNull()
             val singleEditable = single?.takeIf { it.isImage || it.isVideo }
             val selectedImages = selectedItems.filter { it.isImage }
+            val mediaTargets = selectedItems.filter { it.isVideo || it.isImage }
             val selectedPdfs = selectedItems.filter {
                 !it.isDirectory && (it.name.endsWith(".pdf", ignoreCase = true) || it.mimeType == "application/pdf")
             }
@@ -181,6 +183,14 @@ fun SearchScreen(
                 onSelectAllToggle = {
                     selectedKeys = if (allSelected) emptySet() else results.mapTo(HashSet()) { it.key }
                 },
+                onAddToEditor = if (mediaTargets.isNotEmpty() && onSendMultipleToEditor != null) {
+                    {
+                        val uris = mediaTargets.map { it.uri }
+                        selectedKeys = emptySet()
+                        onSendMultipleToEditor(uris)
+                    }
+                } else null,
+                addToEditorLabel = if (mediaTargets.size > 1) "Add ${mediaTargets.size} clips to Editor" else "Add to Editor",
                 onEdit = singleEditable?.let { item ->
                     onEditItem?.let { cb -> { selectedKeys = emptySet(); cb(item) } }
                 },

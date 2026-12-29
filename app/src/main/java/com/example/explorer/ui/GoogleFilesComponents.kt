@@ -785,6 +785,8 @@ fun SelectionOverflowTopBar(
     onCompress: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
+    onAddToEditor: (() -> Unit)? = null,
+    addToEditorLabel: String = "Add to Editor",
     onImagesToPdf: (() -> Unit)? = null,
     onConvertImages: (() -> Unit)? = null,
     onMergePdfs: (() -> Unit)? = null,
@@ -812,6 +814,18 @@ fun SelectionOverflowTopBar(
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.weight(1f)
         )
+        if (onAddToEditor != null) {
+            TextButton(
+                onClick = onAddToEditor,
+                modifier = Modifier.testTag("selection_bar_add_editor")
+            ) {
+                Text(
+                    text = "To Editor",
+                    maxLines = 1,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
         if (onShare != null) {
             IconButton(
                 onClick = onShare,
@@ -842,6 +856,12 @@ fun SelectionOverflowTopBar(
                     text = { Text(if (allSelected) "Clear selection" else "Select all") },
                     onClick = { menuOpen = false; onSelectAllToggle() }
                 )
+                if (onAddToEditor != null) {
+                    DropdownMenuItem(
+                        text = { Text(addToEditorLabel) },
+                        onClick = { menuOpen = false; onAddToEditor() }
+                    )
+                }
                 if (onEdit != null) {
                     DropdownMenuItem(
                         text = { Text("Edit") },

@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -14,6 +15,8 @@ import com.example.model.EditorColorGrade
 import com.example.model.EditorDraftSummary
 import com.example.model.EditorProject
 import com.example.model.EditorTextOverlay
+import com.example.model.EditorTrack
+import com.example.model.EditorTrackType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -131,13 +134,17 @@ object EditorStorage {
         return paths
     }
 
-    suspend fun extractDraftThumbnail(videoPath: String?): Bitmap? = withContext(Dispatchers.IO) {
-        if (videoPath.isNullOrBlank()) return@withContext null
-        val file = File(videoPath)
+    suspend fun extractDraftThumbnail(mediaPath: String?): Bitmap? = withContext(Dispatchers.IO) {
+        if (mediaPath.isNullOrBlank()) return@withContext null
+        val file = File(mediaPath)
         if (!file.exists()) return@withContext null
+        val ext = file.extension.lowercase()
+        if (ext in setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif")) {
+            return@withContext decodeScaledBitmap(file.absolutePath, 240, 240)
+        }
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(videoPath)
+            retriever.setDataSource(mediaPath)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
             } else {
@@ -148,6 +155,26 @@ object EditorStorage {
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    suspend fun extractImageThumb(imagePath: String): List<Bitmap> = withContext(Dispatchers.IO) {
+        val bmp = decodeScaledBitmap(imagePath, 160, 160) ?: return@withContext emptyList()
+        listOf(bmp)
+    }
+
+    private fun decodeScaledBitmap(path: String, reqW: Int, reqH: Int): Bitmap? {
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, opts)
+            var sample = 1
+            while ((opts.outWidth / sample) > reqW * 2 && (opts.outHeight / sample) > reqH * 2) {
+                sample *= 2
+            }
+            BitmapFactory.decodeFile(
+                path,
+                BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
+            )
+        }.getOrNull()
     }
 
     /**
@@ -297,13 +324,29 @@ object EditorStorage {
         put("title", p.title)
         put("updatedAtMs", p.updatedAtMs)
         put("aspectRatio", p.aspectRatio.name)
+        put("tracks", JSONArray().apply {
+            p.tracks.forEach { tr ->
+                put(JSONObject().apply {
+                    put("id", tr.id)
+                    put("type", tr.type.name)
+                    put("name", tr.name)
+                    put("orderIndex", tr.orderIndex)
+                    put("visible", tr.visible)
+                    put("muted", tr.muted)
+                    put("locked", tr.locked)
+                })
+            }
+        })
         put("clips", JSONArray().apply {
             p.clips.forEach { c ->
                 put(JSONObject().apply {
                     put("id", c.id)
+                    put("trackId", c.trackId)
+                    put("timelineStartMs", c.timelineStartMs)
                     put("sourceUriString", c.sourceUriString)
                     put("cachePath", c.cachePath)
                     put("displayName", c.displayName)
+                    put("isImage", c.isImage)
                     put("sourceDurationMs", c.sourceDurationMs)
                     put("trimStartMs", c.trimStartMs)
                     put("trimEndMs", c.trimEndMs)
@@ -336,6 +379,7 @@ object EditorStorage {
             p.textOverlays.forEach { t ->
                 put(JSONObject().apply {
                     put("id", t.id)
+                    put("trackId", t.trackId)
                     put("text", t.text)
                     put("startMs", t.startMs)
                     put("endMs", t.endMs)
@@ -350,30 +394,60 @@ object EditorStorage {
             p.audioTracks.forEach { a ->
                 put(JSONObject().apply {
                     put("id", a.id)
+                    put("trackId", a.trackId)
                     put("sourceUriString", a.sourceUriString)
                     put("cachePath", a.cachePath)
                     put("displayName", a.displayName)
                     put("durationMs", a.durationMs)
+                    put("trimStartMs", a.trimStartMs)
+                    put("trimEndMs", a.trimEndMs)
                     put("startOffsetMs", a.startOffsetMs)
                     put("volume", a.volume.toDouble())
                     put("muted", a.muted)
+                    put("fadeInMs", a.fadeInMs)
+                    put("fadeOutMs", a.fadeOutMs)
                 })
             }
         })
     }
 
     private fun decodeProject(o: JSONObject): EditorProject {
+        val tracks = mutableListOf<EditorTrack>()
+        val tracksArr = o.optJSONArray("tracks")
+        if (tracksArr != null) {
+            for (i in 0 until tracksArr.length()) {
+                val tr = tracksArr.optJSONObject(i) ?: continue
+                val type = runCatching {
+                    EditorTrackType.valueOf(tr.optString("type", EditorTrackType.VIDEO.name))
+                }.getOrDefault(EditorTrackType.VIDEO)
+                tracks += EditorTrack(
+                    id = tr.optString("id"),
+                    type = type,
+                    name = tr.optString("name", "${type.shortPrefix}1"),
+                    orderIndex = tr.optInt("orderIndex", 0),
+                    visible = tr.optBoolean("visible", true),
+                    muted = tr.optBoolean("muted", false),
+                    locked = tr.optBoolean("locked", false)
+                )
+            }
+        }
+
         val clips = mutableListOf<EditorClip>()
         val clipsArr = o.optJSONArray("clips")
+        var legacyCursorMs = 0L
         if (clipsArr != null) {
             for (i in 0 until clipsArr.length()) {
                 val c = clipsArr.optJSONObject(i) ?: continue
                 val g = c.optJSONObject("grade")
-                clips += EditorClip(
+                val hasStart = c.has("timelineStartMs")
+                val clipObj = EditorClip(
                     id = c.optString("id"),
+                    trackId = c.optString("trackId", EditorClip.DEFAULT_VIDEO_TRACK_ID).ifBlank { EditorClip.DEFAULT_VIDEO_TRACK_ID },
+                    timelineStartMs = if (hasStart) c.optLong("timelineStartMs", 0L) else legacyCursorMs,
                     sourceUriString = c.optString("sourceUriString"),
                     cachePath = c.optString("cachePath"),
                     displayName = c.optString("displayName"),
+                    isImage = c.optBoolean("isImage", false),
                     sourceDurationMs = c.optLong("sourceDurationMs"),
                     trimStartMs = c.optLong("trimStartMs"),
                     trimEndMs = c.optLong("trimEndMs"),
@@ -402,8 +476,11 @@ object EditorStorage {
                         )
                     } else EditorColorGrade()
                 )
+                clips += clipObj
+                legacyCursorMs += clipObj.effectiveDurationMs
             }
         }
+
         val texts = mutableListOf<EditorTextOverlay>()
         val textsArr = o.optJSONArray("texts")
         if (textsArr != null) {
@@ -411,6 +488,7 @@ object EditorStorage {
                 val t = textsArr.optJSONObject(i) ?: continue
                 texts += EditorTextOverlay(
                     id = t.optString("id"),
+                    trackId = t.optString("trackId", EditorTextOverlay.DEFAULT_TEXT_TRACK_ID).ifBlank { EditorTextOverlay.DEFAULT_TEXT_TRACK_ID },
                     text = t.optString("text"),
                     startMs = t.optLong("startMs"),
                     endMs = t.optLong("endMs"),
@@ -421,23 +499,31 @@ object EditorStorage {
                 )
             }
         }
+
         val audios = mutableListOf<EditorAudioTrack>()
         val audioArr = o.optJSONArray("audioTracks")
         if (audioArr != null) {
             for (i in 0 until audioArr.length()) {
                 val a = audioArr.optJSONObject(i) ?: continue
+                val dur = a.optLong("durationMs").coerceAtLeast(250L)
                 audios += EditorAudioTrack(
                     id = a.optString("id"),
+                    trackId = a.optString("trackId", EditorAudioTrack.DEFAULT_AUDIO_TRACK_ID).ifBlank { EditorAudioTrack.DEFAULT_AUDIO_TRACK_ID },
                     sourceUriString = a.optString("sourceUriString"),
                     cachePath = a.optString("cachePath"),
                     displayName = a.optString("displayName"),
-                    durationMs = a.optLong("durationMs"),
+                    durationMs = dur,
+                    trimStartMs = a.optLong("trimStartMs", 0L),
+                    trimEndMs = a.optLong("trimEndMs", dur),
                     startOffsetMs = a.optLong("startOffsetMs"),
                     volume = a.optDouble("volume", 0.85).toFloat(),
-                    muted = a.optBoolean("muted", false)
+                    muted = a.optBoolean("muted", false),
+                    fadeInMs = a.optLong("fadeInMs", 0L),
+                    fadeOutMs = a.optLong("fadeOutMs", 0L)
                 )
             }
         }
+
         val ratio = runCatching {
             AspectRatioPreset.valueOf(o.optString("aspectRatio", AspectRatioPreset.ORIGINAL.name))
         }.getOrDefault(AspectRatioPreset.ORIGINAL)
@@ -447,9 +533,10 @@ object EditorStorage {
             title = o.optString("title", "Untitled Edit"),
             updatedAtMs = o.optLong("updatedAtMs"),
             aspectRatio = ratio,
+            tracks = if (tracks.isEmpty()) EditorProject.defaultTracks() else tracks,
             clips = clips,
             textOverlays = texts,
             audioTracks = audios
-        )
+        ).ensureTracksAndClamp()
     }
 }

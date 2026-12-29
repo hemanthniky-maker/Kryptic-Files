@@ -20,6 +20,22 @@ enum class EditorToolTab(val label: String) {
     AUDIO("Audio")
 }
 
+enum class EditorTrackType(val shortPrefix: String, val label: String) {
+    VIDEO("V", "Video"),
+    AUDIO("A", "Audio"),
+    TEXT("T", "Text")
+}
+
+data class EditorTrack(
+    val id: String = UUID.randomUUID().toString(),
+    val type: EditorTrackType,
+    val name: String,
+    val orderIndex: Int = 0,
+    val visible: Boolean = true,
+    val muted: Boolean = false,
+    val locked: Boolean = false
+)
+
 data class EditorColorGrade(
     val brightness: Float = 0f,    // -0.5f .. 0.5f
     val contrast: Float = 1f,      // 0.5f .. 1.8f
@@ -52,16 +68,19 @@ object EditorColorPresets {
 
 data class EditorClip(
     val id: String = UUID.randomUUID().toString(),
+    val trackId: String = DEFAULT_VIDEO_TRACK_ID,
+    val timelineStartMs: Long = 0L,
     val sourceUriString: String,
     val cachePath: String,
     val displayName: String,
+    val isImage: Boolean = false,
     val sourceDurationMs: Long,
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = sourceDurationMs,
     val width: Int = 1920,
     val height: Int = 1080,
     val fps: Float = 30f,
-    val hasAudio: Boolean = true,
+    val hasAudio: Boolean = !isImage,
     val speed: Float = 1f,
     val volume: Float = 1f,
     val muted: Boolean = false,
@@ -74,102 +93,274 @@ data class EditorClip(
     val colorGrade: EditorColorGrade = EditorColorGrade()
 ) {
     val trimmedSourceMs: Long
-        get() = (trimEndMs - trimStartMs).coerceAtLeast(200L)
+        get() = (trimEndMs - trimStartMs).coerceAtLeast(250L)
 
     val effectiveDurationMs: Long
-        get() = (trimmedSourceMs / speed.coerceIn(0.25f, 4f)).toLong().coerceAtLeast(200L)
+        get() = if (isImage) {
+            trimmedSourceMs
+        } else {
+            (trimmedSourceMs / speed.coerceIn(0.25f, 4f)).toLong().coerceAtLeast(250L)
+        }
+
+    val timelineEndMs: Long
+        get() = timelineStartMs + effectiveDurationMs
+
+    companion object {
+        const val DEFAULT_VIDEO_TRACK_ID = "track_v1"
+        const val MAX_IMAGE_DURATION_MS = 30_000L
+    }
 }
 
 data class EditorTextOverlay(
     val id: String = UUID.randomUUID().toString(),
+    val trackId: String = DEFAULT_TEXT_TRACK_ID,
     val text: String,
     val startMs: Long = 0L,
     val endMs: Long = 3000L,
-    val normalizedY: Float = 0.78f, // 0.12 (top) .. 0.88 (bottom)
+    val normalizedY: Float = 0.78f, // 0.10 (top) .. 0.90 (bottom)
     val fontSizeSp: Float = 22f,
     val colorHex: Long = 0xFFFFFFFFL,
     val hasBackgroundPill: Boolean = true
-)
+) {
+    val durationMs: Long
+        get() = (endMs - startMs).coerceAtLeast(250L)
+
+    companion object {
+        const val DEFAULT_TEXT_TRACK_ID = "track_t1"
+    }
+}
 
 data class EditorAudioTrack(
     val id: String = UUID.randomUUID().toString(),
+    val trackId: String = DEFAULT_AUDIO_TRACK_ID,
     val sourceUriString: String,
     val cachePath: String,
     val displayName: String,
     val durationMs: Long,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = durationMs,
     val startOffsetMs: Long = 0L,
     val volume: Float = 0.85f,
-    val muted: Boolean = false
-)
+    val muted: Boolean = false,
+    val fadeInMs: Long = 0L,
+    val fadeOutMs: Long = 0L
+) {
+    val trimmedDurationMs: Long
+        get() = (trimEndMs - trimStartMs).coerceAtLeast(250L)
+
+    val timelineEndMs: Long
+        get() = startOffsetMs + trimmedDurationMs
+
+    companion object {
+        const val DEFAULT_AUDIO_TRACK_ID = "track_a1"
+    }
+}
 
 data class EditorProject(
     val id: String = UUID.randomUUID().toString(),
     val title: String = "Untitled Edit",
     val updatedAtMs: Long = System.currentTimeMillis(),
     val aspectRatio: AspectRatioPreset = AspectRatioPreset.ORIGINAL,
+    val tracks: List<EditorTrack> = defaultTracks(),
     val clips: List<EditorClip> = emptyList(),
     val textOverlays: List<EditorTextOverlay> = emptyList(),
     val audioTracks: List<EditorAudioTrack> = emptyList()
 ) {
+    val videoTracks: List<EditorTrack>
+        get() = tracks.filter { it.type == EditorTrackType.VIDEO }.sortedBy { it.orderIndex }
+
+    val audioTimelineTracks: List<EditorTrack>
+        get() = tracks.filter { it.type == EditorTrackType.AUDIO }.sortedBy { it.orderIndex }
+
+    val textTracks: List<EditorTrack>
+        get() = tracks.filter { it.type == EditorTrackType.TEXT }.sortedBy { it.orderIndex }
+
     val totalDurationMs: Long
-        get() = clips.sumOf { it.effectiveDurationMs }
+        get() {
+            val maxVideo = clips.maxOfOrNull { it.timelineEndMs } ?: 0L
+            val maxAudio = audioTracks.maxOfOrNull { it.timelineEndMs } ?: 0L
+            val maxText = textOverlays.maxOfOrNull { it.endMs } ?: 0L
+            return maxOf(maxVideo, maxAudio, maxText)
+        }
+
+    fun isTrackLocked(trackId: String): Boolean =
+        tracks.firstOrNull { it.id == trackId }?.locked == true
+
+    fun isTrackVisible(trackId: String): Boolean =
+        tracks.firstOrNull { it.id == trackId }?.visible != false
+
+    fun isTrackMuted(trackId: String): Boolean =
+        tracks.firstOrNull { it.id == trackId }?.muted == true
 
     fun clipRangeOnTimeline(clipId: String): Pair<Long, Long>? {
-        var cursor = 0L
-        for (clip in clips) {
-            val end = cursor + clip.effectiveDurationMs
-            if (clip.id == clipId) return cursor to end
-            cursor = end
-        }
-        return null
-    }
-
-    fun clipAtTimelineMs(timelineMs: Long): Pair<EditorClip, Long>? {
-        if (clips.isEmpty()) return null
-        var cursor = 0L
-        val maxTotal = totalDurationMs.coerceAtLeast(1L)
-        val clamped = timelineMs.coerceIn(0L, maxTotal)
-        for (clip in clips) {
-            val end = cursor + clip.effectiveDurationMs
-            if (clamped < end || clip.id == clips.last().id) {
-                val localOffset = (clamped - cursor).coerceIn(0L, clip.effectiveDurationMs)
-                val sourcePos = (clip.trimStartMs + (localOffset * clip.speed.coerceIn(0.25f, 4f)).toLong())
-                    .coerceIn(clip.trimStartMs, clip.trimEndMs)
-                return clip to sourcePos
-            }
-            cursor = end
-        }
-        val last = clips.last()
-        return last to last.trimEndMs
+        val clip = clips.firstOrNull { it.id == clipId } ?: return null
+        return clip.timelineStartMs to clip.timelineEndMs
     }
 
     /**
-     * Ensures clip fades, text overlay spans, and extra audio offsets stay valid
-     * whenever clips are trimmed, split, deleted, or sped up.
+     * Returns all visible video/image clips active at [timelineMs], ordered bottom-to-top
+     * (lowest track order first, highest overlay track last).
      */
-    fun clampTimingDependents(): EditorProject {
-        val total = totalDurationMs.coerceAtLeast(300L)
+    fun activeVisualClipsAt(timelineMs: Long): List<EditorClip> {
+        val trackOrder = videoTracks.associate { it.id to it.orderIndex }
+        return clips.filter { clip ->
+            isTrackVisible(clip.trackId) &&
+                timelineMs >= clip.timelineStartMs &&
+                timelineMs < clip.timelineEndMs
+        }.sortedBy { trackOrder[it.trackId] ?: 0 }
+    }
+
+    /**
+     * Returns the topmost visible video/image clip covering [timelineMs] (or at the final boundary)
+     * along with its local source playback timestamp.
+     */
+    fun clipAtTimelineMs(timelineMs: Long): Pair<EditorClip, Long>? {
+        if (clips.isEmpty()) return null
+        val maxTotal = totalDurationMs.coerceAtLeast(1L)
+        val clamped = timelineMs.coerceIn(0L, maxTotal)
+        val active = activeVisualClipsAt(clamped).lastOrNull()
+            ?: activeVisualClipsAt((clamped - 1L).coerceAtLeast(0L)).lastOrNull()
+            ?: return null
+        val localOffset = (clamped - active.timelineStartMs).coerceIn(0L, active.effectiveDurationMs)
+        val sourcePos = if (active.isImage) {
+            localOffset
+        } else {
+            (active.trimStartMs + (localOffset * active.speed.coerceIn(0.25f, 4f)).toLong())
+                .coerceIn(active.trimStartMs, active.trimEndMs)
+        }
+        return active to sourcePos
+    }
+
+    /**
+     * Collects snap anchor timestamps across all clips, audio clips, and text overlays (excluding [excludeId]).
+     */
+    fun snapTargets(excludeId: String? = null, playheadMs: Long? = null): List<Long> {
+        val targets = mutableSetOf(0L)
+        if (playheadMs != null) targets += playheadMs.coerceAtLeast(0L)
+        clips.filter { it.id != excludeId }.forEach { c ->
+            targets += c.timelineStartMs
+            targets += c.timelineEndMs
+        }
+        audioTracks.filter { it.id != excludeId }.forEach { a ->
+            targets += a.startOffsetMs
+            targets += a.timelineEndMs
+        }
+        textOverlays.filter { it.id != excludeId }.forEach { t ->
+            targets += t.startMs
+            targets += t.endMs
+        }
+        return targets.sorted()
+    }
+
+    /**
+     * Ensures track definitions exist for all clips/overlays/audio and keeps clip fades & trim bounds valid.
+     */
+    fun ensureTracksAndClamp(): EditorProject {
+        val ensured = tracks.toMutableList()
+        if (ensured.none { it.type == EditorTrackType.VIDEO }) {
+            ensured += EditorTrack(
+                id = EditorClip.DEFAULT_VIDEO_TRACK_ID,
+                type = EditorTrackType.VIDEO,
+                name = "V1",
+                orderIndex = 0
+            )
+        }
+        if (ensured.none { it.type == EditorTrackType.AUDIO }) {
+            ensured += EditorTrack(
+                id = EditorAudioTrack.DEFAULT_AUDIO_TRACK_ID,
+                type = EditorTrackType.AUDIO,
+                name = "A1",
+                orderIndex = 0
+            )
+        }
+        if (ensured.none { it.type == EditorTrackType.TEXT }) {
+            ensured += EditorTrack(
+                id = EditorTextOverlay.DEFAULT_TEXT_TRACK_ID,
+                type = EditorTrackType.TEXT,
+                name = "T1",
+                orderIndex = 0
+            )
+        }
+
+        val validVideoIds = ensured.filter { it.type == EditorTrackType.VIDEO }.map { it.id }.toSet()
+        val defaultVideoId = ensured.first { it.type == EditorTrackType.VIDEO }.id
+        val validAudioIds = ensured.filter { it.type == EditorTrackType.AUDIO }.map { it.id }.toSet()
+        val defaultAudioId = ensured.first { it.type == EditorTrackType.AUDIO }.id
+        val validTextIds = ensured.filter { it.type == EditorTrackType.TEXT }.map { it.id }.toSet()
+        val defaultTextId = ensured.first { it.type == EditorTrackType.TEXT }.id
+
         val clampedClips = clips.map { c ->
-            val maxFade = (c.effectiveDurationMs / 2L).coerceAtLeast(0L)
-            val fIn = c.fadeInMs.coerceIn(0L, maxFade)
-            val fOut = c.fadeOutMs.coerceIn(0L, maxFade)
-            if (fIn == c.fadeInMs && fOut == c.fadeOutMs) c else c.copy(fadeInMs = fIn, fadeOutMs = fOut)
+            val maxDur = if (c.isImage) EditorClip.MAX_IMAGE_DURATION_MS else c.sourceDurationMs.coerceAtLeast(250L)
+            val tStart = c.trimStartMs.coerceIn(0L, (maxDur - 250L).coerceAtLeast(0L))
+            val tEnd = c.trimEndMs.coerceIn(tStart + 250L, maxDur)
+            val safeTimelineStart = c.timelineStartMs.coerceAtLeast(0L)
+            val safeTrack = if (c.trackId in validVideoIds) c.trackId else defaultVideoId
+            val temp = c.copy(
+                trackId = safeTrack,
+                timelineStartMs = safeTimelineStart,
+                trimStartMs = tStart,
+                trimEndMs = tEnd
+            )
+            val maxFade = (temp.effectiveDurationMs / 2L).coerceAtLeast(0L)
+            temp.copy(
+                fadeInMs = temp.fadeInMs.coerceIn(0L, maxFade),
+                fadeOutMs = temp.fadeOutMs.coerceIn(0L, maxFade)
+            )
         }
-        val minSpan = 250L.coerceAtMost(total)
-        val clampedTexts = textOverlays.map { ov ->
-            val end = ov.endMs.coerceIn(minSpan, total)
-            val start = ov.startMs.coerceIn(0L, (end - minSpan).coerceAtLeast(0L))
-            if (start == ov.startMs && end == ov.endMs) ov else ov.copy(startMs = start, endMs = end)
-        }
+
         val clampedAudio = audioTracks.map { tr ->
-            val maxOff = (total - 200L).coerceAtLeast(0L)
-            val off = tr.startOffsetMs.coerceIn(0L, maxOff)
-            if (off == tr.startOffsetMs) tr else tr.copy(startOffsetMs = off)
+            val maxDur = tr.durationMs.coerceAtLeast(250L)
+            val tStart = tr.trimStartMs.coerceIn(0L, (maxDur - 250L).coerceAtLeast(0L))
+            val tEnd = tr.trimEndMs.coerceIn(tStart + 250L, maxDur)
+            val eff = (tEnd - tStart).coerceAtLeast(250L)
+            val maxFade = (eff / 2L).coerceAtLeast(0L)
+            val safeTrack = if (tr.trackId in validAudioIds) tr.trackId else defaultAudioId
+            tr.copy(
+                trackId = safeTrack,
+                trimStartMs = tStart,
+                trimEndMs = tEnd,
+                startOffsetMs = tr.startOffsetMs.coerceAtLeast(0L),
+                fadeInMs = tr.fadeInMs.coerceIn(0L, maxFade),
+                fadeOutMs = tr.fadeOutMs.coerceIn(0L, maxFade)
+            )
         }
+
+        val minSpan = 250L
+        val clampedTexts = textOverlays.map { ov ->
+            val start = ov.startMs.coerceAtLeast(0L)
+            val end = ov.endMs.coerceAtLeast(start + minSpan)
+            val safeTrack = if (ov.trackId in validTextIds) ov.trackId else defaultTextId
+            ov.copy(trackId = safeTrack, startMs = start, endMs = end)
+        }
+
         return copy(
+            tracks = ensured,
             clips = clampedClips,
             textOverlays = clampedTexts,
             audioTracks = clampedAudio
+        )
+    }
+
+    companion object {
+        fun defaultTracks(): List<EditorTrack> = listOf(
+            EditorTrack(
+                id = EditorClip.DEFAULT_VIDEO_TRACK_ID,
+                type = EditorTrackType.VIDEO,
+                name = "V1",
+                orderIndex = 0
+            ),
+            EditorTrack(
+                id = EditorAudioTrack.DEFAULT_AUDIO_TRACK_ID,
+                type = EditorTrackType.AUDIO,
+                name = "A1",
+                orderIndex = 0
+            ),
+            EditorTrack(
+                id = EditorTextOverlay.DEFAULT_TEXT_TRACK_ID,
+                type = EditorTrackType.TEXT,
+                name = "T1",
+                orderIndex = 0
+            )
         )
     }
 }
@@ -223,11 +414,13 @@ data class EditorUiState(
     val project: EditorProject? = null,
     val savedDrafts: List<EditorDraftSummary> = emptyList(),
     val activeClipId: String? = null,
+    val activeAudioClipId: String? = null,
     val activeTextId: String? = null,
     val activeTool: EditorToolTab = EditorToolTab.TRIM,
     val playheadMs: Long = 0L,
     val isPlaying: Boolean = false,
     val isPreviewMuted: Boolean = false,
+    val snapEnabled: Boolean = true,
     val timelineZoomPxPerSec: Float = 56f,
     val isLoadingMedia: Boolean = false,
     val hasUnsavedChanges: Boolean = false,
@@ -239,6 +432,9 @@ data class EditorUiState(
 ) {
     val activeClip: EditorClip?
         get() = project?.clips?.firstOrNull { it.id == activeClipId } ?: project?.clips?.firstOrNull()
+
+    val activeAudioClip: EditorAudioTrack?
+        get() = project?.audioTracks?.firstOrNull { it.id == activeAudioClipId }
 
     val activeText: EditorTextOverlay?
         get() = project?.textOverlays?.firstOrNull { it.id == activeTextId }

@@ -1,12 +1,14 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RenderEffect
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -14,6 +16,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +58,7 @@ import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -78,8 +82,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -91,6 +98,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -106,6 +114,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -126,6 +135,7 @@ import com.example.model.EditorExportSettings
 import com.example.model.EditorProject
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorToolTab
+import com.example.model.EditorTrackType
 import com.example.model.EditorUiState
 import com.example.ui.components.AmbientObsidianBackdrop
 import com.example.ui.components.EditorExportBottomSheet
@@ -135,7 +145,9 @@ import com.example.ui.components.KrypticTabHeader
 import com.example.ui.components.formatShortTime
 import com.example.ui.components.formatTimecode
 import com.example.ui.theme.KrypticMonoStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -161,19 +173,27 @@ fun EditorScreen(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSelectClip: (String) -> Unit,
+    onSelectAudioClip: (String?) -> Unit,
     onSelectText: (String?) -> Unit,
+    onClearSubSelection: () -> Unit,
     onSetActiveTool: (EditorToolTab) -> Unit,
+    onToggleSnap: () -> Unit,
     onSetPlayheadMs: (Long) -> Unit,
     @Suppress("UNUSED_PARAMETER") onStepPlayhead: (Long) -> Unit,
     onTogglePlaying: () -> Unit,
     onSetPlaying: (Boolean) -> Unit,
     onTogglePreviewMuted: () -> Unit,
     onSetZoom: (Float) -> Unit,
-    onTrimClip: (String, Long, Long) -> Unit,
+    onTrimClipByDelta: (String, Boolean, Long) -> Unit,
+    onResetClipTrim: (String) -> Unit,
     onTrimActive: (Long, Long) -> Unit,
+    onMoveVideoClip: (String, String, Long) -> Unit,
+    onSetImageDuration: (Long, Boolean) -> Unit,
     onSplit: () -> Unit,
     onDuplicate: () -> Unit,
+    onDuplicateClipById: (String) -> Unit,
     onDeleteClip: () -> Unit,
+    onDeleteClipById: (String) -> Unit,
     onMoveClip: (Int) -> Unit,
     onSetSpeed: (Float, Boolean) -> Unit,
     onSetFades: (Long, Long) -> Unit,
@@ -185,13 +205,27 @@ fun EditorScreen(
     onFlipV: () -> Unit,
     onSetOpacity: (Float) -> Unit,
     onAddText: (String) -> Unit,
+    onDuplicateText: (String) -> Unit,
     onUpdateText: (String, Boolean, (EditorTextOverlay) -> EditorTextOverlay) -> Unit,
+    onTrimTextByDelta: (String, Boolean, Long) -> Unit,
+    onMoveTextOverlay: (String, String, Long, Long?) -> Unit,
     onDeleteText: (String) -> Unit,
     onSetClipVolume: (Float) -> Unit,
     onToggleClipMute: () -> Unit,
+    onToggleClipMuteById: (String) -> Unit,
+    onTrimAudioClip: (String, Long, Long) -> Unit,
+    onTrimAudioClipByDelta: (String, Boolean, Long) -> Unit,
+    onResetAudioClipTrim: (String) -> Unit,
+    onMoveAudioClip: (String, String, Long) -> Unit,
+    onDuplicateAudioClip: (String) -> Unit,
     onUpdateAudioTrack: (String, Boolean, (EditorAudioTrack) -> EditorAudioTrack) -> Unit,
     onToggleAudioTrackMute: (String) -> Unit,
     onDeleteAudioTrack: (String) -> Unit,
+    onAddTrack: (EditorTrackType) -> Unit,
+    onRemoveTrack: (String) -> Unit,
+    onToggleTrackVisibility: (String) -> Unit,
+    onToggleTrackMute: (String) -> Unit,
+    onToggleTrackLock: (String) -> Unit,
     onOpenExportSheet: () -> Unit,
     onDismissExportSheet: () -> Unit,
     onUpdateExportSettings: ((EditorExportSettings) -> EditorExportSettings) -> Unit,
@@ -235,18 +269,50 @@ fun EditorScreen(
     }
 
     val context = LocalContext.current
-    val player = remember {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_OFF
-        }
-    }
-    val extraAudioPlayers = remember { mutableMapOf<String, ExoPlayer>() }
+    // One ExoPlayer per VIDEO track so overlapping tracks (e.g., V2 over V1) and timeline gaps scrub smoothly
+    val trackPlayers = remember { mutableStateMapOf<String, ExoPlayer>() }
+    val loadedClipKeyPerTrack = remember { mutableMapOf<String, String>() }
+    val lastAppliedSpeedPerTrack = remember { mutableMapOf<String, Float>() }
+    val lastSeekAtPerTrack = remember { mutableMapOf<String, Long>() }
+    val lastSeekTargetPerTrack = remember { mutableMapOf<String, Long>() }
+    val extraAudioPlayers = remember { mutableStateMapOf<String, ExoPlayer>() }
+    val lastSeekAtPerAudio = remember { mutableMapOf<String, Long>() }
+    val lastSeekTargetPerAudio = remember { mutableMapOf<String, Long>() }
 
     DisposableEffect(Unit) {
         onDispose {
-            player.release()
+            trackPlayers.values.forEach { runCatching { it.release() } }
+            trackPlayers.clear()
+            loadedClipKeyPerTrack.clear()
+            lastAppliedSpeedPerTrack.clear()
+            lastSeekAtPerTrack.clear()
+            lastSeekTargetPerTrack.clear()
             extraAudioPlayers.values.forEach { runCatching { it.release() } }
             extraAudioPlayers.clear()
+            lastSeekAtPerAudio.clear()
+            lastSeekTargetPerAudio.clear()
+        }
+    }
+
+    val videoTrackIdsKey = remember(project.videoTracks) {
+        project.videoTracks.joinToString(",") { it.id }
+    }
+    LaunchedEffect(videoTrackIdsKey) {
+        val currentIds = project.videoTracks.map { it.id }.toSet()
+        val staleIds = trackPlayers.keys - currentIds
+        staleIds.forEach { trackId ->
+            trackPlayers.remove(trackId)?.release()
+            loadedClipKeyPerTrack.remove(trackId)
+            lastAppliedSpeedPerTrack.remove(trackId)
+            lastSeekAtPerTrack.remove(trackId)
+            lastSeekTargetPerTrack.remove(trackId)
+        }
+        currentIds.forEach { trackId ->
+            if (!trackPlayers.containsKey(trackId)) {
+                trackPlayers[trackId] = ExoPlayer.Builder(context).build().apply {
+                    repeatMode = Player.REPEAT_MODE_OFF
+                }
+            }
         }
     }
 
@@ -258,6 +324,8 @@ fun EditorScreen(
         val stale = extraAudioPlayers.keys - currentIds
         stale.forEach { id ->
             extraAudioPlayers.remove(id)?.release()
+            lastSeekAtPerAudio.remove(id)
+            lastSeekTargetPerAudio.remove(id)
         }
         project.audioTracks.forEach { track ->
             if (!extraAudioPlayers.containsKey(track.id) && File(track.cachePath).exists()) {
@@ -270,161 +338,163 @@ fun EditorScreen(
         }
     }
 
-    var loadedPlaylistKey by remember { mutableStateOf<String?>(null) }
-    var lastAppliedSpeed by remember { mutableStateOf<Float?>(null) }
-
-    val currentPair = project.clipAtTimelineMs(uiState.playheadMs)
-    val previewClip = currentPair?.first ?: uiState.activeClip
-    val previewClipIndex = previewClip?.let { c -> project.clips.indexOfFirst { it.id == c.id } }?.coerceAtLeast(0) ?: 0
-    val previewSourceMs = currentPair?.second ?: previewClip?.trimStartMs ?: 0L
-
     val latestProject by rememberUpdatedState(project)
     val latestPlaying by rememberUpdatedState(uiState.isPlaying)
     val latestPlayhead by rememberUpdatedState(uiState.playheadMs)
     val latestPreviewMuted by rememberUpdatedState(uiState.isPreviewMuted)
 
-    val playlistKey = remember(project.clips) {
-        project.clips.joinToString(";") { "${it.id}:${it.cachePath}:${it.trimStartMs}:${it.trimEndMs}" }
-    }
-
-    LaunchedEffect(playlistKey) {
-        if (!latestPlaying && loadedPlaylistKey != null) {
-            delay(80L)
+    fun syncTrackPlayersAt(proj: EditorProject, atMs: Long, playing: Boolean, muted: Boolean) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val activeClips = if (atMs >= proj.totalDurationMs && proj.totalDurationMs > 0L) {
+            proj.activeVisualClipsAt((atMs - 1L).coerceAtLeast(0L))
+        } else {
+            proj.activeVisualClipsAt(atMs)
         }
-        if (loadedPlaylistKey != playlistKey) {
-            val items = project.clips.filter { File(it.cachePath).exists() }.map { clip ->
-                MediaItem.Builder()
-                    .setUri(Uri.fromFile(File(clip.cachePath)))
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(clip.trimStartMs.coerceAtLeast(0L))
-                            .setEndPositionMs(clip.trimEndMs.coerceAtLeast(clip.trimStartMs + 200L))
-                            .build()
-                    )
-                    .setMediaId(clip.id)
-                    .build()
+        val activeByTrack = activeClips.associateBy { it.trackId }
+
+        proj.videoTracks.forEach { track ->
+            val ep = trackPlayers[track.id] ?: return@forEach
+            val clip = activeByTrack[track.id]
+            if (clip == null || clip.isImage || !File(clip.cachePath).exists()) {
+                if (ep.playWhenReady) ep.playWhenReady = false
+                lastSeekAtPerTrack.remove(track.id)
+                return@forEach
             }
-            if (items.isNotEmpty()) {
-                loadedPlaylistKey = playlistKey
-                val clippedStart = previewClip?.let {
-                    (previewSourceMs - it.trimStartMs).coerceIn(0L, it.trimmedSourceMs)
-                } ?: 0L
-                val safeIdx = previewClipIndex.coerceIn(0, items.lastIndex)
-                player.setMediaItems(items, safeIdx, clippedStart)
-                player.prepare()
-                lastAppliedSpeed = null
+
+            val key = "${clip.id}:${clip.cachePath}"
+            val newlyLoaded = loadedClipKeyPerTrack[track.id] != key
+            if (newlyLoaded) {
+                loadedClipKeyPerTrack[track.id] = key
+                lastAppliedSpeedPerTrack.remove(track.id)
+                lastSeekAtPerTrack.remove(track.id)
+                lastSeekTargetPerTrack.remove(track.id)
+                ep.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(clip.cachePath))))
+                ep.prepare()
+            }
+
+            val spd = clip.speed.coerceIn(0.25f, 4f)
+            if (lastAppliedSpeedPerTrack[track.id] != spd) {
+                ep.setPlaybackSpeed(spd)
+                lastAppliedSpeedPerTrack[track.id] = spd
+            }
+
+            val localTimelineMs = (atMs - clip.timelineStartMs).coerceIn(0L, clip.effectiveDurationMs)
+            val targetSrcMs = (clip.trimStartMs + (localTimelineMs * spd).toLong())
+                .coerceIn(clip.trimStartMs, clip.trimEndMs)
+
+            val lastSeekAt = lastSeekAtPerTrack[track.id] ?: 0L
+            val lastTarget = lastSeekTargetPerTrack[track.id] ?: Long.MIN_VALUE
+            val shouldSeek = if (newlyLoaded || (playing && lastSeekAt == 0L)) {
+                true
+            } else if (playing) {
+                (nowElapsed - lastSeekAt > 650L) &&
+                    ep.playbackState == Player.STATE_READY &&
+                    abs(ep.currentPosition - targetSrcMs) > 260L
+            } else {
+                (abs(targetSrcMs - lastTarget) > 25L && nowElapsed - lastSeekAt > 80L) ||
+                    (nowElapsed - lastSeekAt > 180L && abs(ep.currentPosition - targetSrcMs) > 90L)
+            }
+            if (shouldSeek) {
+                ep.seekTo(targetSrcMs)
+                lastSeekAtPerTrack[track.id] = nowElapsed
+                lastSeekTargetPerTrack[track.id] = targetSrcMs
+            }
+
+            val fadeMult = computeFadeMultiplier(clip, localTimelineMs)
+            ep.volume = if (muted || track.muted || clip.muted || !clip.hasAudio) {
+                0f
+            } else {
+                (clip.volume.coerceIn(0f, 1.5f).coerceAtMost(1f) * fadeMult)
+            }
+            if (ep.playWhenReady != playing) {
+                ep.playWhenReady = playing
             }
         }
-    }
 
-    LaunchedEffect(previewClip?.id, previewClip?.speed, previewClip?.muted, previewClip?.volume, uiState.isPreviewMuted) {
-        val clip = previewClip ?: return@LaunchedEffect
-        val spd = clip.speed.coerceIn(0.25f, 4f)
-        if (lastAppliedSpeed != spd) {
-            player.setPlaybackSpeed(spd)
-            lastAppliedSpeed = spd
-        }
-        val localEffective = ((previewSourceMs - clip.trimStartMs).coerceAtLeast(0L) / spd).toLong()
-        val fadeMult = computeFadeMultiplier(clip, localEffective)
-        player.volume = if (uiState.isPreviewMuted || clip.muted || !clip.hasAudio) 0f
-        else (clip.volume.coerceIn(0f, 1f) * fadeMult)
-    }
-
-    LaunchedEffect(uiState.isPlaying) {
-        player.playWhenReady = uiState.isPlaying
-        if (!uiState.isPlaying) {
-            extraAudioPlayers.values.forEach { it.playWhenReady = false }
-        }
-    }
-
-    LaunchedEffect(uiState.playheadMs, uiState.isPlaying, loadedPlaylistKey) {
-        if (!uiState.isPlaying && previewClip != null) {
-            val targetIdx = previewClipIndex.coerceIn(0, (player.mediaItemCount - 1).coerceAtLeast(0))
-            val targetClippedPos = (previewSourceMs - previewClip.trimStartMs).coerceIn(0L, previewClip.trimmedSourceMs)
-            val drift = abs(player.currentPosition - targetClippedPos)
-            if (player.currentMediaItemIndex != targetIdx || drift > 75L) {
-                if (player.mediaItemCount > targetIdx) {
-                    player.seekTo(targetIdx, targetClippedPos)
+        proj.audioTracks.forEach { audio ->
+            val ap = extraAudioPlayers[audio.id] ?: return@forEach
+            val inRange = playing && atMs >= audio.startOffsetMs && atMs < audio.timelineEndMs
+            if (inRange && !proj.isTrackMuted(audio.trackId) && !audio.muted && !muted && audio.volume > 0.001f) {
+                val localPos = (atMs - audio.startOffsetMs).coerceIn(0L, audio.trimmedDurationMs)
+                val targetSrc = (audio.trimStartMs + localPos).coerceIn(audio.trimStartMs, audio.trimEndMs)
+                val lastSeekAt = lastSeekAtPerAudio[audio.id] ?: 0L
+                val driftSeek = (nowElapsed - lastSeekAt > 650L) &&
+                    ap.playbackState == Player.STATE_READY &&
+                    abs(ap.currentPosition - targetSrc) > 260L
+                if (lastSeekAt == 0L || driftSeek) {
+                    ap.seekTo(targetSrc)
+                    lastSeekAtPerAudio[audio.id] = nowElapsed
+                    lastSeekTargetPerAudio[audio.id] = targetSrc
                 }
-            }
-            project.audioTracks.forEach { tr ->
-                extraAudioPlayers[tr.id]?.let { ap ->
-                    val trackPos = (uiState.playheadMs - tr.startOffsetMs).coerceIn(0L, tr.durationMs)
-                    if (abs(ap.currentPosition - trackPos) > 120L) {
-                        ap.seekTo(trackPos)
+                val fadeMult = computeAudioFadeMultiplier(audio, localPos)
+                ap.volume = (audio.volume.coerceIn(0f, 1f) * fadeMult)
+                if (!ap.playWhenReady) ap.playWhenReady = true
+            } else {
+                if (ap.playWhenReady) ap.playWhenReady = false
+                if (!playing && atMs in audio.startOffsetMs..audio.timelineEndMs) {
+                    val localPos = (atMs - audio.startOffsetMs).coerceIn(0L, audio.trimmedDurationMs)
+                    val targetSrc = (audio.trimStartMs + localPos).coerceIn(audio.trimStartMs, audio.trimEndMs)
+                    val lastSeekAt = lastSeekAtPerAudio[audio.id] ?: 0L
+                    val lastTarget = lastSeekTargetPerAudio[audio.id] ?: Long.MIN_VALUE
+                    if ((abs(targetSrc - lastTarget) > 35L && nowElapsed - lastSeekAt > 90L) ||
+                        (nowElapsed - lastSeekAt > 200L && abs(ap.currentPosition - targetSrc) > 120L)
+                    ) {
+                        ap.seekTo(targetSrc)
+                        lastSeekAtPerAudio[audio.id] = nowElapsed
+                        lastSeekTargetPerAudio[audio.id] = targetSrc
                     }
+                } else {
+                    lastSeekAtPerAudio.remove(audio.id)
                 }
             }
         }
     }
 
-    LaunchedEffect(uiState.isPlaying) {
-        if (!uiState.isPlaying) return@LaunchedEffect
-
-        val startProj = latestProject
-        val startPair = startProj.clipAtTimelineMs(latestPlayhead)
-        if (startPair != null) {
-            val (sClip, sSrcPos) = startPair
-            val sIdx = startProj.clips.indexOfFirst { it.id == sClip.id }.coerceAtLeast(0)
-            val sClippedPos = (sSrcPos - sClip.trimStartMs).coerceIn(0L, sClip.trimmedSourceMs)
-            if (player.mediaItemCount > sIdx &&
-                (player.currentMediaItemIndex != sIdx || abs(player.currentPosition - sClippedPos) > 120L)
-            ) {
-                player.seekTo(sIdx, sClippedPos)
-            }
+    // Idle scrub synchronization
+    LaunchedEffect(uiState.playheadMs, uiState.isPlaying, project, uiState.isPreviewMuted, videoTrackIdsKey) {
+        if (!uiState.isPlaying) {
+            syncTrackPlayersAt(project, uiState.playheadMs, playing = false, muted = uiState.isPreviewMuted)
         }
-        player.playWhenReady = true
+    }
+
+    // Real-time master timeline clock for multi-track video + image + audio + gaps playback
+    LaunchedEffect(uiState.isPlaying) {
+        if (!uiState.isPlaying) {
+            trackPlayers.values.forEach { it.playWhenReady = false }
+            extraAudioPlayers.values.forEach { it.playWhenReady = false }
+            lastSeekAtPerTrack.clear()
+            lastSeekAtPerAudio.clear()
+            return@LaunchedEffect
+        }
+
+        var cursorMs = latestPlayhead
+        var lastTickNs = System.nanoTime()
+        syncTrackPlayersAt(latestProject, cursorMs, playing = true, muted = latestPreviewMuted)
 
         while (latestPlaying) {
+            delay(20L)
+            val nowNs = System.nanoTime()
+            val dtMs = ((nowNs - lastTickNs) / 1_000_000L).coerceIn(1L, 80L)
+            lastTickNs = nowNs
+
             val proj = latestProject
-            if (proj.clips.isEmpty()) {
+            val total = proj.totalDurationMs
+            if (total <= 0L) {
                 onSetPlaying(false)
                 break
             }
 
-            if (player.playbackState == Player.STATE_ENDED) {
-                onSetPlayheadMs(proj.totalDurationMs)
+            cursorMs = (cursorMs + dtMs).coerceAtMost(total)
+            onSetPlayheadMs(cursorMs)
+
+            if (cursorMs >= total) {
                 onSetPlaying(false)
-                player.playWhenReady = false
+                trackPlayers.values.forEach { it.playWhenReady = false }
                 extraAudioPlayers.values.forEach { it.playWhenReady = false }
                 break
             }
 
-            val idx = player.currentMediaItemIndex.coerceIn(0, proj.clips.lastIndex)
-            val active = proj.clips[idx]
-            val spd = active.speed.coerceIn(0.25f, 4f)
-            if (lastAppliedSpeed != spd) {
-                player.setPlaybackSpeed(spd)
-                lastAppliedSpeed = spd
-            }
-
-            val range = proj.clipRangeOnTimeline(active.id) ?: break
-            val clippedPos = player.currentPosition.coerceIn(0L, active.trimmedSourceMs)
-            val localEffective = (clippedPos / spd).toLong().coerceIn(0L, active.effectiveDurationMs)
-            val unifiedMs = (range.first + localEffective).coerceIn(0L, proj.totalDurationMs)
-
-            val fadeMult = computeFadeMultiplier(active, localEffective)
-            player.volume = if (latestPreviewMuted || active.muted || !active.hasAudio) 0f
-            else (active.volume.coerceIn(0f, 1f) * fadeMult)
-
-            onSetPlayheadMs(unifiedMs)
-
-            proj.audioTracks.forEach { track ->
-                val ap = extraAudioPlayers[track.id] ?: return@forEach
-                val inTrack = unifiedMs >= track.startOffsetMs && unifiedMs < (track.startOffsetMs + track.durationMs)
-                if (inTrack && !track.muted && !latestPreviewMuted && track.volume > 0.001f) {
-                    val desiredPos = (unifiedMs - track.startOffsetMs).coerceIn(0L, track.durationMs)
-                    if (abs(ap.currentPosition - desiredPos) > 180L) {
-                        ap.seekTo(desiredPos)
-                    }
-                    ap.volume = track.volume.coerceIn(0f, 1f)
-                    if (!ap.playWhenReady) ap.playWhenReady = true
-                } else if (ap.playWhenReady) {
-                    ap.playWhenReady = false
-                }
-            }
-
-            delay(33L)
+            syncTrackPlayersAt(proj, cursorMs, playing = true, muted = latestPreviewMuted)
         }
     }
 
@@ -432,8 +502,8 @@ fun EditorScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 6.dp),
+                .height(48.dp)
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
@@ -450,18 +520,18 @@ fun EditorScreen(
                 modifier = Modifier
                     .weight(1f)
                     .clickable { showRenameDialog = true }
-                    .padding(horizontal = 6.dp)
+                    .padding(horizontal = 4.dp)
             ) {
                 Text(
                     text = project.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${project.aspectRatio.label} · ${formatShortTime(project.totalDurationMs)}${if (uiState.hasUnsavedChanges) " · Unsaved" else ""}",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "${project.aspectRatio.label} · ${formatShortTime(project.totalDurationMs)} · ${project.tracks.size} tracks${if (uiState.hasUnsavedChanges) " · Unsaved" else ""}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -471,18 +541,19 @@ fun EditorScreen(
             Button(
                 onClick = onOpenExportSheet,
                 shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 modifier = Modifier
                     .height(48.dp)
+                    .padding(vertical = 6.dp)
                     .testTag("editor_export_button")
             ) {
-                Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Export", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Export", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
             }
 
             Box {
@@ -511,10 +582,18 @@ fun EditorScreen(
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                        text = { Text("Add video clips") },
+                        text = { Text("Add video or photo clips") },
                         onClick = {
                             showOverflowMenu = false
                             onPickClips()
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
+                        text = { Text("Import audio file") },
+                        onClick = {
+                            showOverflowMenu = false
+                            onPickAudioTrack()
                         }
                     )
                     DropdownMenuItem(
@@ -551,12 +630,11 @@ fun EditorScreen(
     val previewStage: @Composable (Modifier) -> Unit = { stageMod ->
         EditorPreviewStage(
             project = project,
-            previewClip = previewClip,
-            previewSourceMs = previewSourceMs,
             playheadMs = uiState.playheadMs,
+            activeClipFallback = uiState.activeClip,
             activeTextId = uiState.activeTextId,
             isLoadingMedia = uiState.isLoadingMedia,
-            player = player,
+            trackPlayers = trackPlayers,
             onSelectText = onSelectText,
             onUpdateText = onUpdateText,
             onCommitContinuousEdit = onCommitContinuousEdit,
@@ -566,40 +644,69 @@ fun EditorScreen(
 
     val controlBar: @Composable () -> Unit = {
         MergedControlBar(
-            clipCount = project.clips.size,
             playheadMs = uiState.playheadMs,
+            totalDurationMs = project.totalDurationMs,
             isPlaying = uiState.isPlaying,
             isPreviewMuted = uiState.isPreviewMuted,
+            snapEnabled = uiState.snapEnabled,
             canUndo = uiState.canUndo,
             canRedo = uiState.canRedo,
             onUndo = onUndo,
             onRedo = onRedo,
             onTogglePlaying = onTogglePlaying,
+            onToggleSnap = onToggleSnap,
             onTogglePreviewMuted = onTogglePreviewMuted,
-            onAddClipClick = onPickClips
+            onPickClips = onPickClips,
+            onPickAudioTrack = onPickAudioTrack,
+            onAddTextQuick = {
+                onAddText("Title")
+            },
+            onAddTrack = onAddTrack
         )
     }
 
-    val timelinePane: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { maxH ->
+    val timelinePane: @Composable (Dp) -> Unit = { maxH ->
         EditorTimeline(
             project = project,
             activeClipId = uiState.activeClip?.id,
+            activeAudioClipId = uiState.activeAudioClip?.id,
             activeTextId = uiState.activeTextId,
             playheadMs = uiState.playheadMs,
             zoomPxPerSec = uiState.timelineZoomPxPerSec,
+            snapEnabled = uiState.snapEnabled,
             isPlaying = uiState.isPlaying,
             filmstrips = filmstrips,
             waveforms = waveforms,
             maxTracksHeight = maxH,
             onSeek = onSetPlayheadMs,
             onSelectClip = onSelectClip,
+            onSelectAudioClip = { onSelectAudioClip(it) },
             onSelectText = { onSelectText(it) },
-            onTrimClip = onTrimClip,
-            onTrimCommit = onCommitContinuousEdit,
-            onMoveAudioOffset = { trackId, offsetMs ->
-                onUpdateAudioTrack(trackId, false) { it.copy(startOffsetMs = offsetMs) }
-            },
-            onAudioOffsetCommit = onCommitContinuousEdit,
+            onClearSubSelection = onClearSubSelection,
+            onTrimClipByDelta = onTrimClipByDelta,
+            onResetClipTrim = onResetClipTrim,
+            onSplitAtPlayhead = onSplit,
+            onDuplicateClip = onDuplicateClipById,
+            onToggleClipMute = onToggleClipMuteById,
+            onDeleteClip = onDeleteClipById,
+            onMoveVideoClip = onMoveVideoClip,
+            onTrimAudioClipByDelta = onTrimAudioClipByDelta,
+            onResetAudioClipTrim = onResetAudioClipTrim,
+            onDuplicateAudioClip = onDuplicateAudioClip,
+            onToggleAudioTrackMute = onToggleAudioTrackMute,
+            onDeleteAudioTrack = onDeleteAudioTrack,
+            onMoveAudioClip = onMoveAudioClip,
+            onTrimTextByDelta = onTrimTextByDelta,
+            onUpdateText = onUpdateText,
+            onDuplicateText = onDuplicateText,
+            onDeleteText = onDeleteText,
+            onMoveTextOverlay = onMoveTextOverlay,
+            onCommitContinuousEdit = onCommitContinuousEdit,
+            onAddTrack = onAddTrack,
+            onRemoveTrack = onRemoveTrack,
+            onToggleTrackVisibility = onToggleTrackVisibility,
+            onToggleTrackMute = onToggleTrackMute,
+            onToggleTrackLock = onToggleTrackLock,
             onZoomChange = onSetZoom
         )
     }
@@ -609,13 +716,16 @@ fun EditorScreen(
             tool = uiState.activeTool,
             project = project,
             activeClip = uiState.activeClip,
+            activeAudioClip = uiState.activeAudioClip,
             activeText = uiState.activeText,
+            onClearSubSelection = onClearSubSelection,
             onCommitContinuousEdit = onCommitContinuousEdit,
             onSplit = onSplit,
             onDuplicate = onDuplicate,
             onDeleteClip = onDeleteClip,
             onMoveClip = onMoveClip,
             onTrimActive = onTrimActive,
+            onSetImageDuration = onSetImageDuration,
             onSetSpeed = onSetSpeed,
             onSetFades = onSetFades,
             onApplyPreset = onApplyPreset,
@@ -627,11 +737,15 @@ fun EditorScreen(
             onSetOpacity = onSetOpacity,
             onSelectText = onSelectText,
             onAddText = onAddText,
+            onDuplicateText = onDuplicateText,
             onUpdateText = onUpdateText,
             onDeleteText = onDeleteText,
             onSetClipVolume = onSetClipVolume,
             onToggleClipMute = onToggleClipMute,
             onPickAudioTrack = onPickAudioTrack,
+            onSelectAudioClip = onSelectAudioClip,
+            onTrimAudioClip = onTrimAudioClip,
+            onDuplicateAudioClip = onDuplicateAudioClip,
             onUpdateAudioTrack = onUpdateAudioTrack,
             onToggleAudioTrackMute = onToggleAudioTrackMute,
             onDeleteAudioTrack = onDeleteAudioTrack,
@@ -639,21 +753,26 @@ fun EditorScreen(
         )
     }
 
+    val showBottomToolRail = uiState.activeAudioClip == null && uiState.activeText == null
     val bottomRail: @Composable () -> Unit = {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(60.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            EditorToolRailItem(EditorToolTab.TRIM, Icons.Rounded.ContentCut, uiState.activeTool == EditorToolTab.TRIM) { onSetActiveTool(EditorToolTab.TRIM) }
-            EditorToolRailItem(EditorToolTab.SPEED, Icons.Rounded.Speed, uiState.activeTool == EditorToolTab.SPEED) { onSetActiveTool(EditorToolTab.SPEED) }
-            EditorToolRailItem(EditorToolTab.COLOR, Icons.Rounded.Palette, uiState.activeTool == EditorToolTab.COLOR) { onSetActiveTool(EditorToolTab.COLOR) }
-            EditorToolRailItem(EditorToolTab.TRANSFORM, Icons.Rounded.AspectRatio, uiState.activeTool == EditorToolTab.TRANSFORM) { onSetActiveTool(EditorToolTab.TRANSFORM) }
-            EditorToolRailItem(EditorToolTab.TEXT, Icons.Rounded.Title, uiState.activeTool == EditorToolTab.TEXT) { onSetActiveTool(EditorToolTab.TEXT) }
-            EditorToolRailItem(EditorToolTab.AUDIO, Icons.Rounded.GraphicEq, uiState.activeTool == EditorToolTab.AUDIO) { onSetActiveTool(EditorToolTab.AUDIO) }
+        if (showBottomToolRail) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                EditorToolRailItem(EditorToolTab.TRIM, Icons.Rounded.ContentCut, uiState.activeTool == EditorToolTab.TRIM) { onSetActiveTool(EditorToolTab.TRIM) }
+                if (uiState.activeClip?.isImage != true) {
+                    EditorToolRailItem(EditorToolTab.SPEED, Icons.Rounded.Speed, uiState.activeTool == EditorToolTab.SPEED) { onSetActiveTool(EditorToolTab.SPEED) }
+                }
+                EditorToolRailItem(EditorToolTab.COLOR, Icons.Rounded.Palette, uiState.activeTool == EditorToolTab.COLOR) { onSetActiveTool(EditorToolTab.COLOR) }
+                EditorToolRailItem(EditorToolTab.TRANSFORM, Icons.Rounded.AspectRatio, uiState.activeTool == EditorToolTab.TRANSFORM) { onSetActiveTool(EditorToolTab.TRANSFORM) }
+                EditorToolRailItem(EditorToolTab.TEXT, Icons.Rounded.Title, uiState.activeTool == EditorToolTab.TEXT) { onSetActiveTool(EditorToolTab.TEXT) }
+                EditorToolRailItem(EditorToolTab.AUDIO, Icons.Rounded.GraphicEq, uiState.activeTool == EditorToolTab.AUDIO) { onSetActiveTool(EditorToolTab.AUDIO) }
+            }
         }
     }
 
@@ -664,7 +783,6 @@ fun EditorScreen(
     ) {
         val isLandscape = maxWidth >= 560.dp && maxHeight < maxWidth
         if (isLandscape) {
-            // Side-by-side landscape layout so preview never shrinks below usable height
             Column(modifier = Modifier.fillMaxSize()) {
                 topBarContent()
                 Row(
@@ -674,7 +792,7 @@ fun EditorScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .weight(0.46f)
+                            .weight(0.45f)
                             .fillMaxHeight()
                     ) {
                         previewStage(
@@ -686,29 +804,32 @@ fun EditorScreen(
                     }
                     Column(
                         modifier = Modifier
-                            .weight(0.54f)
+                            .weight(0.55f)
                             .fillMaxHeight()
                             .verticalScroll(rememberScrollState())
                     ) {
-                        timelinePane(140.dp)
+                        timelinePane(180.dp)
                         toolDockPane(Modifier.fillMaxWidth())
                     }
                 }
                 bottomRail()
             }
         } else {
-            val previewMinHeight = if (maxHeight >= 660.dp) 220.dp else 160.dp
-            val timelineMaxH = if (maxHeight >= 720.dp) 154.dp else 132.dp
+            // Portrait phone layout: timeline is the primary workspace, compact controls & clean preview
+            val previewTargetHeight = (maxHeight * 0.31f).coerceIn(160.dp, 260.dp)
+            val timelineMaxH = (maxHeight * 0.46f).coerceIn(160.dp, 340.dp)
             Column(modifier = Modifier.fillMaxSize()) {
                 topBarContent()
                 previewStage(
                     Modifier
                         .fillMaxWidth()
-                        .weight(1f)
-                        .heightIn(min = previewMinHeight)
+                        .weight(1f, fill = false)
+                        .heightIn(min = 156.dp, max = previewTargetHeight)
                 )
                 controlBar()
-                timelinePane(timelineMaxH)
+                Box(modifier = Modifier.weight(1f, fill = true)) {
+                    timelinePane(timelineMaxH)
+                }
                 toolDockPane(Modifier.fillMaxWidth())
                 bottomRail()
             }
@@ -817,22 +938,29 @@ fun EditorScreen(
 
 @Composable
 private fun MergedControlBar(
-    clipCount: Int,
     playheadMs: Long,
+    totalDurationMs: Long,
     isPlaying: Boolean,
     isPreviewMuted: Boolean,
+    snapEnabled: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onTogglePlaying: () -> Unit,
+    onToggleSnap: () -> Unit,
     onTogglePreviewMuted: () -> Unit,
-    onAddClipClick: () -> Unit
+    onPickClips: () -> Unit,
+    onPickAudioTrack: () -> Unit,
+    onAddTextQuick: () -> Unit,
+    onAddTrack: (EditorTrackType) -> Unit
 ) {
+    var addMenuOpen by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .height(48.dp)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -843,6 +971,7 @@ private fun MergedControlBar(
                 Icon(
                     Icons.AutoMirrored.Rounded.Undo,
                     contentDescription = "Undo",
+                    modifier = Modifier.size(20.dp),
                     tint = if (canUndo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
                 )
             }
@@ -850,6 +979,7 @@ private fun MergedControlBar(
                 Icon(
                     Icons.AutoMirrored.Rounded.Redo,
                     contentDescription = "Redo",
+                    modifier = Modifier.size(20.dp),
                     tint = if (canRedo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
                 )
             }
@@ -857,58 +987,144 @@ private fun MergedControlBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = formatTimecode(playheadMs),
                 style = KrypticMonoStyle.copy(fontSize = 11.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurface
             )
             IconButton(onClick = onTogglePlaying, modifier = Modifier.testTag("editor_play_pause")) {
                 Surface(
                     color = MaterialTheme.colorScheme.primary,
                     shape = CircleShape,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
                             tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
             }
             Text(
-                text = "$clipCount clip${if (clipCount == 1) "" else "s"}",
-                style = MaterialTheme.typography.labelSmall,
+                text = formatShortTime(totalDurationMs),
+                style = KrypticMonoStyle.copy(fontSize = 10.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // Optional Snap toggle with >= 48dp accessible hit box
+            Box(
+                modifier = Modifier
+                    .height(48.dp)
+                    .clickable(onClick = onToggleSnap)
+                    .padding(horizontal = 4.dp)
+                    .testTag("editor_snap_toggle"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = if (snapEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.border(
+                        width = 1.dp,
+                        color = if (snapEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        shape = RoundedCornerShape(999.dp)
+                    )
+                ) {
+                    Text(
+                        text = if (snapEnabled) "Snap" else "Free",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (snapEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
             IconButton(onClick = onTogglePreviewMuted, modifier = Modifier.testTag("editor_preview_mute")) {
                 Icon(
                     imageVector = if (isPreviewMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                     contentDescription = "Toggle preview mute",
+                    modifier = Modifier.size(19.dp),
                     tint = if (isPreviewMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onAddClipClick, modifier = Modifier.testTag("timeline_add_clip")) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                    shape = CircleShape,
-                    modifier = Modifier.size(30.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Add video clip",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
+
+            Box {
+                IconButton(onClick = { addMenuOpen = true }, modifier = Modifier.testTag("timeline_add_clip")) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Add media or track",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
+                }
+                DropdownMenu(
+                    expanded = addMenuOpen,
+                    onDismissRequest = { addMenuOpen = false }
+                ) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.MovieCreation, contentDescription = null) },
+                        text = { Text("Add video or photo") },
+                        onClick = {
+                            addMenuOpen = false
+                            onPickClips()
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
+                        text = { Text("Import audio file") },
+                        onClick = {
+                            addMenuOpen = false
+                            onPickAudioTrack()
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Title, contentDescription = null) },
+                        text = { Text("Add text overlay") },
+                        onClick = {
+                            addMenuOpen = false
+                            onAddTextQuick()
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                        text = { Text("New Video track") },
+                        onClick = {
+                            addMenuOpen = false
+                            onAddTrack(EditorTrackType.VIDEO)
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
+                        text = { Text("New Audio track") },
+                        onClick = {
+                            addMenuOpen = false
+                            onAddTrack(EditorTrackType.AUDIO)
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Title, contentDescription = null) },
+                        text = { Text("New Text track") },
+                        onClick = {
+                            addMenuOpen = false
+                            onAddTrack(EditorTrackType.TEXT)
+                        }
+                    )
                 }
             }
         }
@@ -918,12 +1134,11 @@ private fun MergedControlBar(
 @Composable
 private fun EditorPreviewStage(
     project: EditorProject,
-    previewClip: EditorClip?,
-    previewSourceMs: Long,
     playheadMs: Long,
+    activeClipFallback: EditorClip?,
     activeTextId: String?,
     isLoadingMedia: Boolean,
-    player: ExoPlayer,
+    trackPlayers: Map<String, ExoPlayer>,
     onSelectText: (String?) -> Unit,
     onUpdateText: (String, Boolean, (EditorTextOverlay) -> EditorTextOverlay) -> Unit,
     onCommitContinuousEdit: () -> Unit,
@@ -932,11 +1147,19 @@ private fun EditorPreviewStage(
     Box(
         modifier = modifier
             .background(Color.Black)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
+        val activeVisuals = remember(project, playheadMs) {
+            if (playheadMs >= project.totalDurationMs && project.totalDurationMs > 0L) {
+                project.activeVisualClipsAt((playheadMs - 1L).coerceAtLeast(0L))
+            } else {
+                project.activeVisualClipsAt(playheadMs)
+            }
+        }
+        val ratioSourceClip = activeVisuals.lastOrNull() ?: activeClipFallback ?: project.clips.firstOrNull()
         val previewRatio = project.aspectRatio.ratio ?: run {
-            val c = previewClip
+            val c = ratioSourceClip
             if (c != null && c.height > 0) {
                 val rot = c.rotationDeg % 180 != 0
                 val w = if (rot) c.height else c.width
@@ -944,107 +1167,163 @@ private fun EditorPreviewStage(
                 (w.toFloat() / h.coerceAtLeast(1).toFloat()).coerceIn(0.45f, 2.2f)
             } else 9f / 16f
         }
-        val grade = previewClip?.colorGrade ?: EditorColorGrade()
-        val rotZ = (previewClip?.rotationDeg ?: 0).toFloat()
-        val isQuarterTurn = (previewClip?.rotationDeg ?: 0) % 180 != 0
-        val sX = if (previewClip?.flipH == true) -1f else 1f
-        val sY = if (previewClip?.flipV == true) -1f else 1f
-        val localEffectiveMs = previewClip?.let { c ->
-            ((previewSourceMs - c.trimStartMs).coerceAtLeast(0L) / c.speed.coerceIn(0.25f, 4f)).toLong()
-        } ?: 0L
-        val fadeMult = previewClip?.let { computeFadeMultiplier(it, localEffectiveMs) } ?: 1f
-        val alphaVal = ((previewClip?.opacity ?: 1f).coerceIn(0.15f, 1f) * fadeMult).coerceIn(0f, 1f)
 
         var stageSize by remember { mutableStateOf(IntSize.Zero) }
         var isDraggingText by remember { mutableStateOf(false) }
         var showSnapCenterGuide by remember { mutableStateOf(false) }
         val density = LocalDensity.current
-
-        // Compute uniform rotation scale so 90°/270° rotated clips fit the stage identically to FFmpeg export
-        val rotScale = remember(stageSize, previewClip?.width, previewClip?.height, isQuarterTurn) {
-            if (!isQuarterTurn || previewClip == null || stageSize.width <= 0 || stageSize.height <= 0) {
-                1f
-            } else {
-                val sw = stageSize.width.toFloat()
-                val sh = stageSize.height.toFloat()
-                val srcRatio = previewClip.width.coerceAtLeast(1).toFloat() / previewClip.height.coerceAtLeast(1).toFloat()
-                val rotRatio = previewClip.height.coerceAtLeast(1).toFloat() / previewClip.width.coerceAtLeast(1).toFloat()
-                val rawFitW = if (sw / sh > srcRatio) sh * srcRatio else sw
-                val targetW = if (sw / sh > rotRatio) sh * rotRatio else sw
-                val targetH = targetW / rotRatio.coerceAtLeast(0.01f)
-                if (rawFitW > 0f) (targetH / rawFitW).coerceIn(0.25f, 4f) else 1f
-            }
-        }
-
-        // Cache Android 10/11 hardware-layer Paint across playback ticks when grade hasn't changed
-        var lastGradeCache by remember { mutableStateOf<EditorColorGrade?>(null) }
-        var cachedLayerPaint by remember { mutableStateOf<Paint?>(null) }
         val primaryColor = MaterialTheme.colorScheme.primary
+        val activeByTrackId = remember(activeVisuals) { activeVisuals.associateBy { it.trackId } }
 
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .aspectRatio(previewRatio, matchHeightConstraintsFirst = previewRatio <= 1.25f)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(Color.Black)
                 .onSizeChanged { stageSize = it }
         ) {
-            // Outer Box applies screen-space flip AFTER inner AndroidView applies rotationZ, matching FFmpeg filter order
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = sX
-                        scaleY = sY
-                        alpha = alphaVal
+            // Render visible VIDEO tracks bottom-to-top so V2 overlays cleanly over V1, while gaps show black canvas
+            project.videoTracks.forEach { track ->
+                key(track.id) {
+                    val clip = activeByTrackId[track.id]
+                    val ep = trackPlayers[track.id]
+
+                    val grade = clip?.colorGrade ?: EditorColorGrade()
+                    val rotZ = (clip?.rotationDeg ?: 0).toFloat()
+                    val isQuarterTurn = (clip?.rotationDeg ?: 0) % 180 != 0
+                    val sX = if (clip?.flipH == true) -1f else 1f
+                    val sY = if (clip?.flipV == true) -1f else 1f
+                    val localEffMs = if (clip != null) {
+                        (playheadMs - clip.timelineStartMs).coerceIn(0L, clip.effectiveDurationMs)
+                    } else 0L
+                    val fadeMult = clip?.let { computeFadeMultiplier(it, localEffMs) } ?: 1f
+                    val alphaVal = if (clip != null && track.visible) {
+                        (clip.opacity.coerceIn(0.15f, 1f) * fadeMult).coerceIn(0f, 1f)
+                    } else 0f
+
+                    val rotScale = remember(stageSize, clip?.width, clip?.height, isQuarterTurn) {
+                        if (!isQuarterTurn || clip == null || stageSize.width <= 0 || stageSize.height <= 0) {
+                            1f
+                        } else {
+                            val sw = stageSize.width.toFloat()
+                            val sh = stageSize.height.toFloat()
+                            val srcRatio = clip.width.coerceAtLeast(1).toFloat() / clip.height.coerceAtLeast(1).toFloat()
+                            val rotRatio = clip.height.coerceAtLeast(1).toFloat() / clip.width.coerceAtLeast(1).toFloat()
+                            val rawFitW = if (sw / sh > srcRatio) sh * srcRatio else sw
+                            val targetW = if (sw / sh > rotRatio) sh * rotRatio else sw
+                            val targetH = targetW / rotRatio.coerceAtLeast(0.01f)
+                            if (rawFitW > 0f) (targetH / rawFitW).coerceIn(0.25f, 4f) else 1f
+                        }
                     }
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        (LayoutInflater.from(ctx).inflate(R.layout.editor_player_view, null, false) as PlayerView).apply {
-                            this.player = player
+
+                    // Keep PlayerView mounted for each track and fade alpha cleanly during gaps or image clips
+                    if (ep != null) {
+                        var lastGradeCache by remember { mutableStateOf<EditorColorGrade?>(null) }
+                        var cachedLayerPaint by remember { mutableStateOf<Paint?>(null) }
+                        val showVideoView = clip != null && !clip.isImage && track.visible
+                        val videoAlpha = if (showVideoView) alphaVal else 0f
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = sX
+                                    scaleY = sY
+                                    alpha = videoAlpha
+                                }
+                        ) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    (LayoutInflater.from(ctx).inflate(R.layout.editor_player_view, null, false) as PlayerView).apply {
+                                        this.player = ep
+                                    }
+                                },
+                                update = { pv ->
+                                    if (pv.player !== ep) pv.player = ep
+                                    if (lastGradeCache != grade) {
+                                        lastGradeCache = grade
+                                        val cm = if (grade.isNeutral) null else buildAndroidColorMatrix(grade)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            pv.setRenderEffect(
+                                                cm?.let { RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(it)) }
+                                            )
+                                        } else {
+                                            val targetView = findTextureView(pv) ?: pv
+                                            val nextPaint = cm?.let { Paint().apply { colorFilter = ColorMatrixColorFilter(it) } }
+                                            cachedLayerPaint = nextPaint
+                                            targetView.setLayerType(View.LAYER_TYPE_HARDWARE, nextPaint)
+                                        }
+                                    } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && cachedLayerPaint != null) {
+                                        val targetView = findTextureView(pv) ?: pv
+                                        if (targetView.layerType != View.LAYER_TYPE_HARDWARE) {
+                                            targetView.setLayerType(View.LAYER_TYPE_HARDWARE, cachedLayerPaint)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        rotationZ = rotZ
+                                        scaleX = rotScale
+                                        scaleY = rotScale
+                                    }
+                            )
                         }
-                    },
-                    update = { pv ->
-                        if (pv.player !== player) pv.player = player
-                        if (lastGradeCache != grade) {
-                            lastGradeCache = grade
-                            val cm = if (grade.isNeutral) null else buildAndroidColorMatrix(grade)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                pv.setRenderEffect(
-                                    cm?.let { RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(it)) }
+                    }
+
+                    // Photo / Image clip renderer
+                    if (clip != null && clip.isImage && track.visible) {
+                        val imageBitmap by produceState<Bitmap?>(initialValue = null, clip.cachePath) {
+                            value = withContext(Dispatchers.IO) {
+                                decodeScaledBitmap(clip.cachePath, maxSide = 1280)
+                            }
+                        }
+                        val bmp = imageBitmap
+                        if (bmp != null) {
+                            val composeColorFilter = remember(grade) {
+                                if (grade.isNeutral) null
+                                else ColorFilter.colorMatrix(
+                                    androidx.compose.ui.graphics.ColorMatrix(buildAndroidColorMatrix(grade).array)
                                 )
-                            } else {
-                                val targetView = findTextureView(pv) ?: pv
-                                val nextPaint = cm?.let { Paint().apply { colorFilter = ColorMatrixColorFilter(it) } }
-                                cachedLayerPaint = nextPaint
-                                targetView.setLayerType(View.LAYER_TYPE_HARDWARE, nextPaint)
                             }
-                        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && cachedLayerPaint != null) {
-                            // Keep Paint attached without reallocating
-                            val targetView = findTextureView(pv) ?: pv
-                            if (targetView.layerType != View.LAYER_TYPE_HARDWARE) {
-                                targetView.setLayerType(View.LAYER_TYPE_HARDWARE, cachedLayerPaint)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = sX
+                                        scaleY = sY
+                                        alpha = alphaVal
+                                    }
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = clip.displayName,
+                                    contentScale = ContentScale.Fit,
+                                    colorFilter = composeColorFilter,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            rotationZ = rotZ
+                                            scaleX = rotScale
+                                            scaleY = rotScale
+                                        }
+                                )
                             }
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            rotationZ = rotZ
-                            scaleX = rotScale
-                            scaleY = rotScale
-                        }
-                )
+                    }
+                }
             }
 
-            if (grade.vignette > 0.02f) {
+            // Apply top active clip's vignette over visual layers
+            val topClip = activeVisuals.lastOrNull()
+            if (topClip != null && topClip.colorGrade.vignette > 0.02f) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = (grade.vignette * 0.72f).coerceIn(0f, 0.85f))
+                                Color.Black.copy(alpha = (topClip.colorGrade.vignette * 0.72f).coerceIn(0f, 0.85f))
                             ),
                             radius = size.maxDimension * 0.72f
                         )
@@ -1052,7 +1331,7 @@ private fun EditorPreviewStage(
                 }
             }
 
-            // Center vertical & horizontal snap guides while dragging a text overlay
+            // Center vertical & horizontal snap guides while dragging text overlays
             if (isDraggingText) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = size.width / 2f
@@ -1074,14 +1353,22 @@ private fun EditorPreviewStage(
                 }
             }
 
-            // Live WYSIWYG text overlays — proportional corner radius + dashed selection box + vertical snap
+            // Visible text track overlays ordered by track orderIndex
             if (stageSize.width > 0 && stageSize.height > 0) {
                 val stageW = stageSize.width.toFloat()
                 val stageH = stageSize.height.toFloat()
                 val previewScale = minOf(stageW, stageH) / 360f
-                val visibleTexts = project.textOverlays.filter {
-                    playheadMs in it.startMs..it.endMs && it.text.isNotBlank()
+                val textTrackOrder = remember(project.textTracks) {
+                    project.textTracks.associate { it.id to it.orderIndex }
                 }
+                val visibleTexts = project.textOverlays
+                    .filter {
+                        project.isTrackVisible(it.trackId) &&
+                            playheadMs in it.startMs..it.endMs &&
+                            it.text.isNotBlank()
+                    }
+                    .sortedBy { textTrackOrder[it.trackId] ?: 0 }
+
                 visibleTexts.forEach { ov ->
                     var overlayHeightPx by remember(ov.id) { mutableIntStateOf(0) }
                     val latestOv by rememberUpdatedState(ov)
@@ -1107,7 +1394,7 @@ private fun EditorPreviewStage(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .offset { IntOffset(0, topYPx) }
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 14.dp)
                             .onSizeChanged { overlayHeightPx = it.height }
                             .then(
                                 if (isSelected) {
@@ -1188,8 +1475,8 @@ private fun EditorToolRailItem(
     val labelColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
         modifier = Modifier
-            .height(52.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1197,8 +1484,8 @@ private fun EditorToolRailItem(
     ) {
         Box(
             modifier = Modifier
-                .width(42.dp)
-                .height(26.dp)
+                .width(38.dp)
+                .height(24.dp)
                 .clip(CircleShape)
                 .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
             contentAlignment = Alignment.Center
@@ -1207,10 +1494,10 @@ private fun EditorToolRailItem(
                 imageVector = icon,
                 contentDescription = tab.label,
                 tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(1.dp))
         Text(
             text = tab.label,
             style = MaterialTheme.typography.labelSmall.copy(
@@ -1293,7 +1580,7 @@ private fun EditorStudioHome(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Trim, splice, color grade, and strip metadata cleanly",
+                                    text = "Pick videos & photos from Explore, layer multi-track audio & text, and strip metadata cleanly",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -1435,7 +1722,7 @@ private fun EditorStudioHome(
             onDismissRequest = { pendingDeleteDraft = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             title = { Text("Delete draft?") },
-            text = { Text("Remove \"${draftToDelete.title}\" and its temporary cached clips? Your original videos are untouched.") },
+            text = { Text("Remove \"${draftToDelete.title}\" and its temporary cached clips? Your original files are untouched.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -1459,6 +1746,21 @@ private fun EditorStudioHome(
     }
 }
 
+private fun decodeScaledBitmap(path: String, maxSide: Int): Bitmap? {
+    val file = File(path)
+    if (!file.exists()) return null
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, opts)
+        var sample = 1
+        while (opts.outWidth / sample > maxSide || opts.outHeight / sample > maxSide) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeFile(path, decodeOpts)
+    }.getOrNull()
+}
+
 private fun computeFadeMultiplier(clip: EditorClip, localEffectiveMs: Long): Float {
     val eff = clip.effectiveDurationMs.coerceAtLeast(1L)
     val inFactor = if (clip.fadeInMs > 50L) {
@@ -1466,6 +1768,17 @@ private fun computeFadeMultiplier(clip: EditorClip, localEffectiveMs: Long): Flo
     } else 1f
     val outFactor = if (clip.fadeOutMs > 50L) {
         ((eff - localEffectiveMs).toFloat() / clip.fadeOutMs.toFloat()).coerceIn(0f, 1f)
+    } else 1f
+    return minOf(inFactor, outFactor)
+}
+
+private fun computeAudioFadeMultiplier(audio: EditorAudioTrack, localPosMs: Long): Float {
+    val eff = audio.trimmedDurationMs.coerceAtLeast(1L)
+    val inFactor = if (audio.fadeInMs > 50L) {
+        (localPosMs.toFloat() / audio.fadeInMs.toFloat()).coerceIn(0f, 1f)
+    } else 1f
+    val outFactor = if (audio.fadeOutMs > 50L) {
+        ((eff - localPosMs).toFloat() / audio.fadeOutMs.toFloat()).coerceIn(0f, 1f)
     } else 1f
     return minOf(inFactor, outFactor)
 }

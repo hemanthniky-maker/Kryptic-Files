@@ -107,6 +107,7 @@ fun CategoryItemsScreen(
     onShowProperties: ((ExplorerItem) -> Unit)? = null,
     onInstallApk: ((ExplorerItem) -> Unit)? = null,
     onEditItem: ((ExplorerItem) -> Unit)? = null,
+    onSendMultipleToEditor: ((List<Uri>) -> Unit)? = null,
     onCopyItems: ((List<ExplorerItem>) -> Unit)? = null,
     onCutItems: ((List<ExplorerItem>) -> Unit)? = null,
     onMoveToVault: ((List<ExplorerItem>) -> Unit)? = null,
@@ -303,6 +304,7 @@ fun CategoryItemsScreen(
             val single = selectedItems.singleOrNull()
             val singleEditable = single?.takeIf { it.isImage || it.isVideo }
             val selectedImages = selectedItems.filter { it.isImage }
+            val mediaTargets = selectedItems.filter { it.isVideo || it.isImage }
             val selectedPdfs = selectedItems.filter {
                 !it.isDirectory && (it.name.endsWith(".pdf", ignoreCase = true) || it.mimeType == "application/pdf")
             }
@@ -314,6 +316,14 @@ fun CategoryItemsScreen(
                 onSelectAllToggle = {
                     selectedKeys = if (allSelected) emptySet() else filteredItems.mapTo(HashSet()) { it.key }
                 },
+                onAddToEditor = if (mediaTargets.isNotEmpty() && onSendMultipleToEditor != null) {
+                    {
+                        val uris = mediaTargets.map { it.uri }
+                        selectedKeys = emptySet()
+                        onSendMultipleToEditor(uris)
+                    }
+                } else null,
+                addToEditorLabel = if (mediaTargets.size > 1) "Add ${mediaTargets.size} clips to Editor" else "Add to Editor",
                 onEdit = singleEditable?.let { item ->
                     onEditItem?.let { cb -> { selectedKeys = emptySet(); cb(item) } }
                 },
@@ -737,6 +747,7 @@ fun RecentsScreen(
     onOpenItemActions: ((ExplorerItem) -> Unit)? = null,
     onShowProperties: ((ExplorerItem) -> Unit)? = null,
     onEditItem: ((ExplorerItem) -> Unit)? = null,
+    onSendMultipleToEditor: ((List<Uri>) -> Unit)? = null,
     onCopyItems: ((List<ExplorerItem>) -> Unit)? = null,
     onCutItems: ((List<ExplorerItem>) -> Unit)? = null,
     onMoveToVault: ((List<ExplorerItem>) -> Unit)? = null,
@@ -840,6 +851,7 @@ fun RecentsScreen(
             val single = selectedItems.singleOrNull()
             val singleEditable = single?.takeIf { it.isImage || it.isVideo }
             val selectedImages = selectedItems.filter { it.isImage }
+            val mediaTargets = selectedItems.filter { it.isVideo || it.isImage }
             val selectedPdfs = selectedItems.filter {
                 !it.isDirectory && (it.name.endsWith(".pdf", ignoreCase = true) || it.mimeType == "application/pdf")
             }
@@ -851,6 +863,14 @@ fun RecentsScreen(
                 onSelectAllToggle = {
                     selectedKeys = if (allSelected) emptySet() else sortedItems.mapTo(HashSet()) { it.key }
                 },
+                onAddToEditor = if (mediaTargets.isNotEmpty() && onSendMultipleToEditor != null) {
+                    {
+                        val uris = mediaTargets.map { it.uri }
+                        selectedKeys = emptySet()
+                        onSendMultipleToEditor(uris)
+                    }
+                } else null,
+                addToEditorLabel = if (mediaTargets.size > 1) "Add ${mediaTargets.size} clips to Editor" else "Add to Editor",
                 onEdit = singleEditable?.let { item ->
                     onEditItem?.let { cb -> { selectedKeys = emptySet(); cb(item) } }
                 },

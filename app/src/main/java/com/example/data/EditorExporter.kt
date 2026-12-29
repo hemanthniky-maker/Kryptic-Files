@@ -32,6 +32,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -54,7 +55,7 @@ object EditorExporter {
         onSessionCreated: (Long) -> Unit,
         onProgress: (Float, String) -> Unit
     ): ExportResult = withContext(Dispatchers.IO) {
-        if (project.clips.isEmpty()) {
+        if (project.clips.isEmpty() && project.audioTracks.isEmpty() && project.textOverlays.isEmpty()) {
             return@withContext ExportResult(
                 succeeded = false,
                 cancelled = false,
@@ -71,13 +72,17 @@ object EditorExporter {
             MediaProcessor.ensureEngineInitialized()
 
             val (outW, outH) = estimateOutputDimensions(project, settings)
-            val totalDurationMs = project.totalDurationMs.coerceAtLeast(200L)
+            val totalDurationMs = project.totalDurationMs.coerceAtLeast(300L)
             val targetFps = settings.fps.value
 
             onProgress(0.06f, "Preparing overlays…")
-            val activeOverlays = project.textOverlays.filter {
-                it.text.isNotBlank() && it.endMs > it.startMs
-            }
+            val textOrder = project.textTracks.associate { it.id to it.orderIndex }
+            val activeOverlays = project.textOverlays
+                .filter {
+                    project.isTrackVisible(it.trackId) && it.text.isNotBlank() && it.endMs > it.startMs
+                }
+                .sortedWith(compareBy({ textOrder[it.trackId] ?: 0 }, { it.startMs }))
+
             val overlayFiles = activeOverlays.mapIndexed { idx, overlay ->
                 renderOverlayPng(context, overlay, outW, outH, File(tempDir, "ov_$idx.png"))
             }
@@ -187,7 +192,7 @@ object EditorExporter {
         project: EditorProject,
         settings: EditorExportSettings
     ): Pair<Int, Int> {
-        val first = project.clips.firstOrNull() ?: return 1080 to 1920
+        val first = project.clips.minByOrNull { it.timelineStartMs } ?: return 1080 to 1920
         val rotated = first.rotationDeg % 180 != 0
         val srcW = (if (rotated) first.height else first.width).coerceAtLeast(320)
         val srcH = (if (rotated) first.width else first.height).coerceAtLeast(320)
@@ -314,57 +319,77 @@ object EditorExporter {
             "-nostdin"
         )
 
-        val clipCount = project.clips.size
-        project.clips.forEach { clip ->
-            val ss = fmtSec(clip.trimStartMs)
-            val dur = fmtSec(clip.trimmedSourceMs)
-            args += listOf("-ss", ss, "-t", dur, "-i", clip.cachePath)
+        val videoOrder = project.videoTracks.associate { it.id to it.orderIndex }
+        val visibleClips = project.clips
+            .filter { project.isTrackVisible(it.trackId) && File(it.cachePath).exists() }
+            .sortedWith(compareBy({ videoOrder[it.trackId] ?: 0 }, { it.timelineStartMs }))
+
+        visibleClips.forEach { clip ->
+            if (clip.isImage) {
+                args += listOf("-loop", "1", "-t", fmtSec(clip.effectiveDurationMs), "-i", clip.cachePath)
+            } else {
+                val ss = fmtSec(clip.trimStartMs)
+                val dur = fmtSec(clip.trimmedSourceMs)
+                args += listOf("-ss", ss, "-t", dur, "-i", clip.cachePath)
+            }
         }
 
-        val activeAudioTracks = project.audioTracks.filter {
-            !it.muted && it.volume > 0.001f && File(it.cachePath).exists()
+        val activeAudioClips = project.audioTracks.filter {
+            !project.isTrackMuted(it.trackId) &&
+                !it.muted &&
+                it.volume > 0.001f &&
+                File(it.cachePath).exists()
         }
-        val audioInputStartIdx = clipCount
-        activeAudioTracks.forEach { track ->
-            args += listOf("-i", track.cachePath)
+        val audioInputStartIdx = visibleClips.size
+        activeAudioClips.forEach { track ->
+            val ss = fmtSec(track.trimStartMs)
+            val dur = fmtSec(track.trimmedDurationMs)
+            args += listOf("-ss", ss, "-t", dur, "-i", track.cachePath)
         }
 
-        val overlayInputStartIdx = clipCount + activeAudioTracks.size
+        val overlayInputStartIdx = visibleClips.size + activeAudioClips.size
         overlaySpecs.forEach { (_, file) ->
             args += listOf("-i", file.absolutePath)
         }
 
+        val maxClipFps = visibleClips.filterNot { it.isImage }.maxOfOrNull { it.fps } ?: 30f
+        val renderFps = targetFps ?: if (maxClipFps >= 50f) 60 else 30
+        val totalDurSec = fmtSec(totalDurationMs)
+
         val filterParts = mutableListOf<String>()
-        val concatInputs = StringBuilder()
-        val maxClipFps = project.clips.maxOfOrNull { it.fps } ?: 30f
-        val normalizeFps = targetFps ?: if (clipCount > 1) {
-            if (maxClipFps >= 50f) 60 else 30
-        } else null
+        filterParts += "color=c=black:s=${outW}x${outH}:r=$renderFps:d=$totalDurSec,format=yuv420p[vbase]"
+        filterParts += "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=0:$totalDurSec,asetpts=PTS-STARTPTS[abase]"
 
-        project.clips.forEachIndexed { i, clip ->
-            val vLabel = "v$i"
-            val aLabel = "a$i"
-            val vChain = buildVideoFilterChain(clip, outW, outH, normalizeFps)
+        var currentVLabel = "vbase"
+        val audioMixRefs = mutableListOf("[abase]")
+
+        // Layer each visible visual clip onto its exact timeline position & track stacking order
+        visibleClips.forEachIndexed { i, clip ->
+            val vLabel = "vc$i"
+            val vOutLabel = "vcomp$i"
+            val startSec = fmtSec(clip.timelineStartMs)
+            val endSec = fmtSec(clip.timelineEndMs.coerceAtMost(totalDurationMs))
+
+            val vChain = buildTimelineVideoFilterChain(
+                clip = clip,
+                outW = outW,
+                outH = outH,
+                renderFps = renderFps,
+                timelineStartSec = startSec,
+                isOverlayTrack = (videoOrder[clip.trackId] ?: 0) > 0
+            )
             filterParts += "[$i:v]$vChain[$vLabel]"
+            filterParts += "[$currentVLabel][$vLabel]overlay=0:0:enable='between(t,$startSec,$endSec)':eof_action=pass[$vOutLabel]"
+            currentVLabel = vOutLabel
 
-            val aChain = buildAudioFilterChain(i, clip)
-            filterParts += aChain + "[$aLabel]"
-
-            concatInputs.append("[$vLabel][$aLabel]")
+            if (!project.isTrackMuted(clip.trackId) && !clip.isImage && clip.hasAudio && !clip.muted && clip.volume > 0.001f) {
+                val aLabel = "aclip$i"
+                filterParts += buildTimelineClipAudioChain(i, clip) + "[$aLabel]"
+                audioMixRefs += "[$aLabel]"
+            }
         }
 
-        var currentVLabel: String
-        var baseALabel: String
-        if (clipCount == 1) {
-            currentVLabel = "v0"
-            baseALabel = "a0"
-        } else {
-            filterParts += "${concatInputs}concat=n=$clipCount:v=1:a=1[vcat][acat]"
-            currentVLabel = "vcat"
-            baseALabel = "acat"
-        }
-
-        // Composite PNG text overlays cleanly within clamped project span
+        // Composite PNG text overlays cleanly across visible text tracks
         overlaySpecs.forEachIndexed { idx, (overlay, _) ->
             val inputIdx = overlayInputStartIdx + idx
             val nextLabel = "vov$idx"
@@ -376,22 +401,45 @@ object EditorExporter {
             currentVLabel = nextLabel
         }
 
-        // Mix extra audio tracks on top of base clip audio (normalize stereo BEFORE adelay so mono tracks never misalign)
-        val finalALabel: String
-        if (activeAudioTracks.isEmpty()) {
-            finalALabel = baseALabel
-        } else {
-            val mixRefs = mutableListOf("[$baseALabel]")
-            activeAudioTracks.forEachIndexed { idx, track ->
-                val inputIdx = audioInputStartIdx + idx
-                val trLabel = "atr$idx"
-                val delayMs = track.startOffsetMs.coerceIn(0L, (totalDurationMs - 100L).coerceAtLeast(0L))
-                val vol = fmtFloat(track.volume.coerceIn(0f, 2f))
-                filterParts += "[$inputIdx:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,adelay=$delayMs|$delayMs,volume=$vol[$trLabel]"
-                mixRefs += "[$trLabel]"
+        filterParts += "[$currentVLabel]format=yuv420p[vfinal]"
+        currentVLabel = "vfinal"
+
+        // Mix extra trimmed/positioned audio clips across all unmuted audio tracks
+        activeAudioClips.forEachIndexed { idx, track ->
+            val inputIdx = audioInputStartIdx + idx
+            val trLabel = "aext$idx"
+            val trimDurSec = fmtSec(track.trimmedDurationMs)
+            val steps = mutableListOf(
+                "atrim=0:$trimDurSec",
+                "asetpts=PTS-STARTPTS"
+            )
+            if (abs(track.volume - 1f) > 0.01f) {
+                steps += "volume=${fmtFloat(track.volume.coerceIn(0f, 2f))}"
             }
-            val totalDurSec = fmtSec(totalDurationMs)
-            filterParts += "${mixRefs.joinToString("")}amix=inputs=${mixRefs.size}:duration=first:dropout_transition=0:normalize=0,atrim=0:$totalDurSec,asetpts=PTS-STARTPTS[aout]"
+            val effSecFloat = track.trimmedDurationMs / 1000f
+            if (track.fadeInMs > 50L) {
+                val d = fmtFloat((track.fadeInMs / 1000f).coerceAtMost(effSecFloat / 2f))
+                steps += "afade=t=in:st=0:d=$d"
+            }
+            if (track.fadeOutMs > 50L) {
+                val dVal = (track.fadeOutMs / 1000f).coerceAtMost(effSecFloat / 2f)
+                val stVal = (effSecFloat - dVal).coerceAtLeast(0f)
+                steps += "afade=t=out:st=${fmtFloat(stVal)}:d=${fmtFloat(dVal)}"
+            }
+            steps += "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+            if (track.startOffsetMs > 0L) {
+                val delayMs = track.startOffsetMs.coerceAtLeast(0L)
+                steps += "adelay=$delayMs|$delayMs"
+            }
+            filterParts += "[$inputIdx:a]${steps.joinToString(",")}[$trLabel]"
+            audioMixRefs += "[$trLabel]"
+        }
+
+        val finalALabel: String
+        if (audioMixRefs.size == 1) {
+            finalALabel = "abase"
+        } else {
+            filterParts += "${audioMixRefs.joinToString("")}amix=inputs=${audioMixRefs.size}:duration=first:dropout_transition=0:normalize=0,atrim=0:$totalDurSec,asetpts=PTS-STARTPTS[aout]"
             finalALabel = "aout"
         }
 
@@ -411,8 +459,7 @@ object EditorExporter {
 
         if (useHardwareEncoder) {
             val pixels = outW.toLong() * outH.toLong()
-            val fpsVal = normalizeFps ?: maxClipFps.roundToInt().coerceIn(24, 60)
-            val estBps = ((pixels * fpsVal * 0.12).roundToLong()).coerceIn(3_000_000L, 28_000_000L)
+            val estBps = ((pixels * renderFps * 0.12).roundToLong()).coerceIn(3_000_000L, 28_000_000L)
             args += listOf(
                 "-c:v", "h264_mediacodec",
                 "-b:v", "${estBps / 1000L}k",
@@ -427,9 +474,7 @@ object EditorExporter {
             )
         }
 
-        if (targetFps != null) {
-            args += listOf("-fps_mode", "cfr", "-r", targetFps.toString())
-        }
+        args += listOf("-fps_mode", "cfr", "-r", renderFps.toString())
 
         args += listOf(
             "-c:a", "aac",
@@ -490,15 +535,16 @@ object EditorExporter {
         }
     }
 
-    private fun buildVideoFilterChain(
+    private fun buildTimelineVideoFilterChain(
         clip: EditorClip,
         outW: Int,
         outH: Int,
-        normalizeFps: Int?
+        renderFps: Int,
+        timelineStartSec: String,
+        isOverlayTrack: Boolean
     ): String {
         val steps = mutableListOf<String>()
 
-        // Rotation
         when (((clip.rotationDeg % 360) + 360) % 360) {
             90 -> steps += "transpose=1"
             180 -> steps += "hflip,vflip"
@@ -507,24 +553,17 @@ object EditorExporter {
         if (clip.flipH) steps += "hflip"
         if (clip.flipV) steps += "vflip"
 
-        // Speed (always subtract STARTPTS so -ss seeks never shift fade/concat timestamps)
-        val speed = clip.speed.coerceIn(0.25f, 4f)
-        if (kotlin.math.abs(speed - 1f) > 0.01f) {
+        val speed = if (clip.isImage) 1f else clip.speed.coerceIn(0.25f, 4f)
+        if (!clip.isImage && abs(speed - 1f) > 0.01f) {
             steps += "setpts=(PTS-STARTPTS)/${fmtFloat(speed)}"
         } else {
             steps += "setpts=PTS-STARTPTS"
         }
 
-        // Frame scaling + letterbox pad to even H.264 canvas
         steps += "scale=$outW:$outH:force_original_aspect_ratio=decrease"
-        steps += "pad=$outW:$outH:(ow-iw)/2:(oh-ih)/2:black"
         steps += "setsar=1"
+        steps += "fps=$renderFps"
 
-        if (normalizeFps != null) {
-            steps += "fps=$normalizeFps"
-        }
-
-        // Color grade
         val g = clip.colorGrade
         if (!g.isNeutral) {
             if (g.brightness != 0f || g.contrast != 1f || g.saturation != 1f) {
@@ -532,7 +571,7 @@ object EditorExporter {
                     ":contrast=${fmtFloat(g.contrast.coerceIn(0.5f, 1.8f))}" +
                     ":saturation=${fmtFloat(g.saturation.coerceIn(0f, 2f))}"
             }
-            if (kotlin.math.abs(g.warmth) > 0.01f) {
+            if (abs(g.warmth) > 0.01f) {
                 val w = g.warmth.coerceIn(-1f, 1f)
                 val rs = fmtFloat((w * 0.22f).coerceIn(-0.35f, 0.35f))
                 val bs = fmtFloat((-w * 0.22f).coerceIn(-0.35f, 0.35f))
@@ -548,41 +587,42 @@ object EditorExporter {
             }
         }
 
-        // Opacity over black obsidian canvas
+        // Convert to alpha-capable stream so fades, overlay letterbox borders, and track opacity composite cleanly over lower tracks
+        steps += "format=yuva420p"
+        val padColor = if (isOverlayTrack) "black@0.0" else "black"
+        steps += "pad=$outW:$outH:(ow-iw)/2:(oh-ih)/2:$padColor"
+
         val opacity = clip.opacity.coerceIn(0.05f, 1f)
         if (opacity < 0.99f) {
-            val opStr = fmtFloat(opacity)
-            steps += "colorchannelmixer=rr=$opStr:gg=$opStr:bb=$opStr"
+            steps += "colorchannelmixer=aa=${fmtFloat(opacity)}"
         }
 
-        // Fades
         val effSec = clip.effectiveDurationMs / 1000f
         if (clip.fadeInMs > 50L) {
             val d = fmtFloat((clip.fadeInMs / 1000f).coerceAtMost(effSec / 2f))
-            steps += "fade=t=in:st=0:d=$d"
+            steps += "fade=t=in:st=0:d=$d:alpha=1"
         }
         if (clip.fadeOutMs > 50L) {
             val dVal = (clip.fadeOutMs / 1000f).coerceAtMost(effSec / 2f)
             val stVal = (effSec - dVal).coerceAtLeast(0f)
-            steps += "fade=t=out:st=${fmtFloat(stVal)}:d=${fmtFloat(dVal)}"
+            steps += "fade=t=out:st=${fmtFloat(stVal)}:d=${fmtFloat(dVal)}:alpha=1"
         }
 
         steps += "settb=AVTB"
-        steps += "format=yuv420p"
+        // Shift clip's PTS to its exact timeline start timestamp so overlay matches timeline clock
+        if ((clip.timelineStartMs) > 0L) {
+            steps += "setpts=PTS+$timelineStartSec/TB"
+        }
         return steps.joinToString(",")
     }
 
-    private fun buildAudioFilterChain(inputIndex: Int, clip: EditorClip): String {
-        val effDurSec = fmtSec(clip.effectiveDurationMs)
-        if (!clip.hasAudio || clip.muted || clip.volume <= 0.001f) {
-            return "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=0:$effDurSec,asetpts=PTS-STARTPTS"
-        }
+    private fun buildTimelineClipAudioChain(inputIndex: Int, clip: EditorClip): String {
         val trimDurSec = fmtSec(clip.trimmedSourceMs)
         val steps = mutableListOf<String>()
         steps += "atrim=0:$trimDurSec"
         steps += "asetpts=PTS-STARTPTS"
         steps += buildAtempoStages(clip.speed.coerceIn(0.25f, 4f))
-        if (kotlin.math.abs(clip.volume - 1f) > 0.01f) {
+        if (abs(clip.volume - 1f) > 0.01f) {
             steps += "volume=${fmtFloat(clip.volume.coerceIn(0f, 2f))}"
         }
         val effSecFloat = clip.effectiveDurationMs / 1000f
@@ -596,6 +636,10 @@ object EditorExporter {
             steps += "afade=t=out:st=${fmtFloat(stVal)}:d=${fmtFloat(dVal)}"
         }
         steps += "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+        if (clip.timelineStartMs > 0L) {
+            val delayMs = clip.timelineStartMs
+            steps += "adelay=$delayMs|$delayMs"
+        }
         return "[$inputIndex:a]${steps.joinToString(",")}"
     }
 

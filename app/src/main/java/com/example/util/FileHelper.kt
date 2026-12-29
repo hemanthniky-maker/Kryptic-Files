@@ -86,7 +86,12 @@ object FileHelper {
         val dir = File(context.cacheDir, subDir).apply { mkdirs() }
         val ext = displayName.substringAfterLast('.', "mp4")
             .lowercase(Locale.US)
-            .takeIf { it in setOf("mp4", "mov", "m4v", "mkv", "webm", "3gp") } ?: "mp4"
+            .takeIf {
+                it in setOf(
+                    "mp4", "mov", "m4v", "mkv", "webm", "3gp",
+                    "jpg", "jpeg", "png", "webp", "bmp", "heic", "heif"
+                )
+            } ?: "mp4"
         val safeBase = sanitizeBaseName(displayName.substringBeforeLast('.'))
         val uniqueName = "${safeBase}_${UUID.randomUUID().toString().take(8)}.$ext"
         val target = File(dir, uniqueName)
@@ -95,7 +100,7 @@ object FileHelper {
             FileOutputStream(target).use { output ->
                 input.copyTo(output, bufferSize = 64 * 1024)
             }
-        } ?: error("Unable to open selected video URI.")
+        } ?: error("Unable to open selected media URI.")
 
         target
     }

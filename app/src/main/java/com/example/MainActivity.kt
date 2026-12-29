@@ -25,18 +25,32 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Shield
@@ -44,6 +58,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -53,6 +68,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,6 +79,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -70,8 +87,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
@@ -101,6 +122,7 @@ import com.example.util.FileHelper
 import com.example.explorer.analyzer.AnalyzerScreen
 import com.example.explorer.applications.AppsScreen
 import com.example.explorer.archives.ArchivesScreen
+import com.example.explorer.search.ExplorerCategory
 import com.example.explorer.search.SearchScreen
 import com.example.explorer.security.VaultScreen
 import com.example.explorer.settings.ExplorerSettings
@@ -266,9 +288,13 @@ private fun KrypticApp(
     var pendingStartAfterPermission by remember { mutableStateOf(false) }
     var pendingDeleteIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingDriveTargetIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingEditorClipPick by remember { mutableStateOf(false) }
 
     fun navigateToRootTab(route: String) {
         if (currentRoute == route) return
+        if (route == KrypticRoutes.EDITOR) {
+            pendingEditorClipPick = false
+        }
         if (route == KrypticRoutes.EXPLORER) {
             explorerViewModel.refreshCurrentLocation()
         }
@@ -279,6 +305,24 @@ private fun KrypticApp(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    fun sendMediaUrisToEditor(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        pendingEditorClipPick = false
+        explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+        editorViewModel.openOrAddClips(uris)
+        navigateToRootTab(KrypticRoutes.EDITOR)
+    }
+
+    fun openExploreForEditorClipPick() {
+        pendingEditorClipPick = true
+        if (explorerHasFullAccess) {
+            explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.VIDEOS))
+        } else {
+            explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+        }
+        navigateToRootTab(KrypticRoutes.EXPLORER)
     }
 
     // Full storage access launchers (Android 11+ All Files Access / Android 10- R/W)
@@ -331,12 +375,12 @@ private fun KrypticApp(
         explorerViewModel.onMediaStoreDeleteCompleted(result.resultCode == Activity.RESULT_OK)
     }
 
-    // Editor multi-clip picker (zero-permission Photo Picker)
+    // Editor multi-clip picker (zero-permission Photo Picker for videos & images)
     val editorPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 12)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            editorViewModel.openOrAddClips(uris)
+            sendMediaUrisToEditor(uris)
         }
     }
 
@@ -815,6 +859,10 @@ private fun KrypticApp(
                         explorerViewModel.openSubfolder(item)
                         return
                     }
+                    if (pendingEditorClipPick && (item.isVideo || item.isImage)) {
+                        sendMediaUrisToEditor(listOf(item.uri))
+                        return
+                    }
                     explorerViewModel.recordRecentOpen(item)
                     if (!explorerOpenInternally) {
                         openExternally(item.uri, item.mimeType)
@@ -960,7 +1008,109 @@ private fun KrypticApp(
                     }
                 }
 
-                when (val sub = explorerSubRoute) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    AnimatedVisibility(visible = pendingEditorClipPick) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MovieCreation,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Select clips for Video Editor",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Tap any video/photo to add, or long-press for multi-select",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(onClick = { pendingEditorClipPick = false }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Cancel clip selection",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (explorerHasFullAccess) {
+                                        FilterChip(
+                                            selected = (explorerSubRoute as? ExplorerSubRoute.Category)?.category == ExplorerCategory.VIDEOS,
+                                            onClick = {
+                                                explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.VIDEOS))
+                                            },
+                                            label = { Text("Videos") }
+                                        )
+                                        FilterChip(
+                                            selected = (explorerSubRoute as? ExplorerSubRoute.Category)?.category == ExplorerCategory.IMAGES,
+                                            onClick = {
+                                                explorerViewModel.openSubRoute(ExplorerSubRoute.Category(ExplorerCategory.IMAGES))
+                                            },
+                                            label = { Text("Photos") }
+                                        )
+                                        FilterChip(
+                                            selected = explorerSubRoute == ExplorerSubRoute.None,
+                                            onClick = {
+                                                explorerViewModel.openSubRoute(ExplorerSubRoute.None)
+                                            },
+                                            label = { Text("Folders") }
+                                        )
+                                    }
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            editorPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                            )
+                                        },
+                                        label = { Text("Device Picker") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        when (val sub = explorerSubRoute) {
                     ExplorerSubRoute.None -> {
                         ExplorerScreen(
                             uiState = explorerState,
@@ -985,9 +1135,9 @@ private fun KrypticApp(
                             onOpenItemActions = explorerViewModel::openItemActions,
                             onDismissItemActions = explorerViewModel::dismissItemActions,
                             onSendToEditor = { uri ->
-                                editorViewModel.openOrAddClips(listOf(uri))
-                                navigateToRootTab(KrypticRoutes.EDITOR)
+                                sendMediaUrisToEditor(listOf(uri))
                             },
+                            onSendMultipleToEditor = ::sendMediaUrisToEditor,
                             onSendToDismantle = { uris ->
                                 viewModel.onVideosPicked(uris, append = false)
                             },
@@ -1069,6 +1219,7 @@ private fun KrypticApp(
                         onOpenItemActions = { overlayActionItem = it },
                         onShowProperties = explorerViewModel::showProperties,
                         onEditItem = ::editExplorerItem,
+                        onSendMultipleToEditor = ::sendMediaUrisToEditor,
                         onCopyItems = { list ->
                             if (list.isNotEmpty()) pendingFolderTransfer = false to list
                         },
@@ -1102,6 +1253,7 @@ private fun KrypticApp(
                         onOpenItemInList = ::openExplorerItemFromList,
                         onOpenItemActions = { overlayActionItem = it },
                         onEditItem = ::editExplorerItem,
+                        onSendMultipleToEditor = ::sendMediaUrisToEditor,
                         onCopyItems = { list ->
                             if (list.isNotEmpty()) pendingFolderTransfer = false to list
                         },
@@ -1154,6 +1306,7 @@ private fun KrypticApp(
                         onOpenItemActions = { overlayActionItem = it },
                         onShowProperties = explorerViewModel::showProperties,
                         onEditItem = ::editExplorerItem,
+                        onSendMultipleToEditor = ::sendMediaUrisToEditor,
                         onCopyItems = { list ->
                             if (list.isNotEmpty()) pendingFolderTransfer = false to list
                         },
@@ -1540,24 +1693,26 @@ private fun KrypticApp(
                     )
                 }
 
-                if (batchWorkLabel != null) {
-                    AlertDialog(
-                        onDismissRequest = {},
-                        title = { Text("Working…") },
-                        text = {
-                            androidx.compose.foundation.layout.Row(
-                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = androidx.compose.ui.Modifier.padding(2.dp),
-                                    strokeWidth = 2.5.dp
-                                )
-                                Text(batchWorkLabel.orEmpty())
-                            }
-                        },
-                        confirmButton = {}
-                    )
+                        if (batchWorkLabel != null) {
+                            AlertDialog(
+                                onDismissRequest = {},
+                                title = { Text("Working…") },
+                                text = {
+                                    androidx.compose.foundation.layout.Row(
+                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = androidx.compose.ui.Modifier.padding(2.dp),
+                                            strokeWidth = 2.5.dp
+                                        )
+                                        Text(batchWorkLabel.orEmpty())
+                                    }
+                                },
+                                confirmButton = {}
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1567,15 +1722,7 @@ private fun KrypticApp(
                     filmstrips = editorFilmstrips,
                     waveforms = editorWaveforms,
                     draftThumbnails = editorDraftThumbnails,
-                    onPickClips = {
-                        if (explorerHasFullAccess) {
-                            showEditorClipPicker = true
-                        } else {
-                            editorPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        }
-                    },
+                    onPickClips = ::openExploreForEditorClipPick,
                     onPickAudioTrack = {
                         if (explorerHasFullAccess) {
                             showEditorAudioPicker = true
@@ -1593,19 +1740,27 @@ private fun KrypticApp(
                     onUndo = editorViewModel::undo,
                     onRedo = editorViewModel::redo,
                     onSelectClip = editorViewModel::selectClip,
+                    onSelectAudioClip = editorViewModel::selectAudioClip,
                     onSelectText = editorViewModel::selectTextOverlay,
+                    onClearSubSelection = editorViewModel::clearSubSelection,
                     onSetActiveTool = editorViewModel::setActiveTool,
+                    onToggleSnap = editorViewModel::toggleSnapEnabled,
                     onSetPlayheadMs = editorViewModel::setPlayheadMs,
                     onStepPlayhead = editorViewModel::stepPlayhead,
                     onTogglePlaying = editorViewModel::togglePlaying,
                     onSetPlaying = editorViewModel::setPlaying,
                     onTogglePreviewMuted = editorViewModel::togglePreviewMuted,
                     onSetZoom = editorViewModel::setTimelineZoom,
-                    onTrimClip = { id, start, end -> editorViewModel.trimClipById(id, start, end, false) },
+                    onTrimClipByDelta = editorViewModel::trimClipByDelta,
+                    onResetClipTrim = editorViewModel::resetClipTrim,
                     onTrimActive = { start, end -> editorViewModel.trimActiveClip(start, end, false) },
+                    onMoveVideoClip = { id, trId, startMs -> editorViewModel.moveClip(id, trId, startMs, false) },
+                    onSetImageDuration = editorViewModel::setImageDuration,
                     onSplit = editorViewModel::splitAtPlayhead,
                     onDuplicate = editorViewModel::duplicateActiveClip,
+                    onDuplicateClipById = editorViewModel::duplicateClipById,
                     onDeleteClip = editorViewModel::deleteActiveClip,
+                    onDeleteClipById = editorViewModel::deleteClipById,
                     onMoveClip = editorViewModel::moveActiveClip,
                     onSetSpeed = editorViewModel::setClipSpeed,
                     onSetFades = { fIn, fOut -> editorViewModel.setClipFades(fIn, fOut, false) },
@@ -1616,14 +1771,30 @@ private fun KrypticApp(
                     onFlipH = editorViewModel::toggleActiveFlipH,
                     onFlipV = editorViewModel::toggleActiveFlipV,
                     onSetOpacity = { op -> editorViewModel.setActiveOpacity(op, false) },
-                    onAddText = editorViewModel::addTextOverlay,
+                    onAddText = { txt -> editorViewModel.addTextOverlay(txt) },
+                    onDuplicateText = editorViewModel::duplicateTextOverlay,
                     onUpdateText = editorViewModel::updateTextOverlay,
+                    onTrimTextByDelta = editorViewModel::trimTextByDelta,
+                    onMoveTextOverlay = { id, trId, startMs, dur ->
+                        editorViewModel.moveTextOverlay(id, trId, startMs, dur, false)
+                    },
                     onDeleteText = editorViewModel::deleteTextOverlay,
                     onSetClipVolume = { vol -> editorViewModel.setClipVolume(vol, false) },
                     onToggleClipMute = editorViewModel::toggleClipMuted,
+                    onToggleClipMuteById = editorViewModel::toggleClipMutedById,
+                    onTrimAudioClip = { id, s, e -> editorViewModel.trimAudioClip(id, s, e, false) },
+                    onTrimAudioClipByDelta = editorViewModel::trimAudioClipByDelta,
+                    onResetAudioClipTrim = editorViewModel::resetAudioClipTrim,
+                    onMoveAudioClip = { id, trId, startMs -> editorViewModel.moveAudioClip(id, trId, startMs, false) },
+                    onDuplicateAudioClip = editorViewModel::duplicateAudioClip,
                     onUpdateAudioTrack = editorViewModel::updateAudioTrack,
                     onToggleAudioTrackMute = editorViewModel::toggleAudioTrackMuted,
                     onDeleteAudioTrack = editorViewModel::deleteAudioTrack,
+                    onAddTrack = editorViewModel::addTrack,
+                    onRemoveTrack = editorViewModel::removeTrack,
+                    onToggleTrackVisibility = editorViewModel::toggleTrackVisibility,
+                    onToggleTrackMute = editorViewModel::toggleTrackMute,
+                    onToggleTrackLock = editorViewModel::toggleTrackLock,
                     onOpenExportSheet = editorViewModel::openExportSheet,
                     onDismissExportSheet = editorViewModel::dismissExportSheet,
                     onUpdateExportSettings = editorViewModel::updateExportSettings,
@@ -1722,14 +1893,14 @@ private fun KrypticApp(
 
         if (showEditorClipPicker) {
             InAppFilePickerDialog(
-                title = "Select video clips",
+                title = "Select video or photo clips",
                 allowMultiple = true,
-                allowedExtensions = setOf("mp4", "mov", "m4v", "mkv", "webm", "3gp"),
+                allowedExtensions = setOf("mp4", "mov", "m4v", "mkv", "webm", "3gp", "jpg", "jpeg", "png", "webp"),
                 onDismiss = { showEditorClipPicker = false },
                 onConfirmFiles = { files ->
                     showEditorClipPicker = false
                     if (files.isNotEmpty()) {
-                        editorViewModel.openOrAddClips(files.map { Uri.fromFile(it) })
+                        sendMediaUrisToEditor(files.map { Uri.fromFile(it) })
                     }
                 }
             )

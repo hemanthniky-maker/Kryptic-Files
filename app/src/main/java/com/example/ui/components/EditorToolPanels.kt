@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.Rotate90DegreesCw
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -106,23 +109,27 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-private enum class TrimSubControl { NONE, TRIM_IN, TRIM_OUT }
-private enum class SpeedSubControl { CUSTOM_SPEED, FADE_IN, FADE_OUT }
+private enum class TrimSubControl { NONE, TRIM_IN, TRIM_OUT, IMAGE_DURATION, IMAGE_FADES }
+private enum class SpeedSubControl { NONE, CUSTOM_SPEED, FADE_IN, FADE_OUT }
+private enum class FrameSubControl { NONE, RATIO, OPACITY }
 private enum class TextSubControl { NONE, TIMING, SIZE, COLOR }
-private enum class AudioSubControl { LEVEL, OFFSET }
+private enum class AudioSubControl { LEVEL, TRIM_IN, TRIM_OUT, OFFSET, FADES }
 
 @Composable
 fun EditorToolPanelContent(
     tool: EditorToolTab,
     project: EditorProject,
     activeClip: EditorClip?,
+    activeAudioClip: EditorAudioTrack?,
     activeText: EditorTextOverlay?,
+    onClearSubSelection: () -> Unit,
     onCommitContinuousEdit: () -> Unit,
     onSplit: () -> Unit,
     onDuplicate: () -> Unit,
     onDeleteClip: () -> Unit,
     onMoveClip: (Int) -> Unit,
     onTrimActive: (Long, Long) -> Unit,
+    onSetImageDuration: (Long, Boolean) -> Unit,
     onSetSpeed: (Float, Boolean) -> Unit,
     onSetFades: (Long, Long) -> Unit,
     onApplyPreset: (EditorColorGrade) -> Unit,
@@ -134,11 +141,15 @@ fun EditorToolPanelContent(
     onSetOpacity: (Float) -> Unit,
     onSelectText: (String?) -> Unit,
     onAddText: (String) -> Unit,
+    onDuplicateText: (String) -> Unit,
     onUpdateText: (String, Boolean, (EditorTextOverlay) -> EditorTextOverlay) -> Unit,
     onDeleteText: (String) -> Unit,
     onSetClipVolume: (Float) -> Unit,
     onToggleClipMute: () -> Unit,
     onPickAudioTrack: () -> Unit,
+    onSelectAudioClip: (String?) -> Unit,
+    onTrimAudioClip: (String, Long, Long) -> Unit,
+    onDuplicateAudioClip: (String) -> Unit,
     onUpdateAudioTrack: (String, Boolean, (EditorAudioTrack) -> EditorAudioTrack) -> Unit,
     onToggleAudioTrackMute: (String) -> Unit,
     onDeleteAudioTrack: (String) -> Unit,
@@ -147,16 +158,13 @@ fun EditorToolPanelContent(
     var showAddTextDialog by remember { mutableStateOf(false) }
     var editingTextTarget by remember { mutableStateOf<EditorTextOverlay?>(null) }
 
-    // Compact single-focus sub-states so only ONE control group shows at a time on phones
+    // Single expandable sub-control per tool so vertical height stays minimal on phones
     var trimSubControl by remember { mutableStateOf(TrimSubControl.NONE) }
-    var speedSubControl by remember { mutableStateOf(SpeedSubControl.CUSTOM_SPEED) }
+    var speedSubControl by remember { mutableStateOf(SpeedSubControl.NONE) }
     var colorSubTab by remember { mutableIntStateOf(0) } // 0 = Presets, 1 = Adjust
-    var adjustParamIndex by remember { mutableIntStateOf(0) }
-    var showOpacitySlider by remember { mutableStateOf(false) }
+    var adjustParamIndex by remember { mutableIntStateOf(-1) }
+    var frameSubControl by remember { mutableStateOf(FrameSubControl.NONE) }
     var textSubControl by remember { mutableStateOf(TextSubControl.NONE) }
-    var selectedAudioTrackId by remember(project.audioTracks) {
-        mutableStateOf(project.audioTracks.firstOrNull()?.id)
-    }
     var audioSubControl by remember { mutableStateOf(AudioSubControl.LEVEL) }
 
     Column(
@@ -164,35 +172,364 @@ fun EditorToolPanelContent(
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .animateContentSize()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        when (tool) {
-            EditorToolTab.TRIM -> {
-                if (activeClip == null) return@Column
+        when {
+            activeAudioClip != null -> {
+                val isAudioTrackLocked = project.isTrackLocked(activeAudioClip.trackId)
+                val totalDur = maxOf(project.totalDurationMs, activeAudioClip.timelineEndMs, 4000L)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CompactToolAction(
+                        icon = Icons.Rounded.Check,
+                        label = "Done",
+                        onClick = onClearSubSelection,
+                        testTag = "editor_audio_done",
+                        tint = MaterialTheme.colorScheme.tertiary
+                    )
+                    if (isAudioTrackLocked) {
+                        LockedTrackPill()
+                    }
+                    IconButton(onClick = { onToggleAudioTrackMute(activeAudioClip.id) }) {
+                        Icon(
+                            if (activeAudioClip.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = "Mute audio clip",
+                            tint = if (activeAudioClip.muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    CompactToolTogglePill(
+                        label = "Vol ${(activeAudioClip.volume * 100).roundToInt()}%",
+                        selected = audioSubControl == AudioSubControl.LEVEL,
+                        onClick = { audioSubControl = AudioSubControl.LEVEL }
+                    )
+                    CompactToolTogglePill(
+                        label = "In ${formatShortTime(activeAudioClip.trimStartMs)}",
+                        selected = audioSubControl == AudioSubControl.TRIM_IN,
+                        onClick = { audioSubControl = AudioSubControl.TRIM_IN }
+                    )
+                    CompactToolTogglePill(
+                        label = "Out ${formatShortTime(activeAudioClip.trimEndMs)}",
+                        selected = audioSubControl == AudioSubControl.TRIM_OUT,
+                        onClick = { audioSubControl = AudioSubControl.TRIM_OUT }
+                    )
+                    CompactToolTogglePill(
+                        label = "Pos ${formatShortTime(activeAudioClip.startOffsetMs)}",
+                        selected = audioSubControl == AudioSubControl.OFFSET,
+                        onClick = { audioSubControl = AudioSubControl.OFFSET }
+                    )
+                    CompactToolTogglePill(
+                        label = "Fades",
+                        selected = audioSubControl == AudioSubControl.FADES,
+                        onClick = { audioSubControl = AudioSubControl.FADES }
+                    )
+                    CompactToolAction(
+                        icon = Icons.Rounded.ContentCopy,
+                        label = "Duplicate",
+                        onClick = { onDuplicateAudioClip(activeAudioClip.id) },
+                        testTag = "editor_duplicate_audio"
+                    )
+                    CompactToolAction(
+                        icon = Icons.Rounded.Add,
+                        label = "Import",
+                        onClick = onPickAudioTrack,
+                        testTag = "editor_add_audio_button",
+                        tint = MaterialTheme.colorScheme.tertiary
+                    )
+                    IconButton(onClick = { onDeleteAudioTrack(activeAudioClip.id) }) {
+                        Icon(
+                            Icons.Rounded.Delete,
+                            contentDescription = "Delete audio clip",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                when (audioSubControl) {
+                    AudioSubControl.LEVEL -> CompactLabeledSlider(
+                        label = "${activeAudioClip.displayName.take(22)} · Volume",
+                        valueText = if (activeAudioClip.muted) "Muted" else "${(activeAudioClip.volume * 100).roundToInt()}%",
+                        value = if (activeAudioClip.muted) 0f else activeAudioClip.volume,
+                        range = 0f..1.5f,
+                        onValueChange = { v ->
+                            onUpdateAudioTrack(activeAudioClip.id, false) {
+                                it.copy(volume = v, muted = v <= 0.001f)
+                            }
+                        },
+                        onValueChangeFinished = onCommitContinuousEdit
+                    )
+
+                    AudioSubControl.TRIM_IN -> CompactLabeledSlider(
+                        label = "Audio Trim In",
+                        valueText = formatTimecode(activeAudioClip.trimStartMs),
+                        value = activeAudioClip.trimStartMs.toFloat(),
+                        range = 0f..(activeAudioClip.trimEndMs - 250L).coerceAtLeast(1L).toFloat(),
+                        onValueChange = { v ->
+                            onTrimAudioClip(activeAudioClip.id, v.roundToLong(), activeAudioClip.trimEndMs)
+                        },
+                        onValueChangeFinished = onCommitContinuousEdit
+                    )
+
+                    AudioSubControl.TRIM_OUT -> CompactLabeledSlider(
+                        label = "Audio Trim Out",
+                        valueText = formatTimecode(activeAudioClip.trimEndMs),
+                        value = activeAudioClip.trimEndMs.toFloat(),
+                        range = (activeAudioClip.trimStartMs + 250L).toFloat()..activeAudioClip.durationMs.toFloat(),
+                        onValueChange = { v ->
+                            onTrimAudioClip(activeAudioClip.id, activeAudioClip.trimStartMs, v.roundToLong())
+                        },
+                        onValueChangeFinished = onCommitContinuousEdit
+                    )
+
+                    AudioSubControl.OFFSET -> CompactLabeledSlider(
+                        label = "Timeline Start",
+                        valueText = formatTimecode(activeAudioClip.startOffsetMs),
+                        value = activeAudioClip.startOffsetMs.toFloat(),
+                        range = 0f..totalDur.toFloat(),
+                        onValueChange = { v ->
+                            onUpdateAudioTrack(activeAudioClip.id, false) {
+                                it.copy(startOffsetMs = v.roundToLong())
+                            }
+                        },
+                        onValueChangeFinished = onCommitContinuousEdit
+                    )
+
+                    AudioSubControl.FADES -> {
+                        val maxFade = (activeAudioClip.trimmedDurationMs / 2000f).coerceAtLeast(0.5f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CompactLabeledSlider(
+                                label = "Fade In",
+                                valueText = String.format(Locale.US, "%.1fs", activeAudioClip.fadeInMs / 1000f),
+                                value = (activeAudioClip.fadeInMs / 1000f).coerceIn(0f, maxFade),
+                                range = 0f..maxFade,
+                                onValueChange = { v ->
+                                    onUpdateAudioTrack(activeAudioClip.id, false) {
+                                        it.copy(fadeInMs = (v * 1000f).roundToLong())
+                                    }
+                                },
+                                onValueChangeFinished = onCommitContinuousEdit,
+                                modifier = Modifier.weight(1f)
+                            )
+                            CompactLabeledSlider(
+                                label = "Fade Out",
+                                valueText = String.format(Locale.US, "%.1fs", activeAudioClip.fadeOutMs / 1000f),
+                                value = (activeAudioClip.fadeOutMs / 1000f).coerceIn(0f, maxFade),
+                                range = 0f..maxFade,
+                                onValueChange = { v ->
+                                    onUpdateAudioTrack(activeAudioClip.id, false) {
+                                        it.copy(fadeOutMs = (v * 1000f).roundToLong())
+                                    }
+                                },
+                                onValueChangeFinished = onCommitContinuousEdit,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            activeText != null -> {
+                val isTextTrackLocked = project.isTrackLocked(activeText.trackId)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    CompactToolAction(
+                        icon = Icons.Rounded.Check,
+                        label = "Done",
+                        onClick = onClearSubSelection,
+                        testTag = "editor_text_done",
+                        tint = MaterialTheme.colorScheme.secondary
+                    )
+                    if (isTextTrackLocked) {
+                        LockedTrackPill()
+                    }
+                    CompactToolAction(
+                        icon = Icons.Rounded.Edit,
+                        label = "Edit",
+                        onClick = { editingTextTarget = activeText },
+                        testTag = "editor_edit_text_button",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    CompactToolTogglePill(
+                        label = "Time",
+                        icon = Icons.Rounded.Schedule,
+                        selected = textSubControl == TextSubControl.TIMING,
+                        onClick = {
+                            textSubControl = if (textSubControl == TextSubControl.TIMING) TextSubControl.NONE else TextSubControl.TIMING
+                        }
+                    )
+                    CompactToolTogglePill(
+                        label = "${activeText.fontSizeSp.roundToInt()}sp",
+                        icon = Icons.Rounded.FormatSize,
+                        selected = textSubControl == TextSubControl.SIZE,
+                        onClick = {
+                            textSubControl = if (textSubControl == TextSubControl.SIZE) TextSubControl.NONE else TextSubControl.SIZE
+                        }
+                    )
+                    CompactToolTogglePill(
+                        label = "Color",
+                        icon = Icons.Rounded.Palette,
+                        swatchColor = Color(activeText.colorHex),
+                        selected = textSubControl == TextSubControl.COLOR,
+                        onClick = {
+                            textSubControl = if (textSubControl == TextSubControl.COLOR) TextSubControl.NONE else TextSubControl.COLOR
+                        }
+                    )
+                    CompactToolTogglePill(
+                        label = if (activeText.hasBackgroundPill) "Pill" else "No Pill",
+                        selected = activeText.hasBackgroundPill,
+                        onClick = {
+                            onUpdateText(activeText.id, true) { it.copy(hasBackgroundPill = !it.hasBackgroundPill) }
+                        }
+                    )
+                    CompactToolAction(Icons.Rounded.ContentCopy, "Copy", { onDuplicateText(activeText.id) }, "editor_duplicate_text")
+                    CompactToolAction(Icons.Rounded.Add, "New", { showAddTextDialog = true }, "editor_add_text_button")
+                    IconButton(onClick = { onDeleteText(activeText.id) }) {
+                        Icon(
+                            Icons.Rounded.Delete,
+                            contentDescription = "Delete text",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                when (textSubControl) {
+                    TextSubControl.TIMING -> {
+                        val totalDur = maxOf(project.totalDurationMs, activeText.endMs, 4000L)
+                        val minSpan = 250L
+                        val safeEnd = activeText.endMs.coerceIn(minSpan, totalDur)
+                        val safeStart = activeText.startMs.coerceIn(0L, (safeEnd - minSpan).coerceAtLeast(0L))
+                        val startRangeEnd = (safeEnd - minSpan).coerceAtLeast(1L).toFloat()
+                        val endRangeStart = (safeStart + minSpan).coerceAtMost(totalDur).toFloat()
+                        val endRangeEnd = totalDur.toFloat().coerceAtLeast(endRangeStart + 1f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CompactLabeledSlider(
+                                label = "Start",
+                                valueText = formatShortTime(safeStart),
+                                value = safeStart.toFloat(),
+                                range = 0f..startRangeEnd,
+                                onValueChange = { v ->
+                                    onUpdateText(activeText.id, false) { it.copy(startMs = v.roundToLong()) }
+                                },
+                                onValueChangeFinished = onCommitContinuousEdit,
+                                modifier = Modifier.weight(1f)
+                            )
+                            CompactLabeledSlider(
+                                label = "End",
+                                valueText = formatShortTime(safeEnd),
+                                value = safeEnd.toFloat(),
+                                range = endRangeStart..endRangeEnd,
+                                onValueChange = { v ->
+                                    onUpdateText(activeText.id, false) { it.copy(endMs = v.roundToLong()) }
+                                },
+                                onValueChangeFinished = onCommitContinuousEdit,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    TextSubControl.SIZE -> CompactLabeledSlider(
+                        label = "Text Size",
+                        valueText = "${activeText.fontSizeSp.roundToInt()}sp",
+                        value = activeText.fontSizeSp,
+                        range = 14f..42f,
+                        onValueChange = { v ->
+                            onUpdateText(activeText.id, false) { it.copy(fontSizeSp = v) }
+                        },
+                        onValueChangeFinished = onCommitContinuousEdit
+                    )
+
+                    TextSubControl.COLOR -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(0xFFFFFFFFL, 0xFFFDA811L, 0xFF56D4C2L, 0xFFFF6B57L, 0xFF101012L).forEach { hex ->
+                            val selected = activeText.colorHex == hex
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        onUpdateText(activeText.id, true) { it.copy(colorHex = hex) }
+                                    }
+                            )
+                        }
+                    }
+
+                    TextSubControl.NONE -> Unit
+                }
+            }
+
+            else -> when (tool) {
+            EditorToolTab.TRIM -> {
+                if (activeClip == null) return@Column
+                val isLocked = project.isTrackLocked(activeClip.trackId)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isLocked) {
+                        LockedTrackPill()
+                    }
                     CompactToolAction(Icons.Rounded.ContentCut, "Split", onSplit, "editor_split_button")
                     CompactToolAction(Icons.Rounded.ContentCopy, "Duplicate", onDuplicate, "editor_duplicate_button")
-                    CompactToolTogglePill(
-                        label = "In ${formatShortTime(activeClip.trimStartMs)}",
-                        selected = trimSubControl == TrimSubControl.TRIM_IN,
-                        onClick = {
-                            trimSubControl = if (trimSubControl == TrimSubControl.TRIM_IN) TrimSubControl.NONE else TrimSubControl.TRIM_IN
-                        }
-                    )
-                    CompactToolTogglePill(
-                        label = "Out ${formatShortTime(activeClip.trimEndMs)}",
-                        selected = trimSubControl == TrimSubControl.TRIM_OUT,
-                        onClick = {
-                            trimSubControl = if (trimSubControl == TrimSubControl.TRIM_OUT) TrimSubControl.NONE else TrimSubControl.TRIM_OUT
-                        }
-                    )
+                    if (activeClip.isImage) {
+                        CompactToolTogglePill(
+                            label = String.format(Locale.US, "Dur %.1fs", activeClip.effectiveDurationMs / 1000f),
+                            icon = Icons.Rounded.Timer,
+                            selected = trimSubControl == TrimSubControl.IMAGE_DURATION,
+                            onClick = {
+                                trimSubControl = if (trimSubControl == TrimSubControl.IMAGE_DURATION) TrimSubControl.NONE else TrimSubControl.IMAGE_DURATION
+                            }
+                        )
+                        CompactToolTogglePill(
+                            label = "Fades",
+                            selected = trimSubControl == TrimSubControl.IMAGE_FADES,
+                            onClick = {
+                                trimSubControl = if (trimSubControl == TrimSubControl.IMAGE_FADES) TrimSubControl.NONE else TrimSubControl.IMAGE_FADES
+                            }
+                        )
+                    } else {
+                        CompactToolTogglePill(
+                            label = "In ${formatShortTime(activeClip.trimStartMs)}",
+                            selected = trimSubControl == TrimSubControl.TRIM_IN,
+                            onClick = {
+                                trimSubControl = if (trimSubControl == TrimSubControl.TRIM_IN) TrimSubControl.NONE else TrimSubControl.TRIM_IN
+                            }
+                        )
+                        CompactToolTogglePill(
+                            label = "Out ${formatShortTime(activeClip.trimEndMs)}",
+                            selected = trimSubControl == TrimSubControl.TRIM_OUT,
+                            onClick = {
+                                trimSubControl = if (trimSubControl == TrimSubControl.TRIM_OUT) TrimSubControl.NONE else TrimSubControl.TRIM_OUT
+                            }
+                        )
+                    }
                     CompactToolAction(Icons.AutoMirrored.Rounded.ArrowBack, "Earlier", { onMoveClip(-1) }, "editor_move_left")
                     CompactToolAction(Icons.AutoMirrored.Rounded.ArrowForward, "Later", { onMoveClip(1) }, "editor_move_right")
                     CompactToolAction(
@@ -204,27 +541,66 @@ fun EditorToolPanelContent(
                     )
                 }
 
-                val maxTrimIn = (activeClip.trimEndMs - 250L).coerceAtLeast(1L).toFloat()
-                val minTrimOut = (activeClip.trimStartMs + 250L).toFloat()
-                val maxTrimOut = activeClip.sourceDurationMs.coerceAtLeast(activeClip.trimStartMs + 300L).toFloat()
                 when (trimSubControl) {
-                    TrimSubControl.TRIM_IN -> LabeledSlider(
-                        label = "Trim In",
-                        valueText = formatTimecode(activeClip.trimStartMs),
-                        value = activeClip.trimStartMs.toFloat(),
-                        range = 0f..maxTrimIn,
-                        onValueChange = { onTrimActive(it.roundToLong(), activeClip.trimEndMs) },
-                        onValueChangeFinished = onCommitContinuousEdit
-                    )
+                    TrimSubControl.TRIM_IN -> {
+                        val maxTrimIn = (activeClip.trimEndMs - 250L).coerceAtLeast(1L).toFloat()
+                        CompactLabeledSlider(
+                            label = "Trim In",
+                            valueText = formatTimecode(activeClip.trimStartMs),
+                            value = activeClip.trimStartMs.toFloat(),
+                            range = 0f..maxTrimIn,
+                            onValueChange = { onTrimActive(it.roundToLong(), activeClip.trimEndMs) },
+                            onValueChangeFinished = onCommitContinuousEdit
+                        )
+                    }
 
-                    TrimSubControl.TRIM_OUT -> LabeledSlider(
-                        label = "Trim Out",
-                        valueText = formatTimecode(activeClip.trimEndMs),
-                        value = activeClip.trimEndMs.toFloat(),
-                        range = minTrimOut..maxTrimOut,
-                        onValueChange = { onTrimActive(activeClip.trimStartMs, it.roundToLong()) },
-                        onValueChangeFinished = onCommitContinuousEdit
-                    )
+                    TrimSubControl.TRIM_OUT -> {
+                        val minTrimOut = (activeClip.trimStartMs + 250L).toFloat()
+                        val maxTrimOut = activeClip.sourceDurationMs.coerceAtLeast(activeClip.trimStartMs + 300L).toFloat()
+                        CompactLabeledSlider(
+                            label = "Trim Out",
+                            valueText = formatTimecode(activeClip.trimEndMs),
+                            value = activeClip.trimEndMs.toFloat(),
+                            range = minTrimOut..maxTrimOut,
+                            onValueChange = { onTrimActive(activeClip.trimStartMs, it.roundToLong()) },
+                            onValueChangeFinished = onCommitContinuousEdit
+                        )
+                    }
+
+                    TrimSubControl.IMAGE_DURATION -> {
+                        CompactLabeledSlider(
+                            label = "Photo Duration",
+                            valueText = String.format(Locale.US, "%.1fs", activeClip.effectiveDurationMs / 1000f),
+                            value = activeClip.effectiveDurationMs.toFloat(),
+                            range = 500f..EditorClip.MAX_IMAGE_DURATION_MS.toFloat(),
+                            onValueChange = { onSetImageDuration(it.roundToLong(), false) },
+                            onValueChangeFinished = onCommitContinuousEdit
+                        )
+                    }
+
+                    TrimSubControl.IMAGE_FADES -> {
+                        val maxFadeSec = (activeClip.effectiveDurationMs / 2000f).coerceAtLeast(0.5f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CompactLabeledSlider(
+                                label = "Fade In",
+                                valueText = String.format(Locale.US, "%.1fs", activeClip.fadeInMs / 1000f),
+                                value = (activeClip.fadeInMs / 1000f).coerceIn(0f, maxFadeSec),
+                                range = 0f..maxFadeSec,
+                                onValueChange = { onSetFades((it * 1000f).roundToLong(), activeClip.fadeOutMs) },
+                                onValueChangeFinished = onCommitContinuousEdit,
+                                modifier = Modifier.weight(1f)
+                            )
+                            CompactLabeledSlider(
+                                label = "Fade Out",
+                                valueText = String.format(Locale.US, "%.1fs", activeClip.fadeOutMs / 1000f),
+                                value = (activeClip.fadeOutMs / 1000f).coerceIn(0f, maxFadeSec),
+                                range = 0f..maxFadeSec,
+                                onValueChange = { onSetFades(activeClip.fadeInMs, (it * 1000f).roundToLong()) },
+                                onValueChangeFinished = onCommitContinuousEdit,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
 
                     TrimSubControl.NONE -> Unit
                 }
@@ -232,7 +608,7 @@ fun EditorToolPanelContent(
 
             EditorToolTab.SPEED -> {
                 if (activeClip == null) return@Column
-                val speeds = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
+                val speeds = listOf(0.5f, 0.75f, 1f, 1.5f, 2f, 3f)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -240,70 +616,73 @@ fun EditorToolPanelContent(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilterChip(
-                        selected = speedSubControl == SpeedSubControl.CUSTOM_SPEED,
-                        onClick = { speedSubControl = SpeedSubControl.CUSTOM_SPEED },
-                        label = {
-                            Text(
-                                text = String.format(Locale.US, "Speed %.2fx", activeClip.speed),
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        },
-                        colors = selectedPrimaryChipColors()
-                    )
-                    FilterChip(
-                        selected = speedSubControl == SpeedSubControl.FADE_IN,
-                        onClick = { speedSubControl = SpeedSubControl.FADE_IN },
-                        label = {
-                            Text(
-                                text = String.format(Locale.US, "Fade In %.1fs", activeClip.fadeInMs / 1000f),
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        },
-                        colors = selectedPrimaryChipColors()
-                    )
-                    FilterChip(
-                        selected = speedSubControl == SpeedSubControl.FADE_OUT,
-                        onClick = { speedSubControl = SpeedSubControl.FADE_OUT },
-                        label = {
-                            Text(
-                                text = String.format(Locale.US, "Fade Out %.1fs", activeClip.fadeOutMs / 1000f),
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        },
-                        colors = selectedPrimaryChipColors()
-                    )
-                    speeds.forEach { spd ->
-                        val selected = abs(activeClip.speed - spd) < 0.02f
-                        FilterChip(
-                            selected = selected,
+                    if (!activeClip.isImage) {
+                        CompactToolTogglePill(
+                            label = String.format(Locale.US, "Speed %.2fx", activeClip.speed),
+                            selected = speedSubControl == SpeedSubControl.CUSTOM_SPEED,
                             onClick = {
-                                speedSubControl = SpeedSubControl.CUSTOM_SPEED
-                                onSetSpeed(spd, true)
-                            },
-                            label = {
-                                Text(
-                                    text = String.format(Locale.US, "%.2gx", spd),
-                                    style = KrypticMonoStyle.copy(fontSize = 11.sp)
-                                )
-                            },
-                            colors = selectedPrimaryChipColors()
+                                speedSubControl = if (speedSubControl == SpeedSubControl.CUSTOM_SPEED) SpeedSubControl.NONE else SpeedSubControl.CUSTOM_SPEED
+                            }
+                        )
+                        speeds.forEach { spd ->
+                            val selected = abs(activeClip.speed - spd) < 0.02f
+                            CompactToolTogglePill(
+                                label = String.format(Locale.US, "%.2gx", spd),
+                                selected = selected,
+                                onClick = { onSetSpeed(spd, true) }
+                            )
+                        }
+                    } else {
+                        CompactToolTogglePill(
+                            label = String.format(Locale.US, "Duration %.1fs", activeClip.effectiveDurationMs / 1000f),
+                            icon = Icons.Rounded.Timer,
+                            selected = speedSubControl == SpeedSubControl.CUSTOM_SPEED,
+                            onClick = {
+                                speedSubControl = if (speedSubControl == SpeedSubControl.CUSTOM_SPEED) SpeedSubControl.NONE else SpeedSubControl.CUSTOM_SPEED
+                            }
                         )
                     }
+                    CompactToolTogglePill(
+                        label = String.format(Locale.US, "Fade In %.1fs", activeClip.fadeInMs / 1000f),
+                        selected = speedSubControl == SpeedSubControl.FADE_IN,
+                        onClick = {
+                            speedSubControl = if (speedSubControl == SpeedSubControl.FADE_IN) SpeedSubControl.NONE else SpeedSubControl.FADE_IN
+                        }
+                    )
+                    CompactToolTogglePill(
+                        label = String.format(Locale.US, "Fade Out %.1fs", activeClip.fadeOutMs / 1000f),
+                        selected = speedSubControl == SpeedSubControl.FADE_OUT,
+                        onClick = {
+                            speedSubControl = if (speedSubControl == SpeedSubControl.FADE_OUT) SpeedSubControl.NONE else SpeedSubControl.FADE_OUT
+                        }
+                    )
                 }
 
                 val maxFadeSec = (activeClip.effectiveDurationMs / 2000f).coerceAtLeast(0.5f)
                 when (speedSubControl) {
-                    SpeedSubControl.CUSTOM_SPEED -> LabeledSlider(
-                        label = "Playback Speed",
-                        valueText = String.format(Locale.US, "%.2fx", activeClip.speed),
-                        value = activeClip.speed,
-                        range = 0.25f..4f,
-                        onValueChange = { onSetSpeed(it, false) },
-                        onValueChangeFinished = onCommitContinuousEdit
-                    )
+                    SpeedSubControl.CUSTOM_SPEED -> {
+                        if (activeClip.isImage) {
+                            CompactLabeledSlider(
+                                label = "Photo Duration",
+                                valueText = String.format(Locale.US, "%.1fs", activeClip.effectiveDurationMs / 1000f),
+                                value = activeClip.effectiveDurationMs.toFloat(),
+                                range = 500f..EditorClip.MAX_IMAGE_DURATION_MS.toFloat(),
+                                onValueChange = { onSetImageDuration(it.roundToLong(), false) },
+                                onValueChangeFinished = onCommitContinuousEdit
+                            )
+                        } else {
+                            CompactLabeledSlider(
+                                label = "Speed",
+                                valueText = String.format(Locale.US, "%.2fx", activeClip.speed),
+                                value = activeClip.speed,
+                                range = 0.25f..4f,
+                                onValueChange = { onSetSpeed(it, false) },
+                                onValueChangeFinished = onCommitContinuousEdit
+                            )
+                        }
+                    }
 
-                    SpeedSubControl.FADE_IN -> LabeledSlider(
+                    SpeedSubControl.FADE_IN -> CompactLabeledSlider(
                         label = "Fade In",
                         valueText = String.format(Locale.US, "%.1fs", activeClip.fadeInMs / 1000f),
                         value = (activeClip.fadeInMs / 1000f).coerceIn(0f, maxFadeSec),
@@ -312,7 +691,7 @@ fun EditorToolPanelContent(
                         onValueChangeFinished = onCommitContinuousEdit
                     )
 
-                    SpeedSubControl.FADE_OUT -> LabeledSlider(
+                    SpeedSubControl.FADE_OUT -> CompactLabeledSlider(
                         label = "Fade Out",
                         valueText = String.format(Locale.US, "%.1fs", activeClip.fadeOutMs / 1000f),
                         value = (activeClip.fadeOutMs / 1000f).coerceIn(0f, maxFadeSec),
@@ -320,6 +699,8 @@ fun EditorToolPanelContent(
                         onValueChange = { onSetFades(activeClip.fadeInMs, (it * 1000f).roundToLong()) },
                         onValueChangeFinished = onCommitContinuousEdit
                     )
+
+                    SpeedSubControl.NONE -> Unit
                 }
             }
 
@@ -328,70 +709,58 @@ fun EditorToolPanelContent(
                 val grade = activeClip.colorGrade
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = colorSubTab == 0,
-                            onClick = { colorSubTab = 0 },
-                            label = { Text("Presets") },
-                            colors = selectedPrimaryChipColors()
-                        )
-                        FilterChip(
-                            selected = colorSubTab == 1,
-                            onClick = { colorSubTab = 1 },
-                            label = { Text("Adjust") },
-                            colors = selectedPrimaryChipColors()
-                        )
+                    CompactToolTogglePill(
+                        label = "Presets",
+                        selected = colorSubTab == 0,
+                        onClick = { colorSubTab = 0 }
+                    )
+                    CompactToolTogglePill(
+                        label = "Adjust",
+                        selected = colorSubTab == 1,
+                        onClick = {
+                            colorSubTab = 1
+                            if (adjustParamIndex < 0) adjustParamIndex = 0
+                        }
+                    )
+                    if (colorSubTab == 0) {
+                        EditorColorPresets.all.forEach { preset ->
+                            CompactToolTogglePill(
+                                label = preset.presetName,
+                                selected = grade.presetName == preset.presetName,
+                                onClick = { onApplyPreset(preset) }
+                            )
+                        }
+                    } else {
+                        val params = listOf("Bright", "Contrast", "Saturation", "Warmth", "Sharpen", "Vignette")
+                        params.forEachIndexed { idx, label ->
+                            CompactToolTogglePill(
+                                label = label,
+                                selected = adjustParamIndex == idx,
+                                onClick = {
+                                    adjustParamIndex = if (adjustParamIndex == idx) -1 else idx
+                                }
+                            )
+                        }
                     }
                     IconButton(onClick = { onApplyPreset(EditorColorGrade()) }) {
                         Icon(
                             Icons.Rounded.Refresh,
                             contentDescription = "Reset color",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
 
-                if (colorSubTab == 0) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        EditorColorPresets.all.forEach { preset ->
-                            val selected = grade.presetName == preset.presetName
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onApplyPreset(preset) },
-                                label = { Text(preset.presetName, style = MaterialTheme.typography.labelMedium) },
-                                colors = selectedPrimaryChipColors()
-                            )
-                        }
-                    }
-                } else {
-                    val params = listOf("Bright", "Contrast", "Saturation", "Warmth", "Sharpen", "Vignette")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        params.forEachIndexed { idx, label ->
-                            FilterChip(
-                                selected = adjustParamIndex == idx,
-                                onClick = { adjustParamIndex = idx },
-                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                                colors = selectedPrimaryChipColors()
-                            )
-                        }
-                    }
+                if (colorSubTab == 1 && adjustParamIndex >= 0) {
                     when (adjustParamIndex) {
-                        0 -> LabeledSlider(
+                        0 -> CompactLabeledSlider(
                             label = "Brightness",
                             valueText = String.format(Locale.US, "%+.2f", grade.brightness),
                             value = grade.brightness,
@@ -399,7 +768,7 @@ fun EditorToolPanelContent(
                             onValueChange = { v -> onUpdateGrade { it.copy(brightness = v, presetName = "Custom") } },
                             onValueChangeFinished = onCommitContinuousEdit
                         )
-                        1 -> LabeledSlider(
+                        1 -> CompactLabeledSlider(
                             label = "Contrast",
                             valueText = String.format(Locale.US, "%.2f", grade.contrast),
                             value = grade.contrast,
@@ -407,7 +776,7 @@ fun EditorToolPanelContent(
                             onValueChange = { v -> onUpdateGrade { it.copy(contrast = v, presetName = "Custom") } },
                             onValueChangeFinished = onCommitContinuousEdit
                         )
-                        2 -> LabeledSlider(
+                        2 -> CompactLabeledSlider(
                             label = "Saturation",
                             valueText = String.format(Locale.US, "%.2f", grade.saturation),
                             value = grade.saturation,
@@ -415,7 +784,7 @@ fun EditorToolPanelContent(
                             onValueChange = { v -> onUpdateGrade { it.copy(saturation = v, presetName = "Custom") } },
                             onValueChangeFinished = onCommitContinuousEdit
                         )
-                        3 -> LabeledSlider(
+                        3 -> CompactLabeledSlider(
                             label = "Warmth",
                             valueText = String.format(Locale.US, "%+.2f", grade.warmth),
                             value = grade.warmth,
@@ -423,7 +792,7 @@ fun EditorToolPanelContent(
                             onValueChange = { v -> onUpdateGrade { it.copy(warmth = v, presetName = "Custom") } },
                             onValueChangeFinished = onCommitContinuousEdit
                         )
-                        4 -> LabeledSlider(
+                        4 -> CompactLabeledSlider(
                             label = "Sharpen",
                             valueText = "${(grade.sharpen * 100).roundToInt()}%",
                             value = grade.sharpen,
@@ -431,7 +800,7 @@ fun EditorToolPanelContent(
                             onValueChange = { v -> onUpdateGrade { it.copy(sharpen = v, presetName = "Custom") } },
                             onValueChangeFinished = onCommitContinuousEdit
                         )
-                        else -> LabeledSlider(
+                        else -> CompactLabeledSlider(
                             label = "Vignette",
                             valueText = "${(grade.vignette * 100).roundToInt()}%",
                             value = grade.vignette,
@@ -449,35 +818,46 @@ fun EditorToolPanelContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AspectRatioPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = project.aspectRatio == preset,
-                            onClick = { onSetAspectRatio(preset) },
-                            label = { Text(preset.label) },
-                            colors = selectedPrimaryChipColors()
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CompactToolAction(Icons.Rounded.Rotate90DegreesCw, "Rotate ${activeClip.rotationDeg}°", onRotate90, "editor_rotate")
+                    CompactToolTogglePill(
+                        label = "Ratio ${project.aspectRatio.label}",
+                        selected = frameSubControl == FrameSubControl.RATIO,
+                        onClick = {
+                            frameSubControl = if (frameSubControl == FrameSubControl.RATIO) FrameSubControl.NONE else FrameSubControl.RATIO
+                        }
+                    )
+                    CompactToolAction(Icons.Rounded.Rotate90DegreesCw, "${activeClip.rotationDeg}°", onRotate90, "editor_rotate")
                     CompactToolAction(Icons.Rounded.Flip, if (activeClip.flipH) "Flip H ✓" else "Flip H", onFlipH, "editor_flip_h")
                     CompactToolAction(Icons.Rounded.Flip, if (activeClip.flipV) "Flip V ✓" else "Flip V", onFlipV, "editor_flip_v")
                     CompactToolTogglePill(
                         label = "Opacity ${(activeClip.opacity * 100).roundToInt()}%",
                         icon = Icons.Rounded.Opacity,
-                        selected = showOpacitySlider,
-                        onClick = { showOpacitySlider = !showOpacitySlider }
+                        selected = frameSubControl == FrameSubControl.OPACITY,
+                        onClick = {
+                            frameSubControl = if (frameSubControl == FrameSubControl.OPACITY) FrameSubControl.NONE else FrameSubControl.OPACITY
+                        }
                     )
                 }
-                if (showOpacitySlider) {
-                    LabeledSlider(
+
+                when (frameSubControl) {
+                    FrameSubControl.RATIO -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AspectRatioPreset.entries.forEach { preset ->
+                            CompactToolTogglePill(
+                                label = preset.label,
+                                selected = project.aspectRatio == preset,
+                                onClick = { onSetAspectRatio(preset) }
+                            )
+                        }
+                    }
+
+                    FrameSubControl.OPACITY -> CompactLabeledSlider(
                         label = "Opacity",
                         valueText = "${(activeClip.opacity * 100).roundToInt()}%",
                         value = activeClip.opacity,
@@ -485,6 +865,8 @@ fun EditorToolPanelContent(
                         onValueChange = onSetOpacity,
                         onValueChangeFinished = onCommitContinuousEdit
                     )
+
+                    FrameSubControl.NONE -> Unit
                 }
             }
 
@@ -495,269 +877,99 @@ fun EditorToolPanelContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text(
-                                text = "Text overlays",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Add a caption, then drag it on the preview",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = "Add title or caption to timeline",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
                         Button(
                             onClick = { showAddTextDialog = true },
                             shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("editor_add_text_button")
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add Text")
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Add Text", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 } else {
-                    val selectedOv = activeText ?: project.textOverlays.first()
-
-                    // Compact overlay switcher + Add pill when multiple overlays exist, or single compact header
-                    if (project.textOverlays.size > 1) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            project.textOverlays.forEach { ov ->
-                                FilterChip(
-                                    selected = selectedOv.id == ov.id,
-                                    onClick = { onSelectText(ov.id) },
-                                    leadingIcon = { Icon(Icons.Rounded.Title, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = {
-                                        Text(
-                                            text = ov.text.take(18),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    colors = selectedPrimaryChipColors()
-                                )
-                            }
-                            CompactToolAction(Icons.Rounded.Add, "New", { showAddTextDialog = true }, "editor_add_text_button")
-                        }
-                    }
-
-                    // Single-row scrollable action pills (keeps Text panel ~56dp tall until user expands one parameter)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            onClick = { editingTextTarget = selectedOv },
-                            color = MaterialTheme.colorScheme.onSurface,
-                            contentColor = MaterialTheme.colorScheme.surface,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("editor_edit_text_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "Edit text", modifier = Modifier.size(16.dp))
-                                Text("Edit Text", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-
-                        CompactToolTogglePill(
-                            label = "Timing",
-                            icon = Icons.Rounded.Schedule,
-                            selected = textSubControl == TextSubControl.TIMING,
-                            onClick = {
-                                textSubControl = if (textSubControl == TextSubControl.TIMING) TextSubControl.NONE else TextSubControl.TIMING
-                            }
-                        )
-                        CompactToolTogglePill(
-                            label = "Size ${selectedOv.fontSizeSp.roundToInt()}sp",
-                            icon = Icons.Rounded.FormatSize,
-                            selected = textSubControl == TextSubControl.SIZE,
-                            onClick = {
-                                textSubControl = if (textSubControl == TextSubControl.SIZE) TextSubControl.NONE else TextSubControl.SIZE
-                            }
-                        )
-                        CompactToolTogglePill(
-                            label = "Color",
-                            icon = Icons.Rounded.Palette,
-                            swatchColor = Color(selectedOv.colorHex),
-                            selected = textSubControl == TextSubControl.COLOR,
-                            onClick = {
-                                textSubControl = if (textSubControl == TextSubControl.COLOR) TextSubControl.NONE else TextSubControl.COLOR
-                            }
-                        )
-                        CompactToolTogglePill(
-                            label = if (selectedOv.hasBackgroundPill) "Pill On" else "Pill Off",
-                            selected = selectedOv.hasBackgroundPill,
-                            onClick = {
-                                onUpdateText(selectedOv.id, true) { it.copy(hasBackgroundPill = !it.hasBackgroundPill) }
-                            }
-                        )
-                        if (project.textOverlays.size == 1) {
-                            CompactToolAction(Icons.Rounded.Add, "Add", { showAddTextDialog = true }, "editor_add_text_button")
-                        }
-                        IconButton(onClick = { onDeleteText(selectedOv.id) }) {
-                            Icon(
-                                Icons.Rounded.Delete,
-                                contentDescription = "Delete text",
-                                tint = MaterialTheme.colorScheme.error
+                        project.textOverlays.forEach { ov ->
+                            CompactToolTogglePill(
+                                label = ov.text.take(14),
+                                icon = Icons.Rounded.Title,
+                                selected = activeText?.id == ov.id,
+                                onClick = { onSelectText(ov.id) }
                             )
                         }
-                    }
-
-                    // Expanded single sub-control
-                    when (textSubControl) {
-                        TextSubControl.TIMING -> {
-                            val totalDur = project.totalDurationMs.coerceAtLeast(300L)
-                            val minSpan = 250L.coerceAtMost(totalDur)
-                            val safeEnd = selectedOv.endMs.coerceIn(minSpan, totalDur)
-                            val safeStart = selectedOv.startMs.coerceIn(0L, (safeEnd - minSpan).coerceAtLeast(0L))
-                            val startRangeEnd = (safeEnd - minSpan).coerceAtLeast(1L).toFloat()
-                            val endRangeStart = (safeStart + minSpan).coerceAtMost(totalDur).toFloat()
-                            val endRangeEnd = totalDur.toFloat().coerceAtLeast(endRangeStart + 1f)
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                LabeledSlider(
-                                    label = "Start",
-                                    valueText = formatShortTime(safeStart),
-                                    value = safeStart.toFloat(),
-                                    range = 0f..startRangeEnd,
-                                    onValueChange = { v ->
-                                        onUpdateText(selectedOv.id, false) { it.copy(startMs = v.roundToLong()) }
-                                    },
-                                    onValueChangeFinished = onCommitContinuousEdit,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                LabeledSlider(
-                                    label = "End",
-                                    valueText = formatShortTime(safeEnd),
-                                    value = safeEnd.toFloat(),
-                                    range = endRangeStart..endRangeEnd,
-                                    onValueChange = { v ->
-                                        onUpdateText(selectedOv.id, false) { it.copy(endMs = v.roundToLong()) }
-                                    },
-                                    onValueChangeFinished = onCommitContinuousEdit,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        TextSubControl.SIZE -> LabeledSlider(
-                            label = "Text Size",
-                            valueText = "${selectedOv.fontSizeSp.roundToInt()}sp",
-                            value = selectedOv.fontSizeSp,
-                            range = 14f..42f,
-                            onValueChange = { v ->
-                                onUpdateText(selectedOv.id, false) { it.copy(fontSizeSp = v) }
-                            },
-                            onValueChangeFinished = onCommitContinuousEdit
-                        )
-
-                        TextSubControl.COLOR -> Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf(0xFFFFFFFFL, 0xFFFDA811L, 0xFF56D4C2L, 0xFFFF6B57L, 0xFF101012L).forEach { hex ->
-                                val selected = selectedOv.colorHex == hex
-                                Box(
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(hex))
-                                        .border(
-                                            width = if (selected) 2.5.dp else 1.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f),
-                                            shape = CircleShape
-                                        )
-                                        .clickable {
-                                            onUpdateText(selectedOv.id, true) { it.copy(colorHex = hex) }
-                                        }
-                                )
-                            }
-                        }
-
-                        TextSubControl.NONE -> Unit
+                        CompactToolAction(Icons.Rounded.Add, "New", { showAddTextDialog = true }, "editor_add_text_button")
                     }
                 }
             }
 
             EditorToolTab.AUDIO -> {
-                // Single unified source selector row: [Clip Audio] + added tracks + [+ Track]
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilterChip(
-                        selected = selectedAudioTrackId == null,
-                        onClick = { selectedAudioTrackId = null },
-                        label = { Text("Clip Audio") },
-                        colors = selectedPrimaryChipColors()
+                    CompactToolTogglePill(
+                        label = "Clip Audio",
+                        selected = true,
+                        onClick = { onSelectAudioClip(null) }
                     )
                     project.audioTracks.forEach { track ->
-                        FilterChip(
-                            selected = selectedAudioTrackId == track.id,
-                            onClick = { selectedAudioTrackId = track.id },
-                            leadingIcon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = {
-                                Text(
-                                    text = track.displayName.take(16),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            colors = selectedPrimaryChipColors()
+                        CompactToolTogglePill(
+                            label = track.displayName.take(14),
+                            icon = Icons.Rounded.GraphicEq,
+                            selected = false,
+                            onClick = { onSelectAudioClip(track.id) }
                         )
                     }
                     CompactToolAction(
                         icon = Icons.Rounded.Add,
-                        label = "Add Track",
+                        label = "Import Audio",
                         onClick = onPickAudioTrack,
-                        testTag = "editor_add_audio_button"
+                        testTag = "editor_add_audio_button",
+                        tint = MaterialTheme.colorScheme.tertiary
                     )
                 }
 
-                val selectedExtra = project.audioTracks.firstOrNull { it.id == selectedAudioTrackId }
-                if (selectedExtra == null) {
-                    if (activeClip != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                if (activeClip != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = onToggleClipMute,
+                            enabled = activeClip.hasAudio && !activeClip.isImage,
+                            modifier = Modifier.testTag("editor_clip_mute")
                         ) {
-                            IconButton(onClick = onToggleClipMute, modifier = Modifier.testTag("editor_clip_mute")) {
-                                Icon(
-                                    imageVector = if (activeClip.muted || !activeClip.hasAudio) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = "Toggle clip audio mute",
-                                    tint = if (activeClip.muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
-                                )
-                            }
-                            LabeledSlider(
-                                label = "Clip Volume",
+                            Icon(
+                                imageVector = if (activeClip.muted || !activeClip.hasAudio) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "Toggle clip audio mute",
+                                tint = if (activeClip.muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        if (activeClip.hasAudio && !activeClip.isImage) {
+                            CompactLabeledSlider(
+                                label = "Clip Level",
                                 valueText = if (activeClip.muted) "Muted" else "${(activeClip.volume * 100).roundToInt()}%",
                                 value = if (activeClip.muted) 0f else activeClip.volume,
                                 range = 0f..1.5f,
@@ -765,76 +977,18 @@ fun EditorToolPanelContent(
                                 onValueChangeFinished = onCommitContinuousEdit,
                                 modifier = Modifier.weight(1f)
                             )
-                        }
-                    }
-                } else {
-                    val totalDur = project.totalDurationMs.coerceAtLeast(300L)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        IconButton(onClick = { onToggleAudioTrackMute(selectedExtra.id) }) {
-                            Icon(
-                                if (selectedExtra.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = "Mute audio track",
-                                tint = if (selectedExtra.muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                        } else {
+                            Text(
+                                text = if (activeClip.isImage) "Photo clip has no audio · Import Audio above" else "Video clip has no audio stream",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
                             )
                         }
-                        FilterChip(
-                            selected = audioSubControl == AudioSubControl.LEVEL,
-                            onClick = { audioSubControl = AudioSubControl.LEVEL },
-                            label = { Text("Level ${(selectedExtra.volume * 100).roundToInt()}%") },
-                            colors = selectedPrimaryChipColors()
-                        )
-                        FilterChip(
-                            selected = audioSubControl == AudioSubControl.OFFSET,
-                            onClick = { audioSubControl = AudioSubControl.OFFSET },
-                            label = { Text("Start ${formatShortTime(selectedExtra.startOffsetMs)}") },
-                            colors = selectedPrimaryChipColors()
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        IconButton(onClick = {
-                            onDeleteAudioTrack(selectedExtra.id)
-                            selectedAudioTrackId = null
-                        }) {
-                            Icon(
-                                Icons.Rounded.Delete,
-                                contentDescription = "Remove audio track",
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-
-                    if (audioSubControl == AudioSubControl.LEVEL) {
-                        LabeledSlider(
-                            label = "Track Level",
-                            valueText = if (selectedExtra.muted) "Muted" else "${(selectedExtra.volume * 100).roundToInt()}%",
-                            value = if (selectedExtra.muted) 0f else selectedExtra.volume,
-                            range = 0f..1.5f,
-                            onValueChange = { v ->
-                                onUpdateAudioTrack(selectedExtra.id, false) {
-                                    it.copy(volume = v, muted = v <= 0.001f)
-                                }
-                            },
-                            onValueChangeFinished = onCommitContinuousEdit
-                        )
-                    } else {
-                        LabeledSlider(
-                            label = "Start Time",
-                            valueText = formatShortTime(selectedExtra.startOffsetMs),
-                            value = selectedExtra.startOffsetMs.toFloat(),
-                            range = 0f..(totalDur - 200L).coerceAtLeast(1L).toFloat(),
-                            onValueChange = { v ->
-                                onUpdateAudioTrack(selectedExtra.id, false) {
-                                    it.copy(startOffsetMs = v.roundToLong())
-                                }
-                            },
-                            onValueChangeFinished = onCommitContinuousEdit
-                        )
                     }
                 }
             }
+        }
         }
     }
 
@@ -905,6 +1059,21 @@ fun EditorToolPanelContent(
 }
 
 @Composable
+private fun LockedTrackPill() {
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
+        Text("Locked", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
 private fun selectedPrimaryChipColors() = FilterChipDefaults.filterChipColors(
     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
     selectedLabelColor = MaterialTheme.colorScheme.primary,
@@ -919,21 +1088,27 @@ private fun CompactToolAction(
     testTag: String,
     tint: Color = MaterialTheme.colorScheme.onSurface
 ) {
-    Surface(
-        onClick = onClick,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = CircleShape,
+    Box(
         modifier = Modifier
             .height(48.dp)
-            .testTag(testTag)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = CircleShape,
+            modifier = Modifier.height(34.dp)
         ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(17.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, color = tint)
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(15.dp))
+                Text(label, style = MaterialTheme.typography.labelMedium, color = tint, maxLines = 1)
+            }
         }
     }
 }
@@ -948,36 +1123,49 @@ private fun CompactToolTogglePill(
 ) {
     val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
     val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    Surface(
-        onClick = onClick,
-        color = bg,
-        shape = CircleShape,
-        modifier = Modifier.height(48.dp)
+    Box(
+        modifier = Modifier
+            .height(48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            color = bg,
+            shape = CircleShape,
+            modifier = Modifier.height(34.dp)
         ) {
-            if (icon != null && swatchColor == null) {
-                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(17.dp))
-            }
-            Text(label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1)
-            if (swatchColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(swatchColor)
-                        .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (icon != null && swatchColor == null) {
+                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = fg,
+                    maxLines = 1
                 )
+                if (swatchColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor)
+                            .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LabeledSlider(
+private fun CompactLabeledSlider(
     label: String,
     valueText: String,
     value: Float,
@@ -991,9 +1179,10 @@ private fun LabeledSlider(
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(valueText, style = KrypticMonoStyle.copy(fontSize = 11.sp), color = MaterialTheme.colorScheme.primary)
         }
         Slider(
@@ -1005,7 +1194,9 @@ private fun LabeledSlider(
                 thumbColor = MaterialTheme.colorScheme.primary,
                 activeTrackColor = MaterialTheme.colorScheme.primary
             ),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
         )
     }
 }
@@ -1106,7 +1297,7 @@ fun EditorExportBottomSheet(
                     }
 
                     if (!settings.useHardwareEncoder) {
-                        LabeledSlider(
+                        CompactLabeledSlider(
                             label = "Quality (CRF — lower is sharper)",
                             valueText = "CRF ${settings.crf}",
                             value = settings.crf.toFloat(),

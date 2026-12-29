@@ -197,6 +197,7 @@ fun ExplorerScreen(
     onOpenItemActions: (ExplorerItem) -> Unit,
     onDismissItemActions: () -> Unit,
     onSendToEditor: (Uri) -> Unit,
+    onSendMultipleToEditor: ((List<Uri>) -> Unit)? = null,
     onSendToDismantle: (List<Uri>) -> Unit,
     onShareUris: (List<Uri>) -> Unit,
     onRequestDeleteSingle: (ExplorerItem) -> Unit,
@@ -285,6 +286,7 @@ fun ExplorerScreen(
                         it.name.endsWith(".pdf", ignoreCase = true) || it.mimeType == "application/pdf"
                     }
                     val singleEditableVideo = videoTargets.singleOrNull()
+                    val mediaTargets = allFiles.filter { it.isVideo || it.isImage }
                     SelectionOverflowTopBar(
                         selectedCount = uiState.selectedKeys.size,
                         allSelected = allSelected,
@@ -293,6 +295,14 @@ fun ExplorerScreen(
                         onSelectAllToggle = {
                             if (allSelected) onClearSelection() else onSelectAll()
                         },
+                        onAddToEditor = if (mediaTargets.isNotEmpty() && onSendMultipleToEditor != null) {
+                            {
+                                val uris = mediaTargets.map { it.uri }
+                                onClearSelection()
+                                onSendMultipleToEditor(uris)
+                            }
+                        } else null,
+                        addToEditorLabel = if (mediaTargets.size > 1) "Add ${mediaTargets.size} clips to Editor" else "Add to Editor",
                         onEdit = singleEditableVideo?.let { vid ->
                             {
                                 val uri = vid.uri
