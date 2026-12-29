@@ -17,6 +17,7 @@ import com.example.model.EditorProject
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorTrack
 import com.example.model.EditorTrackType
+import com.example.model.HslBandShift
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -457,8 +458,20 @@ object EditorStorage {
                         put("contrast", c.colorGrade.contrast.toDouble())
                         put("saturation", c.colorGrade.saturation.toDouble())
                         put("warmth", c.colorGrade.warmth.toDouble())
+                        put("tint", c.colorGrade.tint.toDouble())
+                        put("highlights", c.colorGrade.highlights.toDouble())
+                        put("shadows", c.colorGrade.shadows.toDouble())
                         put("sharpen", c.colorGrade.sharpen.toDouble())
                         put("vignette", c.colorGrade.vignette.toDouble())
+                        put("hslBands", JSONArray().apply {
+                            c.colorGrade.normalizedBands().forEach { b ->
+                                put(JSONObject().apply {
+                                    put("hue", b.hue.toDouble())
+                                    put("sat", b.saturation.toDouble())
+                                    put("lum", b.luminance.toDouble())
+                                })
+                            }
+                        })
                         put("presetName", c.colorGrade.presetName)
                     })
                 })
@@ -472,7 +485,10 @@ object EditorStorage {
                     put("text", t.text)
                     put("startMs", t.startMs)
                     put("endMs", t.endMs)
+                    put("normalizedX", t.normalizedX.toDouble())
                     put("normalizedY", t.normalizedY.toDouble())
+                    put("scale", t.scale.toDouble())
+                    put("rotationDeg", t.rotationDeg.toDouble())
                     put("fontSizeSp", t.fontSizeSp.toDouble())
                     put("colorHex", t.colorHex)
                     put("hasBackgroundPill", t.hasBackgroundPill)
@@ -574,13 +590,28 @@ object EditorStorage {
                     isReversed = hasRev,
                     reversedCachePath = if (hasRev) revPath else null,
                     colorGrade = if (g != null) {
+                        val bandsArr = g.optJSONArray("hslBands")
+                        val decodedBands = List(HslBandShift.BAND_COUNT) { idx ->
+                            val bo = bandsArr?.optJSONObject(idx)
+                            if (bo != null) {
+                                HslBandShift(
+                                    hue = bo.optDouble("hue", 0.0).toFloat(),
+                                    saturation = bo.optDouble("sat", 0.0).toFloat(),
+                                    luminance = bo.optDouble("lum", 0.0).toFloat()
+                                )
+                            } else HslBandShift()
+                        }
                         EditorColorGrade(
                             brightness = g.optDouble("brightness", 0.0).toFloat(),
                             contrast = g.optDouble("contrast", 1.0).toFloat(),
                             saturation = g.optDouble("saturation", 1.0).toFloat(),
                             warmth = g.optDouble("warmth", 0.0).toFloat(),
+                            tint = g.optDouble("tint", 0.0).toFloat(),
+                            highlights = g.optDouble("highlights", 0.0).toFloat(),
+                            shadows = g.optDouble("shadows", 0.0).toFloat(),
                             sharpen = g.optDouble("sharpen", 0.0).toFloat(),
                             vignette = g.optDouble("vignette", 0.0).toFloat(),
+                            hslBands = decodedBands,
                             presetName = g.optString("presetName", "Original")
                         )
                     } else EditorColorGrade()
@@ -601,7 +632,10 @@ object EditorStorage {
                     text = t.optString("text"),
                     startMs = t.optLong("startMs"),
                     endMs = t.optLong("endMs"),
+                    normalizedX = t.optDouble("normalizedX", 0.5).toFloat(),
                     normalizedY = t.optDouble("normalizedY", 0.78).toFloat(),
+                    scale = t.optDouble("scale", 1.0).toFloat(),
+                    rotationDeg = t.optDouble("rotationDeg", 0.0).toFloat(),
                     fontSizeSp = t.optDouble("fontSizeSp", 22.0).toFloat(),
                     colorHex = t.optLong("colorHex", 0xFFFFFFFFL),
                     hasBackgroundPill = t.optBoolean("hasBackgroundPill", true),

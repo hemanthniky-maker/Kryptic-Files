@@ -14,6 +14,7 @@ import com.example.model.EditorToolTab
 import com.example.model.EditorTrack
 import com.example.model.EditorTrackType
 import com.example.model.ExportResolution
+import com.example.model.HslBandShift
 import com.example.ui.EditorViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -429,5 +430,54 @@ class EditorLogicUnitTest {
         val clampedTiny = EditorProject(clips = listOf(tiny)).ensureTracksAndClamp().clips.single()
         assertEquals(0.20f, clampedTiny.scale, 0.0001f)
         assertEquals(-180f, clampedTiny.freeRotationDeg, 0.0001f)
+    }
+
+    @Test
+    fun `text free transform clamps normalizedX Y scale rotation and tracks default`() {
+        val cleanText = EditorTextOverlay(id = "t_clean", text = "Hello")
+        assertTrue(cleanText.isTransformDefault)
+
+        val wildText = cleanText.copy(
+            normalizedX = 2.0f,
+            normalizedY = -0.5f,
+            scale = 9.0f,
+            rotationDeg = 270f
+        )
+        assertFalse(wildText.isTransformDefault)
+
+        val clamped = EditorProject(
+            clips = listOf(clip()),
+            textOverlays = listOf(wildText)
+        ).ensureTracksAndClamp().textOverlays.single()
+        assertEquals(0.92f, clamped.normalizedX, 0.0001f)
+        assertEquals(0.08f, clamped.normalizedY, 0.0001f)
+        assertEquals(3.0f, clamped.scale, 0.0001f)
+        assertEquals(180f, clamped.rotationDeg, 0.0001f)
+
+        val smallText = cleanText.copy(normalizedX = -1f, normalizedY = 3f, scale = 0.05f, rotationDeg = -290f)
+        val clampedSmall = EditorProject(
+            clips = listOf(clip()),
+            textOverlays = listOf(smallText)
+        ).ensureTracksAndClamp().textOverlays.single()
+        assertEquals(0.08f, clampedSmall.normalizedX, 0.0001f)
+        assertEquals(0.92f, clampedSmall.normalizedY, 0.0001f)
+        assertEquals(0.4f, clampedSmall.scale, 0.0001f)
+        assertEquals(-180f, clampedSmall.rotationDeg, 0.0001f)
+    }
+
+    @Test
+    fun `extended color grade detects tint highlights shadows and hsl band shifts`() {
+        val neutral = EditorColorGrade()
+        assertTrue(neutral.isNeutral)
+        assertEquals(HslBandShift.BAND_COUNT, neutral.normalizedBands().size)
+
+        assertFalse(neutral.copy(tint = 0.2f).isNeutral)
+        assertFalse(neutral.copy(highlights = -0.35f).isNeutral)
+        assertFalse(neutral.copy(shadows = 0.4f).isNeutral)
+
+        val bands = neutral.normalizedBands().toMutableList()
+        bands[2] = HslBandShift(hue = 0.3f, saturation = -0.2f, luminance = 0.1f)
+        val withHsl = neutral.copy(hslBands = bands)
+        assertFalse(withHsl.isNeutral)
     }
 }

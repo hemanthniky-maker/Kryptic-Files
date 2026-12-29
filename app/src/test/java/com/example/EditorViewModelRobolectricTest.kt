@@ -6,11 +6,13 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.EditorStorage
 import com.example.model.EditorAudioTrack
 import com.example.model.EditorClip
+import com.example.model.EditorColorGrade
 import com.example.model.EditorProject
 import com.example.model.EditorTextOverlay
 import com.example.model.EditorToolTab
 import com.example.model.EditorTrack
 import com.example.model.EditorTrackType
+import com.example.model.HslBandShift
 import com.example.ui.EditorViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -452,5 +454,74 @@ class EditorViewModelRobolectricTest {
         val undoneImg = vm.uiState.value.project!!.clips.first { it.id == "img1" }
         assertEquals(1.65f, undoneImg.scale, 0.001f)
         assertEquals(-22.5f, undoneImg.freeRotationDeg, 0.001f)
+    }
+
+    @Test
+    fun `tool sheet expansion applyGradeToAll resetTextTransform and extended storage roundtrip work`() {
+        val vm = openTestProject(baseProject())
+
+        // Expanded sheet state toggles cleanly and collapses on clearSelection
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+        vm.setToolSheetExpanded(true)
+        assertTrue(vm.uiState.value.isToolSheetExpanded)
+        vm.clearSelection()
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+
+        // Extended color grade with HSL band shift + applyColorGradeToAllClips + storage roundtrip
+        vm.selectClip("clip1")
+        val customBands = HslBandShift.defaultBands().toMutableList().apply {
+            this[0] = HslBandShift(hue = 0.25f, saturation = -0.3f, luminance = 0.15f)
+        }
+        vm.updateActiveColorGrade(
+            transform = {
+                it.copy(
+                    tint = 0.18f,
+                    highlights = -0.22f,
+                    shadows = 0.35f,
+                    hslBands = customBands,
+                    presetName = "Custom"
+                )
+            },
+            recordUndo = true
+        )
+        vm.applyColorGradeToAllClips()
+        val clipsAfterApplyAll = vm.uiState.value.project!!.clips
+        assertEquals(2, clipsAfterApplyAll.size)
+        clipsAfterApplyAll.forEach { c ->
+            assertEquals(0.18f, c.colorGrade.tint, 0.001f)
+            assertEquals(-0.22f, c.colorGrade.highlights, 0.001f)
+            assertEquals(0.35f, c.colorGrade.shadows, 0.001f)
+            assertEquals(0.25f, c.colorGrade.normalizedBands()[0].hue, 0.001f)
+        }
+
+        // Text free transform update + reset + storage roundtrip
+        vm.selectTextOverlay("txt1")
+        vm.updateTextOverlay("txt1", recordUndo = true) {
+            it.copy(normalizedX = 0.32f, normalizedY = 0.44f, scale = 1.75f, rotationDeg = 28f)
+        }
+        val movedText = vm.uiState.value.project!!.textOverlays.first { it.id == "txt1" }
+        assertFalse(movedText.isTransformDefault)
+        assertEquals(0.32f, movedText.normalizedX, 0.001f)
+        assertEquals(1.75f, movedText.scale, 0.001f)
+        assertEquals(28f, movedText.rotationDeg, 0.001f)
+
+        val savedProj = vm.uiState.value.project!!
+        runBlocking { EditorStorage.saveDraft(app, savedProj) }
+        val reloaded = runBlocking { EditorStorage.loadDraft(app, savedProj.id) }!!
+        val reloadedClip2 = reloaded.clips.first { it.id == "img1" }
+        assertEquals(0.18f, reloadedClip2.colorGrade.tint, 0.001f)
+        assertEquals(-0.3f, reloadedClip2.colorGrade.normalizedBands()[0].saturation, 0.001f)
+        val reloadedTxt = reloaded.textOverlays.first { it.id == "txt1" }
+        assertEquals(0.32f, reloadedTxt.normalizedX, 0.001f)
+        assertEquals(1.75f, reloadedTxt.scale, 0.001f)
+        assertEquals(28f, reloadedTxt.rotationDeg, 0.001f)
+
+        vm.resetActiveTextTransform()
+        val resetTxt = vm.uiState.value.project!!.textOverlays.first { it.id == "txt1" }
+        assertTrue(resetTxt.isTransformDefault)
+        assertEquals(0.5f, resetTxt.normalizedX, 0.001f)
+        assertEquals(0.78f, resetTxt.normalizedY, 0.001f)
+        assertEquals(1f, resetTxt.scale, 0.001f)
+        assertEquals(0f, resetTxt.rotationDeg, 0.001f)
     }
 }

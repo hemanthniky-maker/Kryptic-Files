@@ -14,13 +14,13 @@ import android.view.ViewGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -121,11 +122,11 @@ fun KrypticEditorViewport(
 
     BoxWithConstraints(
         modifier = modifier
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.surface)
             .pointerInput(Unit) {
                 detectTapGestures { onClearAllSelection() }
             }
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("editor_viewport_root"),
         contentAlignment = Alignment.Center
     ) {
@@ -136,7 +137,7 @@ fun KrypticEditorViewport(
 
         var stageSize by remember { mutableStateOf(IntSize.Zero) }
         var isTransformingLayer by remember { mutableStateOf(false) }
-        var isDraggingText by remember { mutableStateOf(false) }
+        var isTransformingText by remember { mutableStateOf(false) }
         var showSnapCenterXGuide by remember { mutableStateOf(false) }
         var showSnapCenterYGuide by remember { mutableStateOf(false) }
         var showAngleSnapGuide by remember { mutableStateOf(false) }
@@ -159,12 +160,19 @@ fun KrypticEditorViewport(
         val dashStroke = remember {
             Stroke(width = 3.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f))
         }
+        val stageShape = remember { RoundedCornerShape(8.dp) }
+        val hasStageSelection = activeClip != null || activeTextId != null || isTransformingLayer || isTransformingText
 
         Box(
             modifier = Modifier
                 .size(fitW, fitH)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(stageShape)
                 .background(Color.Black)
+                .border(
+                    width = if (hasStageSelection) 1.5.dp else 1.dp,
+                    color = if (hasStageSelection) primaryColor.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.24f),
+                    shape = stageShape
+                )
                 .onSizeChanged { stageSize = it }
                 .testTag("editor_viewport_stage")
         ) {
@@ -452,17 +460,17 @@ fun KrypticEditorViewport(
                     }
             )
 
-            // Alignment guides while dragging text or manipulating active visual layer
-            if (isDraggingText || isTransformingLayer) {
+            // Alignment guides while transforming active clip or text layer
+            if (isTransformingText || isTransformingLayer) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = size.width / 2f
                     val cy = size.height / 2f
-                    if (isDraggingText || showSnapCenterXGuide) {
+                    if (showSnapCenterXGuide) {
                         drawLine(
-                            color = primaryColor.copy(alpha = if (showSnapCenterXGuide) 0.9f else 0.45f),
+                            color = primaryColor.copy(alpha = 0.9f),
                             start = Offset(cx, 0f),
                             end = Offset(cx, size.height),
-                            strokeWidth = if (showSnapCenterXGuide) 2.5f else 1.5f
+                            strokeWidth = 2.5f
                         )
                     }
                     if (showSnapCenterYGuide) {
@@ -484,11 +492,12 @@ fun KrypticEditorViewport(
                 }
             }
 
-            // Visible text track overlays ordered by track orderIndex
+            // Visible text track overlays ordered by track orderIndex (free pan, pinch scale, 2-finger rotate)
             if (stageSize.width > 0 && stageSize.height > 0) {
                 val stageW = stageSize.width.toFloat()
                 val stageH = stageSize.height.toFloat()
                 val previewScale = minOf(stageW, stageH) / 360f
+                val maxTextWidthDp = with(density) { (stageW * 0.84f).toDp() }
                 val textTrackOrder = remember(project.textTracks) {
                     project.textTracks.associate { it.id to it.orderIndex }
                 }
@@ -501,7 +510,7 @@ fun KrypticEditorViewport(
                     .sortedBy { textTrackOrder[it.trackId] ?: 0 }
 
                 visibleTexts.forEach { ov ->
-                    var overlayHeightPx by remember(ov.id) { mutableIntStateOf(0) }
+                    var overlaySize by remember(ov.id) { mutableStateOf(IntSize.Zero) }
                     val latestOv by rememberUpdatedState(ov)
                     val latestOnUpdateText by rememberUpdatedState(onUpdateText)
                     val latestCommit by rememberUpdatedState(onCommitContinuousEdit)
@@ -516,19 +525,25 @@ fun KrypticEditorViewport(
                     val pillBgColor = if (ov.hasBackgroundPill) {
                         Color(ov.pillColorHex).copy(alpha = ov.pillOpacity.coerceIn(0f, 1f))
                     } else Color.Transparent
-                    val centerYPx = stageH * ov.normalizedY.coerceIn(0.10f, 0.90f)
-                    val topYPx = (centerYPx - overlayHeightPx / 2f)
-                        .coerceIn(stageH * 0.04f, (stageH - overlayHeightPx - stageH * 0.04f).coerceAtLeast(stageH * 0.04f))
-                        .roundToInt()
+
+                    val centerXPx = stageW * ov.normalizedX.coerceIn(0.08f, 0.92f)
+                    val centerYPx = stageH * ov.normalizedY.coerceIn(0.08f, 0.92f)
+                    val leftXPx = (centerXPx - overlaySize.width / 2f).roundToInt()
+                    val topYPx = (centerYPx - overlaySize.height / 2f).roundToInt()
 
                     Surface(
                         color = pillBgColor,
                         shape = RoundedCornerShape(pillRadiusDp),
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .offset { IntOffset(0, topYPx) }
-                            .padding(horizontal = 14.dp)
-                            .onSizeChanged { overlayHeightPx = it.height }
+                            .align(Alignment.TopStart)
+                            .offset { IntOffset(leftXPx, topYPx) }
+                            .widthIn(max = maxTextWidthDp)
+                            .onSizeChanged { overlaySize = it }
+                            .graphicsLayer {
+                                scaleX = ov.scale.coerceIn(0.4f, 3.0f)
+                                scaleY = ov.scale.coerceIn(0.4f, 3.0f)
+                                rotationZ = ov.rotationDeg.coerceIn(-180f, 180f)
+                            }
                             .then(
                                 if (isSelected) {
                                     Modifier.drawWithContent {
@@ -541,36 +556,101 @@ fun KrypticEditorViewport(
                                     }
                                 } else Modifier
                             )
-                            .pointerInput(ov.id, stageH) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        onSelectText(ov.id)
-                                        isDraggingText = true
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        val cur = latestOv
-                                        val deltaNorm = dragAmount.y / stageH.coerceAtLeast(1f)
-                                        val rawNextY = (cur.normalizedY + deltaNorm).coerceIn(0.10f, 0.90f)
-                                        val snapped = abs(rawNextY - 0.50f) < 0.025f
-                                        showSnapCenterYGuide = snapped
-                                        val nextY = if (snapped) 0.50f else rawNextY
-                                        latestOnUpdateText(cur.id, false) { it.copy(normalizedY = nextY) }
-                                    },
-                                    onDragEnd = {
-                                        isDraggingText = false
-                                        showSnapCenterYGuide = false
+                            .pointerInput(ov.id, stageW, stageH) {
+                                val touchSlop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    val canManipulate = !latestProject.isTrackLocked(latestOv.trackId)
+                                    var pastSlop = false
+                                    var didTransform = false
+                                    var zoomAccum = 1f
+                                    var rotAccum = 0f
+                                    var panAccum = Offset.Zero
+
+                                    var workX = latestOv.normalizedX
+                                    var workY = latestOv.normalizedY
+                                    var workScale = latestOv.scale
+                                    var workRot = latestOv.rotationDeg
+
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        if (event.changes.any { it.isConsumed }) break
+                                        val zoomChange = event.calculateZoom()
+                                        val rotChange = event.calculateRotation()
+                                        val panChange = event.calculatePan()
+
+                                        if (!pastSlop) {
+                                            zoomAccum *= zoomChange
+                                            rotAccum += rotChange
+                                            panAccum += panChange
+                                            val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                            val zoomMotion = abs(1f - zoomAccum) * centroidSize
+                                            val rotMotion = abs(rotAccum) * Math.PI.toFloat() * centroidSize / 180f
+                                            val panMotion = panAccum.getDistance()
+                                            if (zoomMotion > touchSlop || rotMotion > touchSlop || panMotion > touchSlop) {
+                                                pastSlop = true
+                                                onSelectText(latestOv.id)
+                                                if (canManipulate) {
+                                                    isTransformingText = true
+                                                }
+                                            }
+                                        }
+
+                                        if (pastSlop && canManipulate) {
+                                            if (abs(zoomChange - 1f) > 0.001f || abs(rotChange) > 0.05f || panChange != Offset.Zero) {
+                                                didTransform = true
+                                                workScale = (workScale * zoomChange).coerceIn(0.4f, 3.0f)
+                                                workX = (workX + panChange.x / stageW.coerceAtLeast(1f)).coerceIn(0.08f, 0.92f)
+                                                workY = (workY + panChange.y / stageH.coerceAtLeast(1f)).coerceIn(0.08f, 0.92f)
+                                                workRot = normalizeSignedDeg(workRot + rotChange)
+
+                                                val snapX = latestSnapEnabled && abs(workX - 0.50f) < 0.025f
+                                                val snapY = latestSnapEnabled && abs(workY - 0.50f) < 0.025f
+                                                val outX = if (snapX) 0.50f else workX
+                                                val outY = if (snapY) 0.50f else workY
+
+                                                var outRot = workRot
+                                                var snappedRot = false
+                                                if (latestSnapEnabled) {
+                                                    for (cardinal in listOf(0f, 90f, -90f, 180f, -180f)) {
+                                                        if (abs(workRot - cardinal) < 2.8f) {
+                                                            outRot = cardinal
+                                                            snappedRot = true
+                                                            break
+                                                        }
+                                                    }
+                                                }
+
+                                                showSnapCenterXGuide = snapX
+                                                showSnapCenterYGuide = snapY
+                                                showAngleSnapGuide = snappedRot
+
+                                                latestOnUpdateText(latestOv.id, false) {
+                                                    it.copy(
+                                                        normalizedX = outX,
+                                                        normalizedY = outY,
+                                                        scale = workScale,
+                                                        rotationDeg = outRot
+                                                    )
+                                                }
+                                            }
+                                            event.changes.forEach { ch ->
+                                                if (ch.positionChanged()) ch.consume()
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+
+                                    isTransformingText = false
+                                    showSnapCenterXGuide = false
+                                    showSnapCenterYGuide = false
+                                    showAngleSnapGuide = false
+
+                                    if (didTransform) {
                                         latestCommit()
-                                    },
-                                    onDragCancel = {
-                                        isDraggingText = false
-                                        showSnapCenterYGuide = false
-                                        latestCommit()
+                                    } else if (!pastSlop) {
+                                        onSelectText(latestOv.id)
                                     }
-                                )
-                            }
-                            .pointerInput(ov.id) {
-                                detectTapGestures { onSelectText(ov.id) }
+                                }
                             }
                     ) {
                         Text(
@@ -586,8 +666,16 @@ fun KrypticEditorViewport(
                 }
             }
 
-            // Live transform HUD pill during drag/pinch/rotate
-            if (isTransformingLayer && activeClip != null) {
+            // Live transform HUD pill during drag/pinch/rotate for active clip or active text
+            val hudText = project.textOverlays.firstOrNull { it.id == activeTextId }
+            val hudLabel = when {
+                isTransformingText && hudText != null ->
+                    String.format(Locale.US, "%.2fx · %+.0f°", hudText.scale, hudText.rotationDeg)
+                isTransformingLayer && activeClip != null ->
+                    String.format(Locale.US, "%.2fx · %+.0f°", activeClip.scale, activeClip.freeRotationDeg)
+                else -> null
+            }
+            if (hudLabel != null) {
                 Surface(
                     color = Color.Black.copy(alpha = 0.72f),
                     shape = CircleShape,
@@ -596,12 +684,7 @@ fun KrypticEditorViewport(
                         .padding(top = 8.dp)
                 ) {
                     Text(
-                        text = String.format(
-                            Locale.US,
-                            "%.2fx · %+.0f°",
-                            activeClip.scale,
-                            activeClip.freeRotationDeg
-                        ),
+                        text = hudLabel,
                         style = KrypticMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -678,22 +761,48 @@ private fun findTextureView(view: View): View? {
 private fun buildAndroidColorMatrix(grade: EditorColorGrade): ColorMatrix {
     val result = ColorMatrix()
 
-    val sat = ColorMatrix().apply { setSaturation(grade.saturation.coerceIn(0f, 2f)) }
+    val bands = grade.normalizedBands()
+    val nonNeutralCount = bands.count { !it.isNeutral }.coerceAtLeast(1)
+    val avgBandSat = bands.sumOf { it.saturation.toDouble() }.toFloat() / nonNeutralCount
+    val avgBandLum = bands.sumOf { it.luminance.toDouble() }.toFloat() / nonNeutralCount
+    val avgBandHue = bands.sumOf { it.hue.toDouble() }.toFloat() / nonNeutralCount
+
+    val effSat = (grade.saturation + avgBandSat * 0.45f).coerceIn(0f, 2f)
+    val sat = ColorMatrix().apply { setSaturation(effSat) }
     result.postConcat(sat)
 
-    val c = grade.contrast.coerceIn(0.5f, 1.8f)
-    val b = (grade.brightness.coerceIn(-0.5f, 0.5f) * 255f)
+    val c = (grade.contrast.coerceIn(0.5f, 1.8f) + (grade.highlights - grade.shadows) * 0.12f).coerceIn(0.5f, 1.9f)
+    val lumBias = grade.highlights * 0.12f + grade.shadows * 0.16f + avgBandLum * 0.18f
+    val b = ((grade.brightness.coerceIn(-0.5f, 0.5f) + lumBias) * 255f)
     val t = (-0.5f * c + 0.5f) * 255f + b
     val w = grade.warmth.coerceIn(-1f, 1f) * 26f
+    val tint = grade.tint.coerceIn(-1f, 1f) * 22f
 
     val bcw = ColorMatrix(
         floatArrayOf(
-            c, 0f, 0f, 0f, t + w,
-            0f, c, 0f, 0f, t,
-            0f, 0f, c, 0f, t - w,
+            c, 0f, 0f, 0f, t + w + tint * 0.5f,
+            0f, c, 0f, 0f, t - tint,
+            0f, 0f, c, 0f, t - w + tint * 0.5f,
             0f, 0f, 0f, 1f, 0f
         )
     )
     result.postConcat(bcw)
+
+    if (abs(avgBandHue) > 0.01f) {
+        val deg = (avgBandHue * 25f).coerceIn(-25f, 25f)
+        val rad = Math.toRadians(deg.toDouble())
+        val cosA = kotlin.math.cos(rad).toFloat()
+        val sinA = kotlin.math.sin(rad).toFloat()
+        val hueMat = ColorMatrix(
+            floatArrayOf(
+                0.213f + cosA * 0.787f - sinA * 0.213f, 0.715f - cosA * 0.715f - sinA * 0.715f, 0.072f - cosA * 0.072f + sinA * 0.928f, 0f, 0f,
+                0.213f - cosA * 0.213f + sinA * 0.143f, 0.715f + cosA * 0.285f + sinA * 0.140f, 0.072f - cosA * 0.072f - sinA * 0.283f, 0f, 0f,
+                0.213f - cosA * 0.213f - sinA * 0.787f, 0.715f - cosA * 0.715f + sinA * 0.715f, 0.072f + cosA * 0.928f + sinA * 0.072f, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        result.postConcat(hueMat)
+    }
+
     return result
 }

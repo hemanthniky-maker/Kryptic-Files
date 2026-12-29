@@ -136,6 +136,70 @@ private data class TrackVerticalBounds(
 )
 
 @Composable
+fun KrypticTimelineResizeHandle(
+    onResizeDeltaDp: (Float) -> Unit,
+    onResetHeight: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    var isResizingHandle by remember { mutableStateOf(false) }
+    val latestOnResizeDelta by rememberUpdatedState(onResizeDeltaDp)
+    val latestOnResetHeight by rememberUpdatedState(onResetHeight)
+    val primary = MaterialTheme.colorScheme.primary
+    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            isResizingHandle = true
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            latestOnResizeDelta(-dragAmount / density.density)
+                        },
+                        onDragEnd = { isResizingHandle = false },
+                        onDragCancel = { isResizingHandle = false }
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            latestOnResetHeight()
+                        }
+                    )
+                }
+                .testTag("timeline_resize_handle"),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(if (isResizingHandle) 54.dp else 40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (isResizingHandle) primary
+                        else outlineVariant.copy(alpha = 0.85f)
+                    )
+            )
+        }
+        HorizontalDivider(color = outlineVariant.copy(alpha = 0.25f))
+    }
+}
+
+@Composable
 fun KrypticEditorTimeline(
     project: EditorProject,
     activeClipId: String?,
@@ -150,8 +214,6 @@ fun KrypticEditorTimeline(
     reversingClipIds: Set<String> = emptySet(),
     maxTracksHeight: Dp = 260.dp,
     timelineHeightDp: Dp? = null,
-    onResizeTimelineDeltaDp: ((Float) -> Unit)? = null,
-    onResetTimelineHeight: (() -> Unit)? = null,
     onSeek: (Long) -> Unit,
     onSelectClip: (String) -> Unit,
     onSelectAudioClip: (String) -> Unit,
@@ -192,6 +254,7 @@ fun KrypticEditorTimeline(
     val verticalScrollState = rememberScrollState()
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     var isPinching by remember { mutableStateOf(false) }
+    var pinchSessionActive by remember { mutableStateOf(false) }
 
     val orderedTracks = remember(project.tracks) {
         project.timelineDisplayTracks()
@@ -309,10 +372,6 @@ fun KrypticEditorTimeline(
         return if (abs(best - safe) <= thresh) best else safe
     }
 
-    var isResizingHandle by remember { mutableStateOf(false) }
-    val latestOnResizeDelta by rememberUpdatedState(onResizeTimelineDeltaDp)
-    val latestOnResetHeight by rememberUpdatedState(onResetTimelineHeight)
-
     val containerHeightMod = if (timelineHeightDp != null) {
         Modifier.height(timelineHeightDp)
     } else {
@@ -325,62 +384,14 @@ fun KrypticEditorTimeline(
             .then(containerHeightMod)
             .background(surfaceLow)
     ) {
-        if (onResizeTimelineDeltaDp != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(22.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                isResizingHandle = true
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                latestOnResizeDelta?.invoke(-dragAmount / density.density)
-                            },
-                            onDragEnd = { isResizingHandle = false },
-                            onDragCancel = { isResizingHandle = false }
-                        )
-                    }
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestOnResetHeight?.invoke()
-                            }
-                        )
-                    }
-                    .testTag("timeline_resize_handle"),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(if (isResizingHandle) 54.dp else 40.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (isResizingHandle) primary
-                                else outlineVariant.copy(alpha = 0.85f)
-                            )
-                    )
-                }
-            }
-            HorizontalDivider(color = outlineVariant.copy(alpha = 0.25f))
-        }
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (timelineHeightDp != null) Modifier.weight(1f) else Modifier)
                 .pointerInput(Unit) {
-                    detectTapGestures { latestOnClearAllSelection() }
+                    detectTapGestures {
+                        if (!pinchSessionActive) latestOnClearAllSelection()
+                    }
                 }
                 .pointerInput(Unit) {
                     awaitEachGesture {
@@ -395,6 +406,7 @@ fun KrypticEditorTimeline(
                                         isPinching = true
                                         currentZoom = latestZoom
                                     }
+                                    pinchSessionActive = true
                                     val zoomFactor = event.calculateZoom()
                                     if (zoomFactor.isFinite() && abs(zoomFactor - 1f) > 0.004f) {
                                         val centroid = event.calculateCentroid(useCurrent = false)
@@ -413,15 +425,17 @@ fun KrypticEditorTimeline(
                                         val targetScroll = (anchorMs * newPxPerMs - laneX).coerceAtLeast(0f)
                                         horizontalScrollState.dispatchRawDelta(targetScroll - horizontalScrollState.value.toFloat())
                                     }
-                                    event.changes.forEach { change ->
-                                        if (change.positionChanged()) change.consume()
+                                    event.changes.forEach { change -> change.consume() }
+                                } else {
+                                    if (isPinching) isPinching = false
+                                    if (pinchSessionActive) {
+                                        event.changes.forEach { change -> change.consume() }
                                     }
-                                } else if (isPinching) {
-                                    isPinching = false
                                 }
                             } while (event.changes.any { it.pressed })
                         } finally {
                             isPinching = false
+                            pinchSessionActive = false
                         }
                     }
                 }
@@ -429,7 +443,7 @@ fun KrypticEditorTimeline(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(verticalScrollState, enabled = !isPinching)
+                    .verticalScroll(verticalScrollState, enabled = !isPinching && !pinchSessionActive)
             ) {
             // Fixed Left Track Header Rail (visually separated from timeline clips)
             Column(
@@ -679,7 +693,7 @@ fun KrypticEditorTimeline(
                 modifier = Modifier
                     .weight(1f)
                     .onSizeChanged { viewportWidthPx = it.width }
-                    .horizontalScroll(horizontalScrollState, enabled = !isPinching)
+                    .horizontalScroll(horizontalScrollState, enabled = !isPinching && !pinchSessionActive)
                     .padding(start = sidePadDp, end = sidePadDp, top = 4.dp, bottom = 4.dp)
             ) {
                 Column(
@@ -761,7 +775,9 @@ fun KrypticEditorTimeline(
                                     if (!track.visible) Modifier.alpha(0.45f) else Modifier
                                 )
                                 .pointerInput(track.id) {
-                                    detectTapGestures { latestOnClearAllSelection() }
+                                    detectTapGestures {
+                                        if (!pinchSessionActive) latestOnClearAllSelection()
+                                    }
                                 }
                                 .onGloballyPositioned { coords ->
                                     val b = coords.boundsInParent()
@@ -784,6 +800,7 @@ fun KrypticEditorTimeline(
                                             startDp = startDp,
                                             widthDp = widthDp,
                                             pxPerMsProvider = { latestPxPerMs },
+                                            isPinchingProvider = { pinchSessionActive },
                                             isSelected = isSelected,
                                             isTrackLocked = track.locked,
                                             isTrackMuted = track.muted,
@@ -893,6 +910,7 @@ fun KrypticEditorTimeline(
                                             startDp = startDp,
                                             widthDp = widthDp,
                                             pxPerMsProvider = { latestPxPerMs },
+                                            isPinchingProvider = { pinchSessionActive },
                                             isSelected = isSelected,
                                             isTrackLocked = track.locked,
                                             isTrackMuted = track.muted,
@@ -993,6 +1011,7 @@ fun KrypticEditorTimeline(
                                             startDp = startDp,
                                             widthDp = widthDp,
                                             pxPerMsProvider = { latestPxPerMs },
+                                            isPinchingProvider = { pinchSessionActive },
                                             isSelected = isSelected,
                                             isTrackLocked = track.locked,
                                             isDraggingSource = isBeingDragged,
@@ -1248,6 +1267,7 @@ fun KrypticEditorTimeline(
  */
 private fun Modifier.timelineClipBodyGestures(
     itemKey: String,
+    isPinchingProvider: () -> Boolean,
     isSelectedProvider: () -> Boolean,
     isTrackLockedProvider: () -> Boolean,
     onSelect: () -> Unit,
@@ -1266,6 +1286,8 @@ private fun Modifier.timelineClipBodyGestures(
     .pointerInput(itemKey) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            if (down.isConsumed || isPinchingProvider()) return@awaitEachGesture
+
             val touchSlop = viewConfiguration.touchSlop
             val longPressMs = viewConfiguration.longPressTimeoutMillis
 
@@ -1274,25 +1296,29 @@ private fun Modifier.timelineClipBodyGestures(
             var movedPastSlop = false
             var cancelledByPinch = false
             var liftedEarly = false
+            var upConsumedByOther = false
+            var lastUpChange: androidx.compose.ui.input.pointer.PointerInputChange? = null
 
             // Wait up to longPressTimeout for either quick tap, immediate drag, or long press
             val heldToLongPress = withTimeoutOrNull(longPressMs) {
                 while (true) {
                     val event = awaitPointerEvent()
-                    if (event.changes.count { it.pressed } >= 2) {
+                    if (isPinchingProvider() || event.changes.count { it.pressed } >= 2) {
                         cancelledByPinch = true
                         return@withTimeoutOrNull false
                     }
                     val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                     if (change == null || !change.pressed) {
                         liftedEarly = true
+                        upConsumedByOther = change?.isConsumed == true
+                        lastUpChange = change
                         return@withTimeoutOrNull false
                     }
                     val delta = change.positionChange()
                     totalDrag += delta
                     if (totalDrag.getDistance() > touchSlop) {
                         movedPastSlop = true
-                        if (isSelectedProvider() && !isTrackLockedProvider()) {
+                        if (isSelectedProvider() && !isTrackLockedProvider() && !change.isConsumed) {
                             change.consume()
                             isDragging = true
                             onDragStart()
@@ -1303,9 +1329,13 @@ private fun Modifier.timelineClipBodyGestures(
                 }
             }
 
-            if (cancelledByPinch) return@awaitEachGesture
+            if (cancelledByPinch || isPinchingProvider()) {
+                if (isDragging) onDragCancel()
+                return@awaitEachGesture
+            }
 
-            if (liftedEarly && !movedPastSlop) {
+            if (liftedEarly && !movedPastSlop && !upConsumedByOther) {
+                lastUpChange?.consume()
                 onSelect()
                 return@awaitEachGesture
             }
@@ -1318,12 +1348,13 @@ private fun Modifier.timelineClipBodyGestures(
 
                 while (true) {
                     val event = awaitPointerEvent()
-                    if (event.changes.count { it.pressed } >= 2) {
+                    if (isPinchingProvider() || event.changes.count { it.pressed } >= 2) {
                         if (decidedToDrag) onDragCancel()
                         return@awaitEachGesture
                     }
                     val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                     if (change == null || !change.pressed) {
+                        change?.consume()
                         if (decidedToDrag) {
                             onDragDrop()
                         } else {
@@ -1349,12 +1380,13 @@ private fun Modifier.timelineClipBodyGestures(
                 // Continue active middle-drag until pointer lifts
                 while (true) {
                     val event = awaitPointerEvent()
-                    if (event.changes.count { it.pressed } >= 2) {
+                    if (isPinchingProvider() || event.changes.count { it.pressed } >= 2) {
                         onDragCancel()
                         return@awaitEachGesture
                     }
                     val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                     if (change == null || !change.pressed) {
+                        change?.consume()
                         onDragDrop()
                         return@awaitEachGesture
                     }
@@ -1375,6 +1407,7 @@ private fun TimelineVideoClipItem(
     startDp: Dp,
     widthDp: Dp,
     pxPerMsProvider: () -> Float,
+    isPinchingProvider: () -> Boolean,
     isSelected: Boolean,
     isTrackLocked: Boolean,
     isTrackMuted: Boolean,
@@ -1555,6 +1588,7 @@ private fun TimelineVideoClipItem(
                 .padding(horizontal = centerPad)
                 .timelineClipBodyGestures(
                     itemKey = clip.id,
+                    isPinchingProvider = isPinchingProvider,
                     isSelectedProvider = { latestSelected },
                     isTrackLockedProvider = { latestLocked },
                     onSelect = { latestOnSelect() },
@@ -1737,6 +1771,7 @@ private fun TimelineAudioClipItem(
     startDp: Dp,
     widthDp: Dp,
     pxPerMsProvider: () -> Float,
+    isPinchingProvider: () -> Boolean,
     isSelected: Boolean,
     isTrackLocked: Boolean,
     isTrackMuted: Boolean,
@@ -1881,6 +1916,7 @@ private fun TimelineAudioClipItem(
                 .padding(horizontal = centerPad)
                 .timelineClipBodyGestures(
                     itemKey = audioClip.id,
+                    isPinchingProvider = isPinchingProvider,
                     isSelectedProvider = { latestSelected },
                     isTrackLockedProvider = { latestLocked },
                     onSelect = { latestOnSelect() },
@@ -2072,6 +2108,7 @@ private fun TimelineTextClipItem(
     startDp: Dp,
     widthDp: Dp,
     pxPerMsProvider: () -> Float,
+    isPinchingProvider: () -> Boolean,
     isSelected: Boolean,
     isTrackLocked: Boolean,
     isDraggingSource: Boolean,
@@ -2131,6 +2168,7 @@ private fun TimelineTextClipItem(
                 .padding(horizontal = centerPad)
                 .timelineClipBodyGestures(
                     itemKey = overlay.id,
+                    isPinchingProvider = isPinchingProvider,
                     isSelectedProvider = { latestSelected },
                     isTrackLockedProvider = { latestLocked },
                     onSelect = { latestOnSelect() },

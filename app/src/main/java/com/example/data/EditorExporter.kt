@@ -261,20 +261,24 @@ object EditorExporter {
             maxLineW = max(maxLineW, staticLayout.getLineWidth(line))
         }
         val textBlockH = staticLayout.height.toFloat()
-        val centerY = (height * overlay.normalizedY.coerceIn(0.10f, 0.90f))
-        val topY = (centerY - textBlockH / 2f).coerceIn(height * 0.04f, height - textBlockH - height * 0.04f)
-        val layoutLeft = (width - maxTextWidth) / 2f
+        val centerX = (width * overlay.normalizedX.coerceIn(0.08f, 0.92f))
+        val centerY = (height * overlay.normalizedY.coerceIn(0.08f, 0.92f))
+        val userScale = overlay.scale.coerceIn(0.4f, 3.0f)
+        val rotDeg = overlay.rotationDeg.coerceIn(-180f, 180f)
+
+        canvas.save()
+        canvas.translate(centerX, centerY)
+        canvas.rotate(rotDeg)
+        canvas.scale(userScale, userScale)
 
         if (overlay.hasBackgroundPill) {
             val padH = textPx * overlay.pillPaddingHFactor.coerceIn(0.1f, 1.6f)
             val padV = textPx * overlay.pillPaddingVFactor.coerceIn(0.05f, 1.0f)
-            val pillLeft = (width - maxLineW) / 2f - padH
-            val pillRight = (width + maxLineW) / 2f + padH
             val pillRect = RectF(
-                pillLeft.coerceAtLeast(8f),
-                (topY - padV).coerceAtLeast(8f),
-                pillRight.coerceAtMost(width - 8f),
-                (topY + textBlockH + padV).coerceAtMost(height - 8f)
+                -maxLineW / 2f - padH,
+                -textBlockH / 2f - padV,
+                maxLineW / 2f + padH,
+                textBlockH / 2f + padV
             )
             val rawColor = overlay.pillColorHex.toInt()
             val alphaInt = (overlay.pillOpacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
@@ -285,8 +289,7 @@ object EditorExporter {
             canvas.drawRoundRect(pillRect, corner, corner, bgPaint)
         }
 
-        canvas.save()
-        canvas.translate(layoutLeft, topY)
+        canvas.translate(-maxTextWidth / 2f, -textBlockH / 2f)
         staticLayout.draw(canvas)
         canvas.restore()
 
@@ -580,16 +583,33 @@ object EditorExporter {
 
         val g = clip.colorGrade
         if (!g.isNeutral) {
-            if (g.brightness != 0f || g.contrast != 1f || g.saturation != 1f) {
-                steps += "eq=brightness=${fmtFloat(g.brightness.coerceIn(-0.5f, 0.5f))}" +
-                    ":contrast=${fmtFloat(g.contrast.coerceIn(0.5f, 1.8f))}" +
-                    ":saturation=${fmtFloat(g.saturation.coerceIn(0f, 2f))}"
+            val bands = g.normalizedBands()
+            val avgHueDeg = (bands.map { it.hue }.average().toFloat() * 35f).coerceIn(-90f, 90f)
+            val avgHslSat = bands.map { it.saturation }.average().toFloat()
+            val avgHslLum = bands.map { it.luminance }.average().toFloat()
+
+            val netBrightness = (g.brightness + (g.shadows + g.highlights) * 0.14f + avgHslLum * 0.16f)
+                .coerceIn(-0.5f, 0.5f)
+            val netContrast = g.contrast.coerceIn(0.5f, 1.8f)
+            val netSaturation = (g.saturation * (1f + avgHslSat * 0.45f)).coerceIn(0f, 2.5f)
+            val netGamma = (1f + g.highlights * 0.25f - g.shadows * 0.25f).coerceIn(0.45f, 2.2f)
+
+            if (abs(netBrightness) > 0.005f || abs(netContrast - 1f) > 0.005f || abs(netSaturation - 1f) > 0.005f || abs(netGamma - 1f) > 0.01f) {
+                steps += "eq=brightness=${fmtFloat(netBrightness)}" +
+                    ":contrast=${fmtFloat(netContrast)}" +
+                    ":saturation=${fmtFloat(netSaturation)}" +
+                    ":gamma=${fmtFloat(netGamma)}"
             }
-            if (abs(g.warmth) > 0.01f) {
+            if (abs(g.warmth) > 0.01f || abs(g.tint) > 0.01f) {
                 val w = g.warmth.coerceIn(-1f, 1f)
-                val rs = fmtFloat((w * 0.22f).coerceIn(-0.35f, 0.35f))
-                val bs = fmtFloat((-w * 0.22f).coerceIn(-0.35f, 0.35f))
-                steps += "colorbalance=rs=$rs:bs=$bs"
+                val t = g.tint.coerceIn(-1f, 1f)
+                val rs = fmtFloat((w * 0.22f + t * 0.08f).coerceIn(-0.45f, 0.45f))
+                val gs = fmtFloat((-t * 0.18f).coerceIn(-0.45f, 0.45f))
+                val bs = fmtFloat((-w * 0.22f + t * 0.08f).coerceIn(-0.45f, 0.45f))
+                steps += "colorbalance=rs=$rs:gs=$gs:bs=$bs"
+            }
+            if (abs(avgHueDeg) > 0.5f) {
+                steps += "hue=h=${fmtFloat(avgHueDeg)}"
             }
             if (g.sharpen > 0.01f) {
                 val amt = fmtFloat((g.sharpen * 1.4f).coerceIn(0.1f, 1.5f))

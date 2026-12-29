@@ -65,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,13 +104,16 @@ import com.example.model.EditorUiState
 import com.example.model.ExportResolution
 import com.example.model.NewProjectConfig
 import com.example.ui.components.AmbientObsidianBackdrop
+import com.example.ui.components.KrypticEditorExpandedToolSheet
 import com.example.ui.components.KrypticEditorExportBottomSheet
+import com.example.ui.components.KrypticEditorTextInputDialogs
 import com.example.ui.components.KrypticEditorTimeline
 import com.example.ui.components.KrypticEditorToolBottomRail
 import com.example.ui.components.KrypticEditorToolPanelContent
 import com.example.ui.components.KrypticEditorTopBar
 import com.example.ui.components.KrypticEditorViewport
 import com.example.ui.components.KrypticTabHeader
+import com.example.ui.components.KrypticTimelineResizeHandle
 import com.example.ui.components.computeFadeMultiplier
 import com.example.ui.components.formatShortTime
 import com.example.ui.components.formatTimecode
@@ -146,6 +150,7 @@ fun EditorScreen(
     onClearSubSelection: () -> Unit,
     onClearAllSelection: () -> Unit,
     onSetActiveTool: (EditorToolTab) -> Unit,
+    onSetToolSheetExpanded: (Boolean) -> Unit,
     onToggleSnap: () -> Unit,
     onSetPlayheadMs: (Long) -> Unit,
     @Suppress("UNUSED_PARAMETER") onStepPlayhead: (Long) -> Unit,
@@ -172,9 +177,11 @@ fun EditorScreen(
     onUnlinkAudio: (String) -> Unit,
     onApplyPreset: (EditorColorGrade) -> Unit,
     onUpdateGrade: ((EditorColorGrade) -> EditorColorGrade) -> Unit,
+    onApplyGradeToAllClips: () -> Unit,
     onSetAspectRatio: (AspectRatioPreset) -> Unit,
     onUpdateActiveClipTransform: (Boolean, (EditorClip) -> EditorClip) -> Unit,
     onResetActiveClipTransform: () -> Unit,
+    onResetActiveTextTransform: () -> Unit,
     onRotate90: () -> Unit,
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
@@ -231,7 +238,16 @@ fun EditorScreen(
 
     var showExitConfirmDialog by remember { mutableStateOf(false) }
     var showDiscardConfirmDialog by remember { mutableStateOf(false) }
+    var showAddTextDialog by remember { mutableStateOf(false) }
+    var editingTextTarget by remember { mutableStateOf<EditorTextOverlay?>(null) }
     var customTimelineHeightDp by remember(project.id) { mutableStateOf<Dp?>(null) }
+    var expandedSheetSubTab by remember(
+        project.id,
+        uiState.activeTool,
+        uiState.activeClip?.id,
+        uiState.activeAudioClip?.id,
+        uiState.activeTextId
+    ) { mutableIntStateOf(0) }
 
     val handleExitRequest = {
         if (uiState.hasUnsavedChanges) {
@@ -243,7 +259,11 @@ fun EditorScreen(
     }
 
     BackHandler {
-        handleExitRequest()
+        if (uiState.isToolSheetExpanded) {
+            onSetToolSheetExpanded(false)
+        } else {
+            handleExitRequest()
+        }
     }
 
     val context = LocalContext.current
@@ -569,61 +589,58 @@ fun EditorScreen(
         )
     }
 
-    // KrypticEditorTimeline: Dynamic Resizable Timeline + Suitcase Drag Handle
-    val timelinePane: @Composable (Dp?, Dp, ((Float) -> Unit)?, (() -> Unit)?) -> Unit =
-        { dynamicH, maxH, onResizeDelta, onResetH ->
-            KrypticEditorTimeline(
-                project = project,
-                activeClipId = uiState.activeClip?.id,
-                activeAudioClipId = uiState.activeAudioClip?.id,
-                activeTextId = uiState.activeTextId,
-                playheadMs = uiState.playheadMs,
-                zoomPxPerSec = uiState.timelineZoomPxPerSec,
-                snapEnabled = uiState.snapEnabled,
-                isPlaying = uiState.isPlaying,
-                filmstrips = filmstrips,
-                waveforms = waveforms,
-                reversingClipIds = uiState.reversingClipIds,
-                maxTracksHeight = maxH,
-                timelineHeightDp = dynamicH,
-                onResizeTimelineDeltaDp = onResizeDelta,
-                onResetTimelineHeight = onResetH,
-                onSeek = onSetPlayheadMs,
-                onSelectClip = onSelectClip,
-                onSelectAudioClip = { onSelectAudioClip(it) },
-                onSelectText = { onSelectText(it) },
-                onClearAllSelection = onClearAllSelection,
-                onUnlinkClip = onUnlinkClip,
-                onUnlinkAudio = onUnlinkAudio,
-                onTrimClipByDelta = onTrimClipByDelta,
-                onResetClipTrim = onResetClipTrim,
-                onSplitAtPlayhead = onSplit,
-                onDuplicateClip = onDuplicateClipById,
-                onToggleClipMute = onToggleClipMuteById,
-                onDeleteClip = onDeleteClipById,
-                onMoveVideoClip = onMoveVideoClip,
-                onTrimAudioClipByDelta = onTrimAudioClipByDelta,
-                onResetAudioClipTrim = onResetAudioClipTrim,
-                onDuplicateAudioClip = onDuplicateAudioClip,
-                onToggleAudioTrackMute = onToggleAudioTrackMute,
-                onDeleteAudioTrack = onDeleteAudioTrack,
-                onMoveAudioClip = onMoveAudioClip,
-                onTrimTextByDelta = onTrimTextByDelta,
-                onUpdateText = onUpdateText,
-                onDuplicateText = onDuplicateText,
-                onDeleteText = onDeleteText,
-                onMoveTextOverlay = onMoveTextOverlay,
-                onCommitContinuousEdit = onCommitContinuousEdit,
-                onAddTrack = onAddTrack,
-                onRemoveTrack = onRemoveTrack,
-                onToggleTrackVisibility = onToggleTrackVisibility,
-                onToggleTrackMute = onToggleTrackMute,
-                onToggleTrackLock = onToggleTrackLock,
-                onZoomChange = onSetZoom
-            )
-        }
+    // KrypticEditorTimeline: Dynamic Resizable Timeline
+    val timelinePane: @Composable (Dp?, Dp) -> Unit = { dynamicH, maxH ->
+        KrypticEditorTimeline(
+            project = project,
+            activeClipId = uiState.activeClip?.id,
+            activeAudioClipId = uiState.activeAudioClip?.id,
+            activeTextId = uiState.activeTextId,
+            playheadMs = uiState.playheadMs,
+            zoomPxPerSec = uiState.timelineZoomPxPerSec,
+            snapEnabled = uiState.snapEnabled,
+            isPlaying = uiState.isPlaying,
+            filmstrips = filmstrips,
+            waveforms = waveforms,
+            reversingClipIds = uiState.reversingClipIds,
+            maxTracksHeight = maxH,
+            timelineHeightDp = dynamicH,
+            onSeek = onSetPlayheadMs,
+            onSelectClip = onSelectClip,
+            onSelectAudioClip = { onSelectAudioClip(it) },
+            onSelectText = { onSelectText(it) },
+            onClearAllSelection = onClearAllSelection,
+            onUnlinkClip = onUnlinkClip,
+            onUnlinkAudio = onUnlinkAudio,
+            onTrimClipByDelta = onTrimClipByDelta,
+            onResetClipTrim = onResetClipTrim,
+            onSplitAtPlayhead = onSplit,
+            onDuplicateClip = onDuplicateClipById,
+            onToggleClipMute = onToggleClipMuteById,
+            onDeleteClip = onDeleteClipById,
+            onMoveVideoClip = onMoveVideoClip,
+            onTrimAudioClipByDelta = onTrimAudioClipByDelta,
+            onResetAudioClipTrim = onResetAudioClipTrim,
+            onDuplicateAudioClip = onDuplicateAudioClip,
+            onToggleAudioTrackMute = onToggleAudioTrackMute,
+            onDeleteAudioTrack = onDeleteAudioTrack,
+            onMoveAudioClip = onMoveAudioClip,
+            onTrimTextByDelta = onTrimTextByDelta,
+            onUpdateText = onUpdateText,
+            onDuplicateText = onDuplicateText,
+            onDeleteText = onDeleteText,
+            onMoveTextOverlay = onMoveTextOverlay,
+            onCommitContinuousEdit = onCommitContinuousEdit,
+            onAddTrack = onAddTrack,
+            onRemoveTrack = onRemoveTrack,
+            onToggleTrackVisibility = onToggleTrackVisibility,
+            onToggleTrackMute = onToggleTrackMute,
+            onToggleTrackLock = onToggleTrackLock,
+            onZoomChange = onSetZoom
+        )
+    }
 
-    // KrypticEditorToolPanels: Fixed 5-Group Tool Bar (Edit, Transform, Style, Text, Audio)
+    // KrypticEditorToolPanels: Compact 1-row quick bar
     val toolDockPane: @Composable (Modifier) -> Unit = { dockMod ->
         KrypticEditorToolPanelContent(
             tool = uiState.activeTool,
@@ -632,47 +649,86 @@ fun EditorScreen(
             activeAudioClip = uiState.activeAudioClip,
             activeText = uiState.activeText,
             reversingClipIds = uiState.reversingClipIds,
+            onOpenExpandedSheet = { subTabIdx ->
+                expandedSheetSubTab = subTabIdx
+                onSetToolSheetExpanded(true)
+            },
             onClearSubSelection = onClearSubSelection,
             onSetActiveTool = onSetActiveTool,
-            onCommitContinuousEdit = onCommitContinuousEdit,
             onPickClips = onPickClips,
             onSplit = onSplit,
             onDuplicate = onDuplicate,
             onDeleteClip = onDeleteClip,
             onNudgeTimelineItem = onNudgeTimelineItem,
+            onToggleReverse = onToggleReverse,
+            onUnlinkClip = onUnlinkClip,
+            onUnlinkAudio = onUnlinkAudio,
+            onApplyPreset = onApplyPreset,
+            onResetActiveClipTransform = onResetActiveClipTransform,
+            onResetActiveTextTransform = onResetActiveTextTransform,
+            onRotate90 = onRotate90,
+            onFlipH = onFlipH,
+            onFlipV = onFlipV,
+            onSelectText = onSelectText,
+            onAddTextRequest = { showAddTextDialog = true },
+            onEditTextRequest = { editingTextTarget = it },
+            onPickSrt = onPickSrt,
+            onApplyStyleToAllSubtitles = onApplyStyleToAllSubtitles,
+            onDuplicateText = onDuplicateText,
+            onDeleteText = onDeleteText,
+            onToggleClipMute = onToggleClipMute,
+            onPickAudioTrack = onPickAudioTrack,
+            onSelectAudioClip = onSelectAudioClip,
+            onDuplicateAudioClip = onDuplicateAudioClip,
+            onToggleAudioTrackMute = onToggleAudioTrackMute,
+            onDeleteAudioTrack = onDeleteAudioTrack,
+            modifier = dockMod
+        )
+    }
+
+    // KrypticEditorExpandedToolSheet: Dark studio Cover-mode slider sheet
+    val expandedSheetPane: @Composable (Modifier) -> Unit = { sheetMod ->
+        KrypticEditorExpandedToolSheet(
+            tool = uiState.activeTool,
+            subTabIndex = expandedSheetSubTab,
+            onSelectSubTab = { expandedSheetSubTab = it },
+            project = project,
+            activeClip = uiState.activeClip,
+            activeAudioClip = uiState.activeAudioClip,
+            activeText = uiState.activeText,
+            reversingClipIds = uiState.reversingClipIds,
+            onDone = { onSetToolSheetExpanded(false) },
+            onCommitContinuousEdit = onCommitContinuousEdit,
+            onPickClips = onPickClips,
+            onPickAudioTrack = onPickAudioTrack,
+            onPickSrt = onPickSrt,
+            onAddTextRequest = { showAddTextDialog = true },
+            onEditTextRequest = { editingTextTarget = it },
             onTrimActive = onTrimActive,
+            onResetClipTrim = onResetClipTrim,
             onSetImageDuration = onSetImageDuration,
             onSetSpeed = onSetSpeed,
             onToggleReverse = onToggleReverse,
             onSetFades = onSetFades,
-            onUnlinkClip = onUnlinkClip,
-            onUnlinkAudio = onUnlinkAudio,
             onApplyPreset = onApplyPreset,
             onUpdateGrade = onUpdateGrade,
+            onApplyGradeToAllClips = onApplyGradeToAllClips,
             onSetAspectRatio = onSetAspectRatio,
             onUpdateActiveClipTransform = onUpdateActiveClipTransform,
             onResetActiveClipTransform = onResetActiveClipTransform,
+            onResetActiveTextTransform = onResetActiveTextTransform,
             onRotate90 = onRotate90,
             onFlipH = onFlipH,
             onFlipV = onFlipV,
             onSetOpacity = onSetOpacity,
-            onSelectText = onSelectText,
-            onAddText = onAddText,
-            onPickSrt = onPickSrt,
             onApplyStyleToAllSubtitles = onApplyStyleToAllSubtitles,
-            onDuplicateText = onDuplicateText,
             onUpdateText = onUpdateText,
-            onDeleteText = onDeleteText,
             onSetClipVolume = onSetClipVolume,
             onToggleClipMute = onToggleClipMute,
-            onPickAudioTrack = onPickAudioTrack,
-            onSelectAudioClip = onSelectAudioClip,
             onTrimAudioClip = onTrimAudioClip,
-            onDuplicateAudioClip = onDuplicateAudioClip,
             onUpdateAudioTrack = onUpdateAudioTrack,
             onToggleAudioTrackMute = onToggleAudioTrackMute,
-            onDeleteAudioTrack = onDeleteAudioTrack,
-            modifier = dockMod
+            modifier = sheetMod
         )
     }
 
@@ -707,25 +763,38 @@ fun EditorScreen(
                                 .fillMaxWidth()
                                 .weight(1f)
                         )
-                        controlBar()
+                        if (!uiState.isToolSheetExpanded) {
+                            controlBar()
+                        }
                     }
-                    Column(
-                        modifier = Modifier
-                            .weight(0.55f)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        timelinePane(null, 180.dp, null, null)
-                        toolDockPane(Modifier.fillMaxWidth())
+                    if (uiState.isToolSheetExpanded) {
+                        expandedSheetPane(
+                            Modifier
+                                .weight(0.55f)
+                                .fillMaxHeight()
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .weight(0.55f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            timelinePane(null, 180.dp)
+                            toolDockPane(Modifier.fillMaxWidth())
+                        }
                     }
                 }
-                bottomRail()
+                if (!uiState.isToolSheetExpanded) {
+                    bottomRail()
+                }
             }
         } else {
             val minTimelineH = 128.dp
-            val maxTimelineH = (maxHeight - 340.dp).coerceIn(210.dp, maxHeight * 0.56f)
-            val defaultTimelineH = (maxHeight * 0.30f).coerceIn(170.dp, maxTimelineH)
+            val maxTimelineH = (maxHeight - 360.dp).coerceIn(200.dp, maxHeight * 0.54f)
+            val defaultTimelineH = (maxHeight * 0.28f).coerceIn(160.dp, maxTimelineH)
             val effectiveTimelineH = (customTimelineHeightDp ?: defaultTimelineH).coerceIn(minTimelineH, maxTimelineH)
+            val expandedSheetH = (maxHeight * 0.45f).coerceIn(270.dp, 370.dp)
 
             Column(modifier = Modifier.fillMaxSize()) {
                 topBarContent()
@@ -735,22 +804,40 @@ fun EditorScreen(
                         .weight(1f)
                         .heightIn(min = 120.dp)
                 )
-                controlBar()
-                timelinePane(
-                    effectiveTimelineH,
-                    maxTimelineH,
-                    { deltaDp ->
-                        val base = customTimelineHeightDp ?: defaultTimelineH
-                        customTimelineHeightDp = (base + deltaDp.dp).coerceIn(minTimelineH, maxTimelineH)
-                    },
-                    { customTimelineHeightDp = null }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                toolDockPane(Modifier.fillMaxWidth())
-                bottomRail()
+                if (uiState.isToolSheetExpanded) {
+                    expandedSheetPane(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(expandedSheetH)
+                    )
+                } else {
+                    KrypticTimelineResizeHandle(
+                        onResizeDeltaDp = { deltaDp ->
+                            val base = customTimelineHeightDp ?: defaultTimelineH
+                            customTimelineHeightDp = (base + deltaDp.dp).coerceIn(minTimelineH, maxTimelineH)
+                        },
+                        onResetHeight = { customTimelineHeightDp = null }
+                    )
+                    controlBar()
+                    timelinePane(effectiveTimelineH, maxTimelineH)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                    toolDockPane(Modifier.fillMaxWidth())
+                    bottomRail()
+                }
             }
         }
     }
+
+    KrypticEditorTextInputDialogs(
+        showAddTextDialog = showAddTextDialog,
+        editingTextTarget = editingTextTarget,
+        onDismissAddText = { showAddTextDialog = false },
+        onDismissEditText = { editingTextTarget = null },
+        onAddText = onAddText,
+        onSaveEditedText = { id, newText ->
+            onUpdateText(id, true) { it.copy(text = newText) }
+        }
+    )
 
     if (uiState.showExportSheet) {
         KrypticEditorExportBottomSheet(

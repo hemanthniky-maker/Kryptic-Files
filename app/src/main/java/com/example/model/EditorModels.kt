@@ -2,6 +2,7 @@ package com.example.model
 
 import android.net.Uri
 import java.util.UUID
+import kotlin.math.abs
 
 enum class AspectRatioPreset(val label: String, val ratio: Float?) {
     ORIGINAL("Original", null),
@@ -42,13 +43,44 @@ data class EditorTrack(
     val locked: Boolean = false
 )
 
+data class HslBandShift(
+    val hue: Float = 0f,        // -1f .. 1f
+    val saturation: Float = 0f, // -1f .. 1f
+    val luminance: Float = 0f   // -1f .. 1f
+) {
+    val isNeutral: Boolean
+        get() = hue == 0f && saturation == 0f && luminance == 0f
+
+    companion object {
+        const val BAND_COUNT = 8
+        fun defaultBands(): List<HslBandShift> = List(BAND_COUNT) { HslBandShift() }
+        val swatchHexes: List<Long> = listOf(
+            0xFFFF2424L, // Red
+            0xFFFF8200L, // Orange
+            0xFFFFEA00L, // Yellow
+            0xFF00FA32L, // Green
+            0xFF00F6FFL, // Cyan
+            0xFF1432FFL, // Blue
+            0xFF7B00FFL, // Purple
+            0xFFFF00E6L  // Magenta
+        )
+        val bandNames: List<String> = listOf(
+            "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Magenta"
+        )
+    }
+}
+
 data class EditorColorGrade(
     val brightness: Float = 0f,    // -0.5f .. 0.5f
     val contrast: Float = 1f,      // 0.5f .. 1.8f
     val saturation: Float = 1f,    // 0f .. 2f
     val warmth: Float = 0f,        // -1f .. 1f (cool .. warm)
+    val tint: Float = 0f,          // -1f .. 1f (green .. magenta)
+    val highlights: Float = 0f,    // -1f .. 1f
+    val shadows: Float = 0f,       // -1f .. 1f
     val sharpen: Float = 0f,       // 0f .. 1f
     val vignette: Float = 0f,      // 0f .. 1f
+    val hslBands: List<HslBandShift> = HslBandShift.defaultBands(),
     val presetName: String = "Original"
 ) {
     val isNeutral: Boolean
@@ -56,8 +88,16 @@ data class EditorColorGrade(
             contrast == 1f &&
             saturation == 1f &&
             warmth == 0f &&
+            tint == 0f &&
+            highlights == 0f &&
+            shadows == 0f &&
             sharpen == 0f &&
-            vignette == 0f
+            vignette == 0f &&
+            hslBands.all { it.isNeutral }
+
+    fun normalizedBands(): List<HslBandShift> =
+        if (hslBands.size == HslBandShift.BAND_COUNT) hslBands
+        else List(HslBandShift.BAND_COUNT) { idx -> hslBands.getOrNull(idx) ?: HslBandShift() }
 }
 
 object EditorColorPresets {
@@ -142,7 +182,10 @@ data class EditorTextOverlay(
     val text: String,
     val startMs: Long = 0L,
     val endMs: Long = 3000L,
-    val normalizedY: Float = 0.78f, // 0.10 (top) .. 0.90 (bottom)
+    val normalizedX: Float = 0.5f, // 0.08 (left) .. 0.92 (right)
+    val normalizedY: Float = 0.78f, // 0.08 (top) .. 0.92 (bottom)
+    val scale: Float = 1f,          // 0.4 .. 3.0
+    val rotationDeg: Float = 0f,    // -180 .. 180
     val fontSizeSp: Float = 22f,
     val colorHex: Long = 0xFFFFFFFFL,
     val hasBackgroundPill: Boolean = true,
@@ -155,6 +198,12 @@ data class EditorTextOverlay(
 ) {
     val durationMs: Long
         get() = (endMs - startMs).coerceAtLeast(250L)
+
+    val isTransformDefault: Boolean
+        get() = abs(normalizedX - 0.5f) < 0.002f &&
+            abs(normalizedY - 0.78f) < 0.002f &&
+            abs(scale - 1f) < 0.005f &&
+            abs(rotationDeg) < 0.1f
 
     companion object {
         const val DEFAULT_TEXT_TRACK_ID = "track_t1"
@@ -354,6 +403,26 @@ data class EditorProject(
                 trimStartMs = tStart,
                 trimEndMs = tEnd
             )
+            val safeGrade = temp.colorGrade.let { g ->
+                g.copy(
+                    brightness = g.brightness.coerceIn(-0.5f, 0.5f),
+                    contrast = g.contrast.coerceIn(0.5f, 1.8f),
+                    saturation = g.saturation.coerceIn(0f, 2f),
+                    warmth = g.warmth.coerceIn(-1f, 1f),
+                    tint = g.tint.coerceIn(-1f, 1f),
+                    highlights = g.highlights.coerceIn(-1f, 1f),
+                    shadows = g.shadows.coerceIn(-1f, 1f),
+                    sharpen = g.sharpen.coerceIn(0f, 1f),
+                    vignette = g.vignette.coerceIn(0f, 1f),
+                    hslBands = g.normalizedBands().map { b ->
+                        b.copy(
+                            hue = b.hue.coerceIn(-1f, 1f),
+                            saturation = b.saturation.coerceIn(-1f, 1f),
+                            luminance = b.luminance.coerceIn(-1f, 1f)
+                        )
+                    }
+                )
+            }
             val maxFade = (temp.effectiveDurationMs / 2L).coerceAtLeast(0L)
             temp.copy(
                 opacity = temp.opacity.coerceIn(0.15f, 1f),
@@ -362,7 +431,8 @@ data class EditorProject(
                 scale = temp.scale.coerceIn(0.20f, 4.0f),
                 freeRotationDeg = temp.freeRotationDeg.coerceIn(-180f, 180f),
                 fadeInMs = temp.fadeInMs.coerceIn(0L, maxFade),
-                fadeOutMs = temp.fadeOutMs.coerceIn(0L, maxFade)
+                fadeOutMs = temp.fadeOutMs.coerceIn(0L, maxFade),
+                colorGrade = safeGrade
             )
         }
 
@@ -394,6 +464,11 @@ data class EditorProject(
                 trackId = safeTrack,
                 startMs = start,
                 endMs = end,
+                normalizedX = ov.normalizedX.coerceIn(0.08f, 0.92f),
+                normalizedY = ov.normalizedY.coerceIn(0.08f, 0.92f),
+                scale = ov.scale.coerceIn(0.4f, 3.0f),
+                rotationDeg = ov.rotationDeg.coerceIn(-180f, 180f),
+                fontSizeSp = ov.fontSizeSp.coerceIn(10f, 64f),
                 pillOpacity = ov.pillOpacity.coerceIn(0f, 1f),
                 pillCornerRadiusFactor = ov.pillCornerRadiusFactor.coerceIn(0f, 1.0f),
                 pillPaddingHFactor = ov.pillPaddingHFactor.coerceIn(0.1f, 1.6f),
@@ -486,6 +561,7 @@ data class EditorUiState(
     val activeAudioClipId: String? = null,
     val activeTextId: String? = null,
     val activeTool: EditorToolTab = EditorToolTab.EDIT,
+    val isToolSheetExpanded: Boolean = false,
     val playheadMs: Long = 0L,
     val isPlaying: Boolean = false,
     val isPreviewMuted: Boolean = false,

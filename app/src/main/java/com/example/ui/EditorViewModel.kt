@@ -373,6 +373,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     hasUnsavedChanges = false,
                     canUndo = false,
                     canRedo = false,
+                    isToolSheetExpanded = false,
                     exportState = EditorExportState.Idle
                 )
             }
@@ -447,6 +448,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 hasUnsavedChanges = false,
                 canUndo = false,
                 canRedo = false,
+                isToolSheetExpanded = false,
                 showExportSheet = false,
                 exportState = EditorExportState.Idle
             )
@@ -603,7 +605,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeClipId = null,
                 activeAudioClipId = null,
                 activeTextId = null,
-                activeTool = fallbackTool
+                activeTool = fallbackTool,
+                isToolSheetExpanded = false
             )
         }
     }
@@ -631,6 +634,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeTextId = if (tool == EditorToolTab.AUDIO) null else state.activeTextId
             )
         }
+    }
+
+    fun setToolSheetExpanded(expanded: Boolean) {
+        if (!expanded) {
+            flushContinuousEditIfNeeded()
+        }
+        _uiState.update { it.copy(isToolSheetExpanded = expanded) }
     }
 
     fun toggleSnapEnabled() {
@@ -1481,6 +1491,40 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         updateClipById(active.id, true) { it.copy(colorGrade = preset) }
     }
 
+    fun applyColorGradeToAllClips() {
+        flushContinuousEditIfNeeded()
+        val active = _uiState.value.activeClip ?: return
+        val project = _uiState.value.project ?: return
+        val targetGrade = active.colorGrade
+        var updatedAny = false
+        val updated = project.clips.map { clip ->
+            if (!project.isTrackLocked(clip.trackId) && clip.id != active.id) {
+                updatedAny = true
+                clip.copy(colorGrade = targetGrade)
+            } else {
+                clip
+            }
+        }
+        if (updatedAny) {
+            commitProject(project.copy(clips = updated), activeClipId = active.id)
+        }
+        emit(EditorEvent.ShowMessage("Applied adjustments to all clips"))
+    }
+
+    fun resetActiveTextTransform() {
+        val active = _uiState.value.activeText ?: return
+        val project = _uiState.value.project ?: return
+        if (project.isTrackLocked(active.trackId)) return
+        updateTextOverlay(active.id, recordUndo = true) {
+            it.copy(
+                normalizedX = 0.5f,
+                normalizedY = 0.78f,
+                scale = 1f,
+                rotationDeg = 0f
+            )
+        }
+    }
+
     fun addTextOverlay(text: String, targetTrackId: String? = null) {
         val clean = text.trim()
         if (clean.isBlank()) return
@@ -1574,7 +1618,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val updated = project.textOverlays.map { ov ->
             if (ov.isSubtitle || ov.trackId == EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID) {
                 ov.copy(
+                    normalizedX = src.normalizedX,
                     normalizedY = src.normalizedY,
+                    scale = src.scale,
+                    rotationDeg = src.rotationDeg,
                     fontSizeSp = src.fontSizeSp,
                     colorHex = src.colorHex,
                     hasBackgroundPill = src.hasBackgroundPill,
