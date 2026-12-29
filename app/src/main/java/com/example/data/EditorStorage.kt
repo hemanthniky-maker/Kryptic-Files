@@ -248,25 +248,37 @@ object EditorStorage {
      * Samples continuous PCM amplitude peaks sequentially using MediaExtractor + MediaCodec
      * (avoiding sync-keyframe seeking gaps) with silent floor & perceptual curve, cached on disk.
      */
+    fun recommendedWaveformBuckets(durationMs: Long): Int {
+        // ~40 buckets per second (25ms resolution) so word gaps, breaths, and beats are crisp when zoomed in
+        val target = ((durationMs.coerceAtLeast(1_000L) / 25L)).toInt()
+        return target.coerceIn(240, 4_800)
+    }
+
     suspend fun extractWaveformPeaks(
         context: Context? = null,
         filePath: String,
-        bucketCount: Int = 120,
+        bucketCount: Int = 0,
         fallbackDurationMs: Long = 0L
     ): List<Float> = withContext(Dispatchers.IO) {
         val file = File(filePath)
-        if (!file.exists() || bucketCount <= 0) return@withContext emptyList()
+        if (!file.exists()) return@withContext emptyList()
+
+        val resolvedBuckets = if (bucketCount > 0) {
+            bucketCount.coerceIn(64, 4_800)
+        } else {
+            recommendedWaveformBuckets(fallbackDurationMs)
+        }
 
         val waveCacheFile = context?.let { ctx ->
             val dir = File(ctx.cacheDir, "editor_waveforms").apply { mkdirs() }
-            val sig = "${file.name}_${file.length()}_${file.lastModified()}_$bucketCount".hashCode().toUInt().toString(16)
+            val sig = "${file.name}_${file.length()}_${file.lastModified()}_v2_$resolvedBuckets".hashCode().toUInt().toString(16)
             File(dir, "$sig.wave")
         }
         if (waveCacheFile != null && waveCacheFile.exists()) {
             val cached = runCatching {
                 waveCacheFile.readText().split(',').mapNotNull { it.toFloatOrNull() }
             }.getOrNull()
-            if (cached != null && cached.size == bucketCount) return@withContext cached
+            if (cached != null && cached.size == resolvedBuckets) return@withContext cached
         }
 
         val extractor = MediaExtractor()
@@ -292,26 +304,32 @@ object EditorStorage {
             } else 0L
             val durationUs = max(formatDurationUs, fallbackDurationMs.coerceAtLeast(0L) * 1000L)
                 .coerceAtLeast(1_000_000L)
+            val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
+            } else 44_100
+            val channelCount = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+            } else 1
+            val totalDurationMs = durationUs / 1_000.0
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val bucketRmsSum = DoubleArray(bucketCount)
-            val bucketRmsCount = IntArray(bucketCount)
-            val bucketMaxPeak = FloatArray(bucketCount)
+            val bucketRmsSum = DoubleArray(resolvedBuckets)
+            val bucketRmsCount = IntArray(resolvedBuckets)
+            val bucketMaxPeak = FloatArray(resolvedBuckets)
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
             var decodedFrames = 0
 
-            // Sequential advance up to ~12,000 audio frames (~4-5 minutes full continuous scan);
-            // for ultra-long audio > 5 minutes, gently thin packet intake without losing timeline alignment
+            // Sequential advance up to ~10,000 audio frames (~3.5-4 min full scan without skipping)
             val approxTotalFrames = (durationUs / 21_333L).coerceAtLeast(1L)
-            val frameSkipStride = (approxTotalFrames / 6_000L).toInt().coerceAtLeast(1)
+            val frameSkipStride = (approxTotalFrames / 10_000L).toInt().coerceAtLeast(1)
             var inputPacketIndex = 0
             var iterations = 0
-            val maxIterations = 14_000
+            val maxIterations = 24_000
 
             while (!outputDone && iterations < maxIterations) {
                 iterations++
@@ -320,7 +338,6 @@ object EditorStorage {
                     if (inIdx >= 0) {
                         val inBuf = codec.getInputBuffer(inIdx)
                         if (inBuf != null) {
-                            // Fast-skip excess packets only on multi-hour files
                             while (frameSkipStride > 1 && inputPacketIndex % frameSkipStride != 0) {
                                 inputPacketIndex++
                                 if (!extractor.advance()) break
@@ -332,9 +349,7 @@ object EditorStorage {
                             } else {
                                 codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
                                 inputPacketIndex++
-                                if (!extractor.advance()) {
-                                    // Next iteration will hit size < 0 cleanly
-                                }
+                                extractor.advance()
                             }
                         }
                     }
@@ -344,31 +359,28 @@ object EditorStorage {
                 if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0) {
-                        val bucketIdx = ((bufferInfo.presentationTimeUs.toFloat() / durationUs.toFloat()) * bucketCount)
-                            .toInt().coerceIn(0, bucketCount - 1)
                         val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                        var sumSq = 0.0
-                        var count = 0
-                        var localPeak = 0
-                        val stride = max(1, shortBuf.remaining() / 32)
-                        var p = shortBuf.position()
-                        while (p < shortBuf.limit()) {
-                            val v = abs(shortBuf.get(p).toInt())
-                            if (v > localPeak) localPeak = v
-                            val normSample = v / 32768.0
-                            sumSq += normSample * normSample
-                            count++
+                        val sampleCount = shortBuf.remaining()
+                        val framesInBuf = (sampleCount / channelCount).coerceAtLeast(1)
+                        val bufStartMs = bufferInfo.presentationTimeUs / 1_000.0
+                        val bufDurationMs = (framesInBuf * 1_000.0) / sampleRate.toDouble()
+                        // Tight stride keeps sharp transients & short speech plosives accurate
+                        val stride = max(1, sampleCount / 256)
+                        val startPos = shortBuf.position()
+                        val limitPos = shortBuf.limit()
+                        var p = startPos
+                        while (p < limitPos) {
+                            val relFrac = (p - startPos).toDouble() / sampleCount.coerceAtLeast(1).toDouble()
+                            val sampleMs = bufStartMs + relFrac * bufDurationMs
+                            val bIdx = ((sampleMs / totalDurationMs) * resolvedBuckets)
+                                .toInt().coerceIn(0, resolvedBuckets - 1)
+                            val v = abs(shortBuf.get(p).toInt()) / 32768f
+                            bucketRmsSum[bIdx] += (v * v).toDouble()
+                            bucketRmsCount[bIdx]++
+                            if (v > bucketMaxPeak[bIdx]) bucketMaxPeak[bIdx] = v
                             p += stride
                         }
-                        if (count > 0) {
-                            val rms = kotlin.math.sqrt(sumSq / count)
-                            val peak = (localPeak / 32768f).coerceIn(0f, 1f)
-                            val combined = (rms * 0.65 + peak * 0.35).toFloat()
-                            bucketRmsSum[bucketIdx] += combined.toDouble()
-                            bucketRmsCount[bucketIdx]++
-                            if (combined > bucketMaxPeak[bucketIdx]) bucketMaxPeak[bucketIdx] = combined
-                            decodedFrames++
-                        }
+                        decodedFrames++
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -378,15 +390,19 @@ object EditorStorage {
             }
 
             if (decodedFrames == 0) return@withContext emptyList()
-            val combined = FloatArray(bucketCount)
-            for (i in 0 until bucketCount) {
-                val avg = if (bucketRmsCount[i] > 0) (bucketRmsSum[i] / bucketRmsCount[i]).toFloat() else 0f
-                combined[i] = (avg * 0.55f + bucketMaxPeak[i] * 0.45f)
+            val combined = FloatArray(resolvedBuckets)
+            for (i in 0 until resolvedBuckets) {
+                val rms = if (bucketRmsCount[i] > 0) {
+                    kotlin.math.sqrt(bucketRmsSum[i] / bucketRmsCount[i]).toFloat()
+                } else 0f
+                // Peak-weighted blend keeps sharp drum/speech transients distinct from silences
+                combined[i] = bucketMaxPeak[i] * 0.72f + rms * 0.28f
             }
-            val refPeak = combined.maxOrNull()?.takeIf { it > 0.005f } ?: 1f
+            val refPeak = combined.maxOrNull()?.takeIf { it > 0.008f } ?: 1f
             val result = combined.map { raw ->
-                if (raw <= 0.002f) 0f
-                else (raw / refPeak).coerceIn(0f, 1f).toDouble().pow(0.72).toFloat().coerceIn(0f, 1f)
+                val norm = (raw / refPeak).coerceIn(0f, 1f)
+                if (norm <= 0.015f) 0f
+                else norm.toDouble().pow(0.88).toFloat().coerceIn(0f, 1f)
             }
             if (waveCacheFile != null) {
                 runCatching { waveCacheFile.writeText(result.joinToString(",")) }

@@ -199,6 +199,21 @@ fun KrypticTimelineResizeHandle(
     }
 }
 
+/** Natural content-fit height of the timeline for a given set of tracks (zero empty void). */
+fun timelineNaturalHeightDp(tracks: List<EditorTrack>): Dp {
+    val rulerDp = 30.dp
+    val lanesDp = tracks.fold(0.dp) { acc, tr ->
+        acc + when (tr.type) {
+            EditorTrackType.VIDEO -> 56.dp
+            EditorTrackType.AUDIO -> 48.dp
+            EditorTrackType.TEXT -> 48.dp
+        }
+    }
+    val gapsDp = (4 * tracks.size).dp
+    val verticalPadDp = 8.dp
+    return rulerDp + lanesDp + gapsDp + verticalPadDp
+}
+
 @Composable
 fun KrypticEditorTimeline(
     project: EditorProject,
@@ -465,7 +480,7 @@ fun KrypticEditorTimeline(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(28.dp)
+                        .height(30.dp)
                         .clickable { showAddTrackMenu = true }
                         .testTag("timeline_add_track_button"),
                     contentAlignment = Alignment.Center
@@ -609,7 +624,11 @@ fun KrypticEditorTimeline(
 
                         if (menuTrack?.id == track.id) {
                             val sameTypeCount = orderedTracks.count { it.type == track.type }
-                            val canDelete = sameTypeCount > 1 && !(track.type == EditorTrackType.VIDEO && project.clips.none { it.trackId != track.id })
+                            val canDelete = if (track.type == EditorTrackType.TEXT) {
+                                sameTypeCount > 1 || project.textOverlays.none { it.trackId == track.id }
+                            } else {
+                                sameTypeCount > 1 && !(track.type == EditorTrackType.VIDEO && project.clips.none { it.trackId != track.id })
+                            }
                             DropdownMenu(
                                 expanded = true,
                                 onDismissRequest = { menuTrack = null }
@@ -700,11 +719,11 @@ fun KrypticEditorTimeline(
                     modifier = Modifier.width(canvasWidthDp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    // Time Ruler
+                    // Time Ruler with major, half, and minor subdivisions
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(28.dp)
+                            .height(30.dp)
                             .pointerInput(Unit) {
                                 detectTapGestures { offset ->
                                     val targetMs = ((offset.x / latestCanvasWidthPx) * latestCanvasDurMs)
@@ -723,24 +742,42 @@ fun KrypticEditorTimeline(
                                 }
                             }
                     ) {
-                        val stepSec = when {
-                            dpPerSec >= 130f -> 1
-                            dpPerSec >= 70f -> 2
-                            dpPerSec >= 38f -> 4
-                            else -> 8
+                        val (stepSec, subdivisions) = when {
+                            dpPerSec >= 130f -> 1 to 5
+                            dpPerSec >= 70f -> 2 to 4
+                            dpPerSec >= 38f -> 4 to 4
+                            else -> 8 to 4
                         }
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val totalSec = canvasDurationMs / 1000f
-                            var sec = 0
-                            while (sec <= totalSec.toInt()) {
-                                val x = (sec / totalSec) * size.width
+                            val minorStepSec = stepSec.toFloat() / subdivisions.toFloat()
+                            val totalSteps = (totalSec / minorStepSec).toInt()
+                            for (i in 0..totalSteps) {
+                                val secPos = i * minorStepSec
+                                val x = (secPos / totalSec) * size.width
+                                val isMajor = (i % subdivisions == 0)
+                                val isHalf = !isMajor && subdivisions % 2 == 0 && (i % (subdivisions / 2) == 0)
+                                val startFrac = when {
+                                    isMajor -> 0.66f
+                                    isHalf -> 0.76f
+                                    else -> 0.84f
+                                }
+                                val strokeW = when {
+                                    isMajor -> 1.6f
+                                    isHalf -> 1.25f
+                                    else -> 1.0f
+                                }
+                                val alpha = when {
+                                    isMajor -> 0.85f
+                                    isHalf -> 0.55f
+                                    else -> 0.36f
+                                }
                                 drawLine(
-                                    color = outlineVariant.copy(alpha = 0.7f),
-                                    start = Offset(x, size.height * 0.54f),
+                                    color = outlineVariant.copy(alpha = alpha),
+                                    start = Offset(x, size.height * startFrac),
                                     end = Offset(x, size.height),
-                                    strokeWidth = 1.5f
+                                    strokeWidth = strokeW
                                 )
-                                sec += stepSec
                             }
                         }
                         val maxLabelSec = (canvasDurationMs / 1000L).toInt()
@@ -751,7 +788,7 @@ fun KrypticEditorTimeline(
                                 text = formatShortTime(sec * 1000L),
                                 style = KrypticMonoStyle.copy(fontSize = 9.sp),
                                 color = onSurfaceVariant.copy(alpha = 0.78f),
-                                modifier = Modifier.offset(x = xDp + 3.dp, y = 2.dp)
+                                modifier = Modifier.offset(x = xDp + 3.dp, y = 9.dp)
                             )
                             sec += stepSec
                         }
@@ -1174,7 +1211,7 @@ fun KrypticEditorTimeline(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .width(48.dp)
-                                .height(28.dp)
+                                .height(30.dp)
                                 .pointerInput(Unit) {
                                     detectHorizontalDragGestures(
                                         onDragStart = { needleDragStartMs = latestPlayheadMs.toFloat() },
@@ -1191,26 +1228,18 @@ fun KrypticEditorTimeline(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .padding(top = 2.dp)
-                                    .width(18.dp)
-                                    .height(14.dp)
-                                    .clip(RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp, topStart = 4.dp, topEnd = 4.dp))
-                                    .background(primary),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(2.dp)
-                                        .height(6.dp)
-                                        .background(Color(0xFF1D1200))
-                                )
-                            }
+                                    .padding(top = 1.dp)
+                                    .width(14.dp)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp, topStart = 2.dp, topEnd = 2.dp))
+                                    .background(primary)
+                            )
                         }
 
                         Box(
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .padding(top = 14.dp)
+                                .padding(top = 9.dp)
                                 .width(2.dp)
                                 .fillMaxHeight()
                                 .background(primary)
@@ -1341,39 +1370,14 @@ private fun Modifier.timelineClipBodyGestures(
             }
 
             if (heldToLongPress == null) {
-                // Long press threshold reached without leaving or moving beyond touchSlop
+                // Trigger selection and context menu immediately when long-press threshold is reached
                 onSelect()
-                var decidedToDrag = false
-                var postLongDrag = Offset.Zero
-
+                onOpenMenu()
                 while (true) {
                     val event = awaitPointerEvent()
-                    if (isPinchingProvider() || event.changes.count { it.pressed } >= 2) {
-                        if (decidedToDrag) onDragCancel()
+                    event.changes.forEach { it.consume() }
+                    if (event.changes.none { it.pressed }) {
                         return@awaitEachGesture
-                    }
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                    if (change == null || !change.pressed) {
-                        change?.consume()
-                        if (decidedToDrag) {
-                            onDragDrop()
-                        } else {
-                            onOpenMenu()
-                        }
-                        return@awaitEachGesture
-                    }
-                    val step = change.positionChange()
-                    postLongDrag += step
-                    if (!decidedToDrag) {
-                        if (!isTrackLockedProvider() && postLongDrag.getDistance() > touchSlop) {
-                            decidedToDrag = true
-                            change.consume()
-                            onDragStart()
-                            onDragMove(postLongDrag)
-                        }
-                    } else if (step != Offset.Zero) {
-                        change.consume()
-                        onDragMove(postLongDrag)
                     }
                 }
             } else if (isDragging) {
@@ -1487,29 +1491,45 @@ private fun TimelineVideoClipItem(
         }
 
         if (clip.hasAudio && !clip.hasDetachedAudio && !clip.isImage && !clip.muted && !isTrackMuted && peaks.isNotEmpty()) {
-            val startFrac = (clip.trimStartMs.toFloat() / clip.sourceDurationMs.coerceAtLeast(1L)).coerceIn(0f, 0.99f)
-            val endFrac = (clip.trimEndMs.toFloat() / clip.sourceDurationMs.coerceAtLeast(1L)).coerceIn(startFrac + 0.01f, 1f)
-            val fromIdx = (startFrac * peaks.size).toInt().coerceIn(0, peaks.lastIndex)
-            val toIdx = (endFrac * peaks.size).toInt().coerceIn(fromIdx + 1, peaks.size)
-            val visiblePeaks = peaks.subList(fromIdx, toIdx)
+            val durMs = clip.sourceDurationMs.coerceAtLeast(1L).toFloat()
+            val startFrac = (clip.trimStartMs.toFloat() / durMs).coerceIn(0f, 0.999f)
+            val endFrac = (clip.trimEndMs.toFloat() / durMs).coerceIn(startFrac + 0.001f, 1f)
             Canvas(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(10.dp)
-                    .background(Color.Black.copy(alpha = 0.42f))
+                    .height(12.dp)
+                    .background(Color.Black.copy(alpha = 0.45f))
             ) {
-                if (visiblePeaks.size >= 2) {
-                    val path = Path()
-                    val stepX = size.width / (visiblePeaks.size - 1).coerceAtLeast(1)
-                    path.moveTo(0f, size.height)
-                    visiblePeaks.forEachIndexed { idx, p ->
-                        val y = (size.height * (1f - p.coerceIn(0f, 1f) * 0.9f)).coerceIn(0.5f, size.height)
-                        path.lineTo(idx * stepX, y)
+                val w = size.width
+                val h = size.height
+                if (w > 1f && peaks.isNotEmpty()) {
+                    val lastIdx = peaks.lastIndex
+                    val barStepPx = 1.5.dp.toPx().coerceAtLeast(1.5f)
+                    val barCount = (w / barStepPx).toInt().coerceAtLeast(1)
+                    val barWidthPx = (barStepPx * 0.72f).coerceAtLeast(1f)
+                    val spanFrac = endFrac - startFrac
+                    for (i in 0 until barCount) {
+                        val u0 = startFrac + spanFrac * (i.toFloat() / barCount)
+                        val u1 = startFrac + spanFrac * ((i + 1).toFloat() / barCount)
+                        val idx0 = (u0 * peaks.size).toInt().coerceIn(0, lastIdx)
+                        val idx1 = ((u1 * peaks.size).toInt()).coerceIn(idx0, lastIdx)
+                        var localMax = 0f
+                        for (j in idx0..idx1) {
+                            val v = peaks[j]
+                            if (v > localMax) localMax = v
+                        }
+                        if (localMax > 0.001f) {
+                            val barH = (localMax.coerceIn(0f, 1f) * h * 0.92f)
+                            val x = i * barStepPx + barStepPx * 0.5f
+                            drawLine(
+                                color = tertiary.copy(alpha = 0.85f),
+                                start = Offset(x, h),
+                                end = Offset(x, (h - barH).coerceAtLeast(0f)),
+                                strokeWidth = barWidthPx
+                            )
+                        }
                     }
-                    path.lineTo(size.width, size.height)
-                    path.close()
-                    drawPath(path, color = tertiary.copy(alpha = 0.72f))
                 }
             }
         }
@@ -1831,79 +1851,67 @@ private fun TimelineAudioClipItem(
             .testTag("timeline_audio_${audioClip.id}")
     ) {
         if (!effectivelyMuted && peaks.isNotEmpty()) {
-            val startFrac = (audioClip.trimStartMs.toFloat() / audioClip.durationMs.coerceAtLeast(1L)).coerceIn(0f, 0.99f)
-            val endFrac = (audioClip.trimEndMs.toFloat() / audioClip.durationMs.coerceAtLeast(1L)).coerceIn(startFrac + 0.01f, 1f)
-            val fromIdx = (startFrac * peaks.size).toInt().coerceIn(0, peaks.lastIndex)
-            val toIdx = (endFrac * peaks.size).toInt().coerceIn(fromIdx + 1, peaks.size)
-            val visiblePeaks = peaks.subList(fromIdx, toIdx)
+            val durMs = audioClip.durationMs.coerceAtLeast(1L).toFloat()
+            val startFrac = (audioClip.trimStartMs.toFloat() / durMs).coerceIn(0f, 0.999f)
+            val endFrac = (audioClip.trimEndMs.toFloat() / durMs).coerceIn(startFrac + 0.001f, 1f)
 
+            // No horizontal padding so waveform timestamps stay pixel-locked under playhead when selected/unselected
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = if (isSelected) handleVisualWidth else 4.dp, vertical = 4.dp)
+                    .padding(vertical = 3.dp)
             ) {
-                val midY = size.height / 2f
+                val w = size.width
+                val h = size.height
+                val midY = h / 2f
                 drawLine(
                     color = tertiary.copy(alpha = 0.28f),
                     start = Offset(0f, midY),
-                    end = Offset(size.width, midY),
+                    end = Offset(w, midY),
                     strokeWidth = 1f
                 )
-                if (visiblePeaks.size >= 2) {
-                    val count = visiblePeaks.size
-                    val stepX = size.width / (count - 1).coerceAtLeast(1)
+                if (w > 1f && peaks.isNotEmpty()) {
+                    val lastIdx = peaks.lastIndex
+                    val barStepPx = 2.dp.toPx().coerceAtLeast(2f)
+                    val barCount = (w / barStepPx).toInt().coerceAtLeast(1)
+                    val barWidthPx = (barStepPx * 0.68f).coerceAtLeast(1f)
+                    val spanFrac = endFrac - startFrac
                     val effDur = audioClip.trimmedDurationMs.coerceAtLeast(1L).toFloat()
                     val fadeInFrac = (audioClip.fadeInMs / effDur).coerceIn(0f, 0.5f)
                     val fadeOutFrac = (audioClip.fadeOutMs / effDur).coerceIn(0f, 0.5f)
 
-                    val fillPath = Path()
-                    val upperStroke = Path()
-                    val lowerStroke = Path()
-
-                    for (i in 0 until count) {
-                        val u = i.toFloat() / (count - 1).coerceAtLeast(1)
-                        val fadeEnv = when {
-                            fadeInFrac > 0.005f && u < fadeInFrac -> (u / fadeInFrac).coerceIn(0f, 1f)
-                            fadeOutFrac > 0.005f && u > (1f - fadeOutFrac) -> ((1f - u) / fadeOutFrac).coerceIn(0f, 1f)
-                            else -> 1f
+                    for (i in 0 until barCount) {
+                        val rel0 = i.toFloat() / barCount
+                        val rel1 = (i + 1).toFloat() / barCount
+                        val u0 = startFrac + spanFrac * rel0
+                        val u1 = startFrac + spanFrac * rel1
+                        val idx0 = (u0 * peaks.size).toInt().coerceIn(0, lastIdx)
+                        val idx1 = ((u1 * peaks.size).toInt()).coerceIn(idx0, lastIdx)
+                        var localMax = 0f
+                        for (j in idx0..idx1) {
+                            val v = peaks[j]
+                            if (v > localMax) localMax = v
                         }
-                        val amp = (visiblePeaks[i] * fadeEnv * size.height * 0.44f).coerceAtLeast(1f)
-                        val x = i * stepX
-                        val topY = midY - amp
-                        if (i == 0) {
-                            fillPath.moveTo(x, midY)
-                            upperStroke.moveTo(x, topY)
-                        } else {
-                            upperStroke.lineTo(x, topY)
+                        if (localMax > 0.001f) {
+                            val uMid = (rel0 + rel1) * 0.5f
+                            val fadeEnv = when {
+                                fadeInFrac > 0.005f && uMid < fadeInFrac -> (uMid / fadeInFrac).coerceIn(0f, 1f)
+                                fadeOutFrac > 0.005f && uMid > (1f - fadeOutFrac) -> ((1f - uMid) / fadeOutFrac).coerceIn(0f, 1f)
+                                else -> 1f
+                            }
+                            val amp = localMax.coerceIn(0f, 1f) * fadeEnv * h * 0.46f
+                            if (amp >= 0.5f) {
+                                val x = i * barStepPx + barStepPx * 0.5f
+                                drawLine(
+                                    color = tertiary.copy(alpha = 0.88f),
+                                    start = Offset(x, midY - amp),
+                                    end = Offset(x, midY + amp),
+                                    strokeWidth = barWidthPx,
+                                    cap = StrokeCap.Round
+                                )
+                            }
                         }
-                        fillPath.lineTo(x, topY)
                     }
-                    for (i in (count - 1) downTo 0) {
-                        val u = i.toFloat() / (count - 1).coerceAtLeast(1)
-                        val fadeEnv = when {
-                            fadeInFrac > 0.005f && u < fadeInFrac -> (u / fadeInFrac).coerceIn(0f, 1f)
-                            fadeOutFrac > 0.005f && u > (1f - fadeOutFrac) -> ((1f - u) / fadeOutFrac).coerceIn(0f, 1f)
-                            else -> 1f
-                        }
-                        val amp = (visiblePeaks[i] * fadeEnv * size.height * 0.44f).coerceAtLeast(1f)
-                        val x = i * stepX
-                        val botY = midY + amp
-                        fillPath.lineTo(x, botY)
-                        if (i == count - 1) lowerStroke.moveTo(x, botY) else lowerStroke.lineTo(x, botY)
-                    }
-                    fillPath.close()
-
-                    drawPath(fillPath, color = tertiary.copy(alpha = 0.36f), style = Fill)
-                    drawPath(
-                        upperStroke,
-                        color = tertiary.copy(alpha = 0.92f),
-                        style = Stroke(width = 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                    drawPath(
-                        lowerStroke,
-                        color = tertiary.copy(alpha = 0.72f),
-                        style = Stroke(width = 1.3f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
                 }
             }
         }

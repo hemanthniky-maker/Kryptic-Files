@@ -118,7 +118,9 @@ import kotlin.math.roundToInt
 
 @Composable
 fun KrypticEditorToolBottomRail(
-    activeTool: EditorToolTab,
+    activeTool: EditorToolTab?,
+    isToolSheetExpanded: Boolean,
+    isToolEligible: (EditorToolTab) -> Boolean,
     onSelectTool: (EditorToolTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -130,20 +132,23 @@ fun KrypticEditorToolBottomRail(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        KrypticEditorToolRailItem(EditorToolTab.EDIT, Icons.Rounded.Edit, activeTool == EditorToolTab.EDIT) {
-            onSelectTool(EditorToolTab.EDIT)
-        }
-        KrypticEditorToolRailItem(EditorToolTab.TRANSFORM, Icons.Rounded.OpenWith, activeTool == EditorToolTab.TRANSFORM) {
-            onSelectTool(EditorToolTab.TRANSFORM)
-        }
-        KrypticEditorToolRailItem(EditorToolTab.STYLE, Icons.Rounded.Palette, activeTool == EditorToolTab.STYLE) {
-            onSelectTool(EditorToolTab.STYLE)
-        }
-        KrypticEditorToolRailItem(EditorToolTab.TEXT, Icons.Rounded.Title, activeTool == EditorToolTab.TEXT) {
-            onSelectTool(EditorToolTab.TEXT)
-        }
-        KrypticEditorToolRailItem(EditorToolTab.AUDIO, Icons.Rounded.GraphicEq, activeTool == EditorToolTab.AUDIO) {
-            onSelectTool(EditorToolTab.AUDIO)
+        val items = listOf(
+            EditorToolTab.EDIT to Icons.Rounded.Edit,
+            EditorToolTab.TRANSFORM to Icons.Rounded.OpenWith,
+            EditorToolTab.STYLE to Icons.Rounded.Palette,
+            EditorToolTab.TEXT to Icons.Rounded.Title,
+            EditorToolTab.AUDIO to Icons.Rounded.GraphicEq
+        )
+        items.forEach { (tab, icon) ->
+            val eligible = isToolEligible(tab)
+            val selected = isToolSheetExpanded && activeTool == tab && eligible
+            KrypticEditorToolRailItem(
+                tab = tab,
+                icon = icon,
+                selected = selected,
+                enabledVisual = eligible,
+                onClick = { onSelectTool(tab) }
+            )
         }
     }
 }
@@ -153,9 +158,15 @@ private fun KrypticEditorToolRailItem(
     tab: EditorToolTab,
     icon: ImageVector,
     selected: Boolean,
+    enabledVisual: Boolean,
     onClick: () -> Unit
 ) {
-    val labelColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val contentAlpha = if (enabledVisual) 1f else 0.36f
+    val labelColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
+    }
     Column(
         modifier = Modifier
             .height(48.dp)
@@ -177,7 +188,11 @@ private fun KrypticEditorToolRailItem(
             Icon(
                 imageVector = icon,
                 contentDescription = tab.label,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
+                },
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -190,572 +205,6 @@ private fun KrypticEditorToolRailItem(
             ),
             color = labelColor
         )
-    }
-}
-
-@Composable
-fun KrypticEditorToolPanelContent(
-    tool: EditorToolTab,
-    project: EditorProject,
-    activeClip: EditorClip?,
-    activeAudioClip: EditorAudioTrack?,
-    activeText: EditorTextOverlay?,
-    reversingClipIds: Set<String> = emptySet(),
-    onOpenExpandedSheet: (subTabIndex: Int) -> Unit,
-    onClearSubSelection: () -> Unit,
-    onSetActiveTool: (EditorToolTab) -> Unit,
-    onPickClips: () -> Unit,
-    onSplit: () -> Unit,
-    onDuplicate: () -> Unit,
-    onDeleteClip: () -> Unit,
-    onNudgeTimelineItem: (Long) -> Unit,
-    onToggleReverse: () -> Unit,
-    onUnlinkClip: (String) -> Unit,
-    onUnlinkAudio: (String) -> Unit,
-    onApplyPreset: (EditorColorGrade) -> Unit,
-    onResetActiveClipTransform: () -> Unit,
-    onResetActiveTextTransform: () -> Unit,
-    onRotate90: () -> Unit,
-    onFlipH: () -> Unit,
-    onFlipV: () -> Unit,
-    onSelectText: (String?) -> Unit,
-    onAddTextRequest: () -> Unit,
-    onEditTextRequest: (EditorTextOverlay) -> Unit,
-    onPickSrt: () -> Unit,
-    onApplyStyleToAllSubtitles: (String) -> Unit,
-    onDuplicateText: (String) -> Unit,
-    onDeleteText: (String) -> Unit,
-    onToggleClipMute: () -> Unit,
-    onPickAudioTrack: () -> Unit,
-    onSelectAudioClip: (String?) -> Unit,
-    onDuplicateAudioClip: (String) -> Unit,
-    onToggleAudioTrackMute: (String) -> Unit,
-    onDeleteAudioTrack: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val linkedAudio = remember(activeClip?.id, activeClip?.linkGroupId, project.audioTracks) {
-        activeClip?.linkGroupId?.let { gid ->
-            project.audioTracks.firstOrNull { it.linkGroupId == gid }
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .animateContentSize()
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-    ) {
-        when (tool) {
-            EditorToolTab.EDIT -> when {
-                activeAudioClip != null -> CompactAudioQuickRow(
-                    project = project,
-                    audio = activeAudioClip,
-                    onDone = onClearSubSelection,
-                    onToggleMute = { onToggleAudioTrackMute(activeAudioClip.id) },
-                    onOpenExpandedSheet = onOpenExpandedSheet,
-                    onUnlink = { onUnlinkAudio(activeAudioClip.id) },
-                    onDuplicate = { onDuplicateAudioClip(activeAudioClip.id) },
-                    onNudge = onNudgeTimelineItem,
-                    onPickAudioTrack = onPickAudioTrack,
-                    onDelete = { onDeleteAudioTrack(activeAudioClip.id) }
-                )
-
-                activeText != null -> CompactTextQuickRow(
-                    project = project,
-                    activeText = activeText,
-                    onDone = onClearSubSelection,
-                    onEditText = { onEditTextRequest(activeText) },
-                    onOpenExpandedSheet = onOpenExpandedSheet,
-                    onNudge = onNudgeTimelineItem,
-                    onPickSrt = onPickSrt,
-                    onApplyStyleToAllSubtitles = { onApplyStyleToAllSubtitles(activeText.id) },
-                    onDuplicate = { onDuplicateText(activeText.id) },
-                    onAddNew = onAddTextRequest,
-                    onDelete = { onDeleteText(activeText.id) }
-                )
-
-                activeClip != null -> {
-                    val isLocked = project.isTrackLocked(activeClip.trackId)
-                    val isReversing = activeClip.id in reversingClipIds
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isLocked) LockedTrackPill()
-                        CompactToolAction(Icons.Rounded.ContentCut, "Split", onSplit, "editor_split_button")
-                        if (activeClip.isImage) {
-                            CompactToolTogglePill(
-                                label = String.format(Locale.US, "Dur %.1fs", activeClip.effectiveDurationMs / 1000f),
-                                icon = Icons.Rounded.Timer,
-                                selected = false,
-                                onClick = { onOpenExpandedSheet(0) },
-                                testTag = "editor_open_duration_sheet"
-                            )
-                            CompactToolTogglePill(
-                                label = "Fades",
-                                icon = Icons.Rounded.Gradient,
-                                selected = activeClip.fadeInMs > 0L || activeClip.fadeOutMs > 0L,
-                                onClick = { onOpenExpandedSheet(1) },
-                                testTag = "editor_open_fades_sheet"
-                            )
-                        } else {
-                            CompactToolTogglePill(
-                                label = "Trim ${formatShortTime(activeClip.trimStartMs)}-${formatShortTime(activeClip.trimEndMs)}",
-                                icon = Icons.Rounded.ContentCut,
-                                selected = activeClip.trimStartMs > 0L || activeClip.trimEndMs < activeClip.sourceDurationMs,
-                                onClick = { onOpenExpandedSheet(0) },
-                                testTag = "editor_open_trim_sheet"
-                            )
-                            CompactToolTogglePill(
-                                label = String.format(Locale.US, "%.2gx", activeClip.speed),
-                                icon = Icons.Rounded.Speed,
-                                selected = abs(activeClip.speed - 1f) > 0.02f,
-                                onClick = { onOpenExpandedSheet(1) },
-                                testTag = "editor_open_speed_sheet"
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = !isReversing, onClick = onToggleReverse)
-                                    .testTag("editor_reverse_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Surface(
-                                    color = if (activeClip.isReversed) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    shape = CircleShape,
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        if (isReversing) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(13.dp),
-                                                strokeWidth = 1.8.dp,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        } else {
-                                            Icon(
-                                                Icons.Rounded.FastRewind,
-                                                contentDescription = "Reverse clip",
-                                                tint = if (activeClip.isReversed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        }
-                                        Text(
-                                            text = when {
-                                                isReversing -> "Reversing…"
-                                                activeClip.isReversed -> "Reversed ✓"
-                                                else -> "Reverse"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (activeClip.isReversed) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (activeClip.isReversed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                            CompactToolTogglePill(
-                                label = "Fades",
-                                icon = Icons.Rounded.Gradient,
-                                selected = activeClip.fadeInMs > 0L || activeClip.fadeOutMs > 0L,
-                                onClick = { onOpenExpandedSheet(2) },
-                                testTag = "editor_open_fades_sheet"
-                            )
-                        }
-                        CompactToolAction(
-                            icon = Icons.Rounded.OpenWith,
-                            label = "Transform",
-                            onClick = { onSetActiveTool(EditorToolTab.TRANSFORM) },
-                            testTag = "editor_edit_to_transform",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        CompactToolAction(Icons.Rounded.ContentCopy, "Copy", onDuplicate, "editor_duplicate_button")
-                        if (activeClip.linkGroupId != null) {
-                            CompactToolAction(
-                                icon = Icons.Rounded.LinkOff,
-                                label = "Unlink",
-                                onClick = { onUnlinkClip(activeClip.id) },
-                                testTag = "editor_unlink_clip",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        CompactToolAction(Icons.AutoMirrored.Rounded.ArrowBack, "-0.1s", { onNudgeTimelineItem(-100L) }, "editor_move_left")
-                        CompactToolAction(Icons.AutoMirrored.Rounded.ArrowForward, "+0.1s", { onNudgeTimelineItem(100L) }, "editor_move_right")
-                        CompactToolAction(
-                            icon = Icons.Rounded.Delete,
-                            label = "Delete",
-                            onClick = onDeleteClip,
-                            testTag = "editor_delete_clip",
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-
-                else -> NeutralQuickActionBar(
-                    onPickClips = onPickClips,
-                    onPickAudioTrack = onPickAudioTrack,
-                    onAddText = onAddTextRequest,
-                    onPickSrt = onPickSrt
-                )
-            }
-
-            EditorToolTab.TRANSFORM -> when {
-                activeText != null -> Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CompactToolAction(Icons.Rounded.Edit, "Edit Text", { onEditTextRequest(activeText) }, "editor_transform_edit_text", tint = MaterialTheme.colorScheme.primary)
-                    CompactToolTogglePill(
-                        label = "XY ${(activeText.normalizedX * 100).roundToInt()}/${(activeText.normalizedY * 100).roundToInt()}%",
-                        icon = Icons.Rounded.OpenWith,
-                        selected = !activeText.isTransformDefault,
-                        onClick = { onOpenExpandedSheet(0) },
-                        testTag = "editor_text_open_transform_sheet"
-                    )
-                    CompactToolTogglePill(
-                        label = String.format(Locale.US, "%.2fx · %+.0f°", activeText.scale, activeText.rotationDeg),
-                        icon = Icons.Rounded.ZoomIn,
-                        selected = abs(activeText.scale - 1f) > 0.02f || abs(activeText.rotationDeg) > 0.5f,
-                        onClick = { onOpenExpandedSheet(0) }
-                    )
-                    CompactToolAction(Icons.AutoMirrored.Rounded.ArrowBack, "-0.1s", { onNudgeTimelineItem(-100L) }, "editor_text_nudge_left")
-                    CompactToolAction(Icons.AutoMirrored.Rounded.ArrowForward, "+0.1s", { onNudgeTimelineItem(100L) }, "editor_text_nudge_right")
-                    if (!activeText.isTransformDefault) {
-                        CompactToolAction(
-                            icon = Icons.Rounded.Refresh,
-                            label = "Reset",
-                            onClick = onResetActiveTextTransform,
-                            testTag = "editor_reset_text_transform",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                activeAudioClip != null -> Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CompactToolTogglePill(
-                        label = "Start ${formatShortTime(activeAudioClip.startOffsetMs)}",
-                        icon = Icons.Rounded.Schedule,
-                        selected = false,
-                        onClick = { onOpenExpandedSheet(2) },
-                        testTag = "editor_audio_open_offset_sheet"
-                    )
-                    CompactToolAction(Icons.AutoMirrored.Rounded.ArrowBack, "-0.1s", { onNudgeTimelineItem(-100L) }, "editor_aud_nudge_left")
-                    CompactToolAction(Icons.AutoMirrored.Rounded.ArrowForward, "+0.1s", { onNudgeTimelineItem(100L) }, "editor_aud_nudge_right")
-                }
-
-                activeClip != null -> {
-                    val isLocked = project.isTrackLocked(activeClip.trackId)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isLocked) LockedTrackPill()
-                        CompactToolTogglePill(
-                            label = "Pos",
-                            icon = Icons.Rounded.OpenWith,
-                            selected = abs(activeClip.offsetXFraction) > 0.01f || abs(activeClip.offsetYFraction) > 0.01f,
-                            onClick = { onOpenExpandedSheet(0) },
-                            testTag = "editor_open_position_sheet"
-                        )
-                        CompactToolTogglePill(
-                            label = String.format(Locale.US, "%.2fx · %+.0f°", activeClip.scale, activeClip.freeRotationDeg),
-                            icon = Icons.Rounded.ZoomIn,
-                            selected = abs(activeClip.scale - 1f) > 0.02f || abs(activeClip.freeRotationDeg) > 0.5f,
-                            onClick = { onOpenExpandedSheet(1) },
-                            testTag = "editor_open_scale_angle_sheet"
-                        )
-                        CompactToolAction(Icons.Rounded.Rotate90DegreesCw, "${activeClip.rotationDeg}°", onRotate90, "editor_rotate")
-                        CompactToolAction(Icons.Rounded.Flip, if (activeClip.flipH) "Flip H ✓" else "Flip H", onFlipH, "editor_flip_h")
-                        CompactToolAction(Icons.Rounded.Flip, if (activeClip.flipV) "Flip V ✓" else "Flip V", onFlipV, "editor_flip_v")
-                        CompactToolTogglePill(
-                            label = "${(activeClip.opacity * 100).roundToInt()}%",
-                            icon = Icons.Rounded.Opacity,
-                            selected = activeClip.opacity < 0.99f,
-                            onClick = { onOpenExpandedSheet(2) },
-                            testTag = "editor_open_opacity_sheet"
-                        )
-                        CompactToolTogglePill(
-                            label = "Ratio ${project.aspectRatio.label}",
-                            icon = Icons.Rounded.AspectRatio,
-                            selected = false,
-                            onClick = { onOpenExpandedSheet(2) },
-                            testTag = "editor_open_ratio_sheet"
-                        )
-                        if (!activeClip.isTransformDefault || activeClip.opacity < 0.99f) {
-                            CompactToolAction(
-                                icon = Icons.Rounded.Refresh,
-                                label = "Reset",
-                                onClick = onResetActiveClipTransform,
-                                testTag = "editor_reset_transform",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-
-                else -> Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CompactToolTogglePill(
-                        label = "Canvas ${project.aspectRatio.label}",
-                        icon = Icons.Rounded.AspectRatio,
-                        selected = false,
-                        onClick = { onOpenExpandedSheet(0) },
-                        testTag = "editor_open_aspect_sheet"
-                    )
-                }
-            }
-
-            EditorToolTab.STYLE -> when {
-                activeText != null -> CompactTextQuickRow(
-                    project = project,
-                    activeText = activeText,
-                    onDone = onClearSubSelection,
-                    onEditText = { onEditTextRequest(activeText) },
-                    onOpenExpandedSheet = onOpenExpandedSheet,
-                    onNudge = onNudgeTimelineItem,
-                    onPickSrt = onPickSrt,
-                    onApplyStyleToAllSubtitles = { onApplyStyleToAllSubtitles(activeText.id) },
-                    onDuplicate = { onDuplicateText(activeText.id) },
-                    onAddNew = onAddTextRequest,
-                    onDelete = { onDeleteText(activeText.id) }
-                )
-
-                activeAudioClip != null -> CompactAudioQuickRow(
-                    project = project,
-                    audio = activeAudioClip,
-                    onDone = onClearSubSelection,
-                    onToggleMute = { onToggleAudioTrackMute(activeAudioClip.id) },
-                    onOpenExpandedSheet = onOpenExpandedSheet,
-                    onUnlink = { onUnlinkAudio(activeAudioClip.id) },
-                    onDuplicate = { onDuplicateAudioClip(activeAudioClip.id) },
-                    onNudge = onNudgeTimelineItem,
-                    onPickAudioTrack = onPickAudioTrack,
-                    onDelete = { onDeleteAudioTrack(activeAudioClip.id) }
-                )
-
-                activeClip != null -> {
-                    val grade = activeClip.colorGrade
-                    val hasWb = abs(grade.warmth) > 0.01f || abs(grade.tint) > 0.01f || abs(grade.saturation - 1f) > 0.01f
-                    val hasHsl = grade.normalizedBands().any { !it.isNeutral }
-                    val hasDetail = grade.sharpen > 0.01f || grade.vignette > 0.01f
-                    val hasAdjust = abs(grade.brightness) > 0.01f || abs(grade.contrast - 1f) > 0.01f ||
-                        abs(grade.highlights) > 0.01f || abs(grade.shadows) > 0.01f
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        CompactToolTogglePill(
-                            label = "Adjust",
-                            icon = Icons.Rounded.Tune,
-                            selected = hasAdjust,
-                            onClick = { onOpenExpandedSheet(0) },
-                            testTag = "editor_open_style_adjust"
-                        )
-                        CompactToolTogglePill(
-                            label = "White balance",
-                            icon = Icons.Rounded.WbSunny,
-                            selected = hasWb,
-                            onClick = { onOpenExpandedSheet(1) },
-                            testTag = "editor_open_style_wb"
-                        )
-                        CompactToolTogglePill(
-                            label = "HSL",
-                            icon = Icons.Rounded.Palette,
-                            selected = hasHsl,
-                            onClick = { onOpenExpandedSheet(2) },
-                            testTag = "editor_open_style_hsl"
-                        )
-                        CompactToolTogglePill(
-                            label = "Detail",
-                            icon = Icons.Rounded.AutoFixHigh,
-                            selected = hasDetail,
-                            onClick = { onOpenExpandedSheet(3) },
-                            testTag = "editor_open_style_detail"
-                        )
-                        CompactToolTogglePill(
-                            label = "Presets",
-                            selected = !grade.isNeutral && grade.presetName != "Custom",
-                            onClick = { onOpenExpandedSheet(4) },
-                            testTag = "editor_open_style_presets"
-                        )
-                        EditorColorPresets.all.forEach { preset ->
-                            CompactToolTogglePill(
-                                label = preset.presetName,
-                                selected = grade.presetName == preset.presetName,
-                                onClick = { onApplyPreset(preset) }
-                            )
-                        }
-                        if (!grade.isNeutral) {
-                            IconButton(onClick = { onApplyPreset(EditorColorGrade()) }) {
-                                Icon(
-                                    Icons.Rounded.Refresh,
-                                    contentDescription = "Reset color",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                else -> NeutralQuickActionBar(
-                    onPickClips = onPickClips,
-                    onPickAudioTrack = onPickAudioTrack,
-                    onAddText = onAddTextRequest,
-                    onPickSrt = onPickSrt
-                )
-            }
-
-            EditorToolTab.TEXT -> if (activeText != null) {
-                CompactTextQuickRow(
-                    project = project,
-                    activeText = activeText,
-                    onDone = onClearSubSelection,
-                    onEditText = { onEditTextRequest(activeText) },
-                    onOpenExpandedSheet = onOpenExpandedSheet,
-                    onNudge = onNudgeTimelineItem,
-                    onPickSrt = onPickSrt,
-                    onApplyStyleToAllSubtitles = { onApplyStyleToAllSubtitles(activeText.id) },
-                    onDuplicate = { onDuplicateText(activeText.id) },
-                    onAddNew = onAddTextRequest,
-                    onDelete = { onDeleteText(activeText.id) }
-                )
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CompactToolAction(Icons.Rounded.Add, "Add Text", onAddTextRequest, "editor_add_text_button", tint = MaterialTheme.colorScheme.primary)
-                    CompactToolAction(Icons.Rounded.Subtitles, "Import SRT", onPickSrt, "editor_import_srt_button", tint = MaterialTheme.colorScheme.secondary)
-                    project.textOverlays.forEach { ov ->
-                        CompactToolTogglePill(
-                            label = ov.text.take(14),
-                            icon = Icons.Rounded.Title,
-                            selected = false,
-                            onClick = { onSelectText(ov.id) }
-                        )
-                    }
-                }
-            }
-
-            EditorToolTab.AUDIO -> {
-                val resolvedAudio = activeAudioClip ?: linkedAudio
-                when {
-                    resolvedAudio != null -> CompactAudioQuickRow(
-                        project = project,
-                        audio = resolvedAudio,
-                        onDone = if (activeAudioClip != null) onClearSubSelection else null,
-                        onToggleMute = { onToggleAudioTrackMute(resolvedAudio.id) },
-                        onOpenExpandedSheet = onOpenExpandedSheet,
-                        onUnlink = { onUnlinkAudio(resolvedAudio.id) },
-                        onDuplicate = { onDuplicateAudioClip(resolvedAudio.id) },
-                        onNudge = onNudgeTimelineItem,
-                        onPickAudioTrack = onPickAudioTrack,
-                        onDelete = { onDeleteAudioTrack(resolvedAudio.id) }
-                    )
-
-                    activeClip != null && !activeClip.hasDetachedAudio -> Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CompactToolAction(
-                            icon = Icons.Rounded.Add,
-                            label = "Import Audio",
-                            onClick = onPickAudioTrack,
-                            testTag = "editor_add_audio_button",
-                            tint = MaterialTheme.colorScheme.tertiary
-                        )
-                        if (activeClip.hasAudio && !activeClip.isImage) {
-                            IconButton(
-                                onClick = onToggleClipMute,
-                                modifier = Modifier.testTag("editor_clip_mute")
-                            ) {
-                                Icon(
-                                    imageVector = if (activeClip.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = "Toggle clip audio mute",
-                                    tint = if (activeClip.muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            CompactToolTogglePill(
-                                label = if (activeClip.muted) "Muted" else "Clip Vol ${(activeClip.volume * 100f).roundToInt()}%",
-                                icon = Icons.Rounded.GraphicEq,
-                                selected = !activeClip.muted && abs(activeClip.volume - 1f) > 0.02f,
-                                onClick = { onOpenExpandedSheet(0) },
-                                testTag = "editor_open_clip_volume_sheet"
-                            )
-                        } else {
-                            Text(
-                                text = if (activeClip.isImage) "Photo clip has no audio · Tap Import Audio" else "Video clip has no audio stream",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
-                        }
-                    }
-
-                    else -> Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CompactToolAction(
-                            icon = Icons.Rounded.Add,
-                            label = "Import Audio",
-                            onClick = onPickAudioTrack,
-                            testTag = "editor_add_audio_button",
-                            tint = MaterialTheme.colorScheme.tertiary
-                        )
-                        project.audioTracks.forEach { track ->
-                            CompactToolTogglePill(
-                                label = track.displayName.take(14),
-                                icon = Icons.Rounded.GraphicEq,
-                                selected = false,
-                                onClick = { onSelectAudioClip(track.id) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -833,396 +282,6 @@ fun KrypticEditorTextInputDialogs(
     }
 }
 
-@Composable
-private fun CompactAudioQuickRow(
-    project: EditorProject,
-    audio: EditorAudioTrack,
-    onDone: (() -> Unit)?,
-    onToggleMute: () -> Unit,
-    onOpenExpandedSheet: (Int) -> Unit,
-    onUnlink: () -> Unit,
-    onDuplicate: () -> Unit,
-    onNudge: (Long) -> Unit,
-    onPickAudioTrack: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val isAudioTrackLocked = project.isTrackLocked(audio.trackId)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        if (onDone != null) {
-            CompactToolAction(
-                icon = Icons.Rounded.Check,
-                label = "Done",
-                onClick = onDone,
-                testTag = "editor_audio_done",
-                tint = MaterialTheme.colorScheme.tertiary
-            )
-        }
-        if (isAudioTrackLocked) LockedTrackPill()
-        IconButton(onClick = onToggleMute) {
-            Icon(
-                if (audio.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                contentDescription = "Mute audio clip",
-                tint = if (audio.muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        CompactToolTogglePill(
-            label = if (audio.muted) "Muted" else "Vol ${(audio.volume * 100).roundToInt()}%",
-            icon = Icons.Rounded.GraphicEq,
-            selected = !audio.muted && abs(audio.volume - 1f) > 0.02f,
-            onClick = { onOpenExpandedSheet(0) },
-            testTag = "editor_open_audio_level_sheet"
-        )
-        CompactToolTogglePill(
-            label = "Trim ${formatShortTime(audio.trimStartMs)}-${formatShortTime(audio.trimEndMs)}",
-            icon = Icons.Rounded.ContentCut,
-            selected = audio.trimStartMs > 0L || audio.trimEndMs < audio.durationMs,
-            onClick = { onOpenExpandedSheet(1) },
-            testTag = "editor_open_audio_trim_sheet"
-        )
-        CompactToolTogglePill(
-            label = "Pos ${formatShortTime(audio.startOffsetMs)}",
-            icon = Icons.Rounded.Schedule,
-            selected = false,
-            onClick = { onOpenExpandedSheet(2) },
-            testTag = "editor_open_audio_pos_sheet"
-        )
-        CompactToolTogglePill(
-            label = "Fades",
-            icon = Icons.Rounded.Gradient,
-            selected = audio.fadeInMs > 0L || audio.fadeOutMs > 0L,
-            onClick = { onOpenExpandedSheet(3) },
-            testTag = "editor_open_audio_fades_sheet"
-        )
-        if (audio.linkGroupId != null) {
-            CompactToolAction(
-                icon = Icons.Rounded.LinkOff,
-                label = "Unlink",
-                onClick = onUnlink,
-                testTag = "editor_unlink_audio",
-                tint = MaterialTheme.colorScheme.primary
-            )
-        }
-        CompactToolAction(Icons.Rounded.Add, "Import", onPickAudioTrack, "editor_add_audio_button")
-        CompactToolAction(Icons.Rounded.ContentCopy, "Copy", onDuplicate, "editor_duplicate_audio")
-        CompactToolAction(Icons.AutoMirrored.Rounded.ArrowBack, "-0.1s", { onNudge(-100L) }, "editor_audio_nudge_left")
-        CompactToolAction(Icons.AutoMirrored.Rounded.ArrowForward, "+0.1s", { onNudge(100L) }, "editor_audio_nudge_right")
-        IconButton(onClick = onDelete) {
-            Icon(
-                Icons.Rounded.Delete,
-                contentDescription = "Delete audio clip",
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun CompactTextQuickRow(
-    project: EditorProject,
-    activeText: EditorTextOverlay,
-    onDone: () -> Unit,
-    onEditText: () -> Unit,
-    onOpenExpandedSheet: (Int) -> Unit,
-    onNudge: (Long) -> Unit,
-    onPickSrt: () -> Unit,
-    onApplyStyleToAllSubtitles: () -> Unit,
-    onDuplicate: () -> Unit,
-    onAddNew: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val isTextTrackLocked = project.isTrackLocked(activeText.trackId)
-    val subCount = remember(project.textOverlays) {
-        project.textOverlays.count {
-            it.isSubtitle || it.trackId == EditorTextOverlay.DEFAULT_SUBTITLE_TRACK_ID
-        }
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        CompactToolAction(
-            icon = Icons.Rounded.Check,
-            label = "Done",
-            onClick = onDone,
-            testTag = "editor_text_done",
-            tint = MaterialTheme.colorScheme.secondary
-        )
-        if (isTextTrackLocked) LockedTrackPill()
-        CompactToolAction(
-            icon = Icons.Rounded.Edit,
-            label = "Edit",
-            onClick = onEditText,
-            testTag = "editor_edit_text_button",
-            tint = MaterialTheme.colorScheme.primary
-        )
-        CompactToolTogglePill(
-            label = "Transform",
-            icon = Icons.Rounded.OpenWith,
-            selected = !activeText.isTransformDefault,
-            onClick = { onOpenExpandedSheet(0) },
-            testTag = "editor_open_text_transform_sheet"
-        )
-        CompactToolTogglePill(
-            label = "Time",
-            icon = Icons.Rounded.Schedule,
-            selected = false,
-            onClick = { onOpenExpandedSheet(1) },
-            testTag = "editor_open_text_time_sheet"
-        )
-        CompactToolTogglePill(
-            label = "Colors",
-            icon = Icons.Rounded.Palette,
-            swatchColor = Color(activeText.colorHex),
-            selected = false,
-            onClick = { onOpenExpandedSheet(2) },
-            testTag = "editor_open_text_color_sheet"
-        )
-        CompactToolTogglePill(
-            label = if (activeText.hasBackgroundPill) "Pill" else "Pill Off",
-            selected = activeText.hasBackgroundPill,
-            onClick = { onOpenExpandedSheet(3) },
-            testTag = "editor_open_text_pill_sheet"
-        )
-        if (activeText.isSubtitle || subCount > 1) {
-            CompactToolAction(
-                icon = Icons.Rounded.Subtitles,
-                label = "Apply All Subs",
-                onClick = onApplyStyleToAllSubtitles,
-                testTag = "editor_apply_all_subs",
-                tint = MaterialTheme.colorScheme.primary
-            )
-        }
-        CompactToolAction(Icons.AutoMirrored.Rounded.ArrowBack, "-0.1s", { onNudge(-100L) }, "editor_text_left")
-        CompactToolAction(Icons.AutoMirrored.Rounded.ArrowForward, "+0.1s", { onNudge(100L) }, "editor_text_right")
-        CompactToolAction(Icons.Rounded.Subtitles, "Import SRT", onPickSrt, "editor_import_srt_button")
-        CompactToolAction(Icons.Rounded.ContentCopy, "Copy", onDuplicate, "editor_duplicate_text")
-        CompactToolAction(Icons.Rounded.Add, "New", onAddNew, "editor_add_text_button")
-        IconButton(onClick = onDelete) {
-            Icon(
-                Icons.Rounded.Delete,
-                contentDescription = "Delete text",
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun NeutralQuickActionBar(
-    onPickClips: () -> Unit,
-    onPickAudioTrack: () -> Unit,
-    onAddText: () -> Unit,
-    onPickSrt: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        CompactToolAction(
-            icon = Icons.Rounded.MovieCreation,
-            label = "Add Clip",
-            onClick = onPickClips,
-            testTag = "editor_neutral_add_clip",
-            tint = MaterialTheme.colorScheme.primary
-        )
-        CompactToolAction(
-            icon = Icons.Rounded.MusicNote,
-            label = "Import Audio",
-            onClick = onPickAudioTrack,
-            testTag = "editor_neutral_add_audio",
-            tint = MaterialTheme.colorScheme.tertiary
-        )
-        CompactToolAction(
-            icon = Icons.Rounded.Title,
-            label = "Add Text",
-            onClick = onAddText,
-            testTag = "editor_neutral_add_text",
-            tint = MaterialTheme.colorScheme.secondary
-        )
-        CompactToolAction(
-            icon = Icons.Rounded.Subtitles,
-            label = "Import SRT",
-            onClick = onPickSrt,
-            testTag = "editor_neutral_import_srt"
-        )
-    }
-}
-
-@Composable
-private fun LockedTrackPill() {
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
-        Text("Locked", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-    }
-}
-
-@Composable
-private fun selectedPrimaryChipColors() = FilterChipDefaults.filterChipColors(
-    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-    selectedLabelColor = MaterialTheme.colorScheme.primary,
-    selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-)
-
-@Composable
-private fun CompactToolAction(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    testTag: String,
-    tint: Color = MaterialTheme.colorScheme.onSurface
-) {
-    Box(
-        modifier = Modifier
-            .height(48.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = CircleShape,
-            modifier = Modifier.height(34.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(15.dp))
-                Text(label, style = MaterialTheme.typography.labelMedium, color = tint, maxLines = 1)
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactToolTogglePill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    icon: ImageVector? = null,
-    swatchColor: Color? = null,
-    testTag: String? = null
-) {
-    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-    val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    Box(
-        modifier = Modifier
-            .height(48.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            color = bg,
-            shape = CircleShape,
-            modifier = Modifier.height(34.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                if (icon != null && swatchColor == null) {
-                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
-                }
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = fg,
-                    maxLines = 1
-                )
-                if (swatchColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(13.dp)
-                            .clip(CircleShape)
-                            .background(swatchColor)
-                            .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactLabeledSlider(
-    label: String,
-    valueText: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
-    onValueChangeFinished: (() -> Unit)? = null,
-    onReset: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val safeStart = range.start
-    val safeEnd = range.endInclusive.coerceAtLeast(safeStart + 0.001f)
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(valueText, style = KrypticMonoStyle.copy(fontSize = 11.sp), color = MaterialTheme.colorScheme.primary)
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Slider(
-                value = value.coerceIn(safeStart, safeEnd),
-                onValueChange = onValueChange,
-                onValueChangeFinished = onValueChangeFinished,
-                valueRange = safeStart..safeEnd,
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.primary
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-            )
-            if (onReset != null) {
-                IconButton(onClick = onReset) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Reset $label",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1506,3 +565,49 @@ fun KrypticEditorExportBottomSheet(
         )
     }
 }
+
+@Composable
+private fun selectedPrimaryChipColors() = FilterChipDefaults.filterChipColors(
+    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+    selectedLabelColor = MaterialTheme.colorScheme.primary,
+    selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+)
+
+@Composable
+private fun CompactLabeledSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = valueText,
+                style = KrypticMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+            )
+        )
+    }
+}
+

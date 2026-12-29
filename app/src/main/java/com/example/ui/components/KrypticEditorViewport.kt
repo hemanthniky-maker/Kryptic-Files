@@ -14,7 +14,6 @@ import android.view.ViewGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroidSize
@@ -161,18 +160,12 @@ fun KrypticEditorViewport(
             Stroke(width = 3.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f))
         }
         val stageShape = remember { RoundedCornerShape(8.dp) }
-        val hasStageSelection = activeClip != null || activeTextId != null || isTransformingLayer || isTransformingText
 
         Box(
             modifier = Modifier
                 .size(fitW, fitH)
                 .clip(stageShape)
                 .background(Color.Black)
-                .border(
-                    width = if (hasStageSelection) 1.5.dp else 1.dp,
-                    color = if (hasStageSelection) primaryColor.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.24f),
-                    shape = stageShape
-                )
                 .onSizeChanged { stageSize = it }
                 .testTag("editor_viewport_stage")
         ) {

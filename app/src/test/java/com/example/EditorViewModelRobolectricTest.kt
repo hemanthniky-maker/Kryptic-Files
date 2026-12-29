@@ -134,32 +134,52 @@ class EditorViewModelRobolectricTest {
     fun `contextual selection switches tool and clearSubSelection returns cleanly`() {
         val vm = openTestProject(baseProject())
 
-        // Option B allows all 5 universal groups across video and image clips
-        vm.setActiveTool(EditorToolTab.TRANSFORM)
-        assertEquals(EditorToolTab.TRANSFORM, vm.uiState.value.activeTool)
+        // Starts neutral with no active tool highlighted and collapsed sheet
+        assertNull(vm.uiState.value.activeTool)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
 
-        // Selecting an image clip keeps universal tool active
+        // With nothing selected, ineligible tools (EDIT/TRANSFORM/STYLE) stay unselected and collapsed
+        vm.clearSelection()
+        vm.setActiveTool(EditorToolTab.TRANSFORM)
+        assertNull(vm.uiState.value.activeTool)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+
+        // Selecting an image clip while collapsed does not force-highlight a tab until tapped
         vm.selectClip("img1")
         assertEquals("img1", vm.uiState.value.activeClipId)
-        assertEquals(EditorToolTab.TRANSFORM, vm.uiState.value.activeTool)
+        assertNull(vm.uiState.value.activeTool)
 
-        // Switching to AUDIO/TEXT and selecting overlays behaves predictably
+        // Tapping TRANSFORM directly expands the sheet; re-tapping closes it
+        vm.setActiveTool(EditorToolTab.TRANSFORM)
+        assertEquals(EditorToolTab.TRANSFORM, vm.uiState.value.activeTool)
+        assertTrue(vm.uiState.value.isToolSheetExpanded)
+        vm.setActiveTool(EditorToolTab.TRANSFORM)
+        assertNull(vm.uiState.value.activeTool)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+
+        // Open TRANSFORM again, then selecting audio adapts active tool to AUDIO (since TRANSFORM is ineligible for audio)
+        vm.setActiveTool(EditorToolTab.TRANSFORM)
         vm.selectAudioClip("aud1")
         assertEquals("aud1", vm.uiState.value.activeAudioClipId)
         assertNull(vm.uiState.value.activeTextId)
         assertEquals(EditorToolTab.AUDIO, vm.uiState.value.activeTool)
 
-        // Selecting a text overlay switches to contextual TEXT mode and clears audio
+        // Ineligible visual tools remain blocked while only audio is selected
+        vm.setActiveTool(EditorToolTab.STYLE)
+        assertEquals(EditorToolTab.AUDIO, vm.uiState.value.activeTool)
+
+        // Selecting a text overlay adapts active tool to TEXT and clears audio
         vm.selectTextOverlay("txt1")
         assertEquals("txt1", vm.uiState.value.activeTextId)
         assertNull(vm.uiState.value.activeAudioClipId)
         assertEquals(EditorToolTab.TEXT, vm.uiState.value.activeTool)
 
-        // Tapping empty lane clears sub-selection back to EDIT
+        // Clearing sub-selection while nothing else is selected collapses sheet and clears highlight
         vm.clearSubSelection()
         assertNull(vm.uiState.value.activeAudioClipId)
         assertNull(vm.uiState.value.activeTextId)
-        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
+        assertNull(vm.uiState.value.activeTool)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
     }
 
     @Test
@@ -235,40 +255,48 @@ class EditorViewModelRobolectricTest {
         assertFalse(afterDelete.any { it.id == "clip1" })
         assertEquals(2, afterDelete.size)
 
-        // Selecting active audio, deleting it resets tool to EDIT, then Undo restores clip
+        // Expanding AUDIO, selecting active audio, deleting it clears tool & collapses sheet; Undo restores clip
+        vm.setActiveTool(EditorToolTab.AUDIO)
         vm.selectAudioClip("aud1")
         assertEquals(EditorToolTab.AUDIO, vm.uiState.value.activeTool)
         vm.deleteAudioTrack("aud1")
         assertTrue(vm.uiState.value.project!!.audioTracks.isEmpty())
-        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
+        assertNull(vm.uiState.value.activeTool)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
 
         vm.undo()
         assertEquals(1, vm.uiState.value.project!!.audioTracks.size)
         assertNull(vm.uiState.value.activeAudioClipId)
-        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
+        assertNull(vm.uiState.value.activeTool)
+        vm.setActiveTool(EditorToolTab.AUDIO)
         vm.selectAudioClip("aud1")
         assertEquals("aud1", vm.uiState.value.activeAudioClipId)
         assertEquals(EditorToolTab.AUDIO, vm.uiState.value.activeTool)
     }
 
     @Test
-    fun `clearSelection deselects all clips and returns active tool to Edit`() {
+    fun `clearSelection deselects all clips clears active tool and collapses sheet`() {
         val vm = openTestProject(baseProject())
         vm.selectClip("clip1")
+        vm.setActiveTool(EditorToolTab.EDIT)
         assertNotNull(vm.uiState.value.activeClip)
+        assertTrue(vm.uiState.value.isToolSheetExpanded)
 
         vm.clearSelection()
         assertNull(vm.uiState.value.activeClipId)
         assertNull(vm.uiState.value.activeClip)
         assertNull(vm.uiState.value.activeAudioClipId)
         assertNull(vm.uiState.value.activeTextId)
-        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
+        assertNull(vm.uiState.value.activeTool)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
 
+        vm.setActiveTool(EditorToolTab.TEXT)
         vm.selectTextOverlay("txt1")
         assertEquals(EditorToolTab.TEXT, vm.uiState.value.activeTool)
         vm.clearSelection()
         assertNull(vm.uiState.value.activeTextId)
-        assertEquals(EditorToolTab.EDIT, vm.uiState.value.activeTool)
+        assertNull(vm.uiState.value.activeTool)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
     }
 
     @Test
@@ -460,12 +488,15 @@ class EditorViewModelRobolectricTest {
     fun `tool sheet expansion applyGradeToAll resetTextTransform and extended storage roundtrip work`() {
         val vm = openTestProject(baseProject())
 
-        // Expanded sheet state toggles cleanly and collapses on clearSelection
+        // Expanded sheet requires an eligible active tool; TEXT is always eligible
         assertFalse(vm.uiState.value.isToolSheetExpanded)
         vm.setToolSheetExpanded(true)
+        assertFalse(vm.uiState.value.isToolSheetExpanded)
+        vm.setActiveTool(EditorToolTab.TEXT)
         assertTrue(vm.uiState.value.isToolSheetExpanded)
         vm.clearSelection()
         assertFalse(vm.uiState.value.isToolSheetExpanded)
+        assertNull(vm.uiState.value.activeTool)
 
         // Extended color grade with HSL band shift + applyColorGradeToAllClips + storage roundtrip
         vm.selectClip("clip1")
@@ -523,5 +554,38 @@ class EditorViewModelRobolectricTest {
         assertEquals(0.78f, resetTxt.normalizedY, 0.001f)
         assertEquals(1f, resetTxt.scale, 0.001f)
         assertEquals(0f, resetTxt.rotationDeg, 0.001f)
+    }
+
+    @Test
+    fun `default project omits text track empty text track can be removed and waveform buckets scale adaptively`() {
+        val defaultTracks = EditorProject.defaultTracks()
+        assertEquals(2, defaultTracks.size)
+        assertFalse(defaultTracks.any { it.type == EditorTrackType.TEXT })
+
+        val vPath = dummyFile("minimal.mp4")
+        val proj = EditorProject(
+            id = "proj_no_text",
+            clips = listOf(
+                EditorClip(
+                    id = "c1",
+                    sourceUriString = "file://$vPath",
+                    cachePath = vPath,
+                    displayName = "minimal.mp4",
+                    sourceDurationMs = 5_000L
+                )
+            )
+        ).ensureTracksAndClamp()
+        assertFalse(proj.tracks.any { it.type == EditorTrackType.TEXT })
+
+        val vm = openTestProject(proj)
+        vm.addTrack(EditorTrackType.TEXT)
+        val addedTextId = vm.uiState.value.project!!.tracks.first { it.type == EditorTrackType.TEXT }.id
+        vm.removeTrack(addedTextId)
+        assertFalse(vm.uiState.value.project!!.tracks.any { it.type == EditorTrackType.TEXT })
+
+        assertEquals(240, EditorStorage.recommendedWaveformBuckets(1_000L))
+        assertEquals(400, EditorStorage.recommendedWaveformBuckets(10_000L))
+        assertEquals(2_400, EditorStorage.recommendedWaveformBuckets(60_000L))
+        assertEquals(4_800, EditorStorage.recommendedWaveformBuckets(300_000L))
     }
 }

@@ -279,6 +279,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     activeClipId = imported.first().id,
                     activeAudioClipId = null,
                     activeTextId = null,
+                    activeTool = if (currentAfterImport == null) null else it.activeTool,
+                    isToolSheetExpanded = if (currentAfterImport == null) false else it.isToolSheetExpanded,
                     isLoadingMedia = false,
                     hasUnsavedChanges = true,
                     canUndo = undoStack.isNotEmpty(),
@@ -327,7 +329,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     activeAudioClipId = track.id,
                     activeTextId = null
                 )
-                _uiState.update { it.copy(activeTool = EditorToolTab.AUDIO) }
+                _uiState.update {
+                    it.copy(
+                        activeTool = if (it.isToolSheetExpanded) EditorToolTab.AUDIO else null
+                    )
+                }
                 loadAudioWaveform(track.id, track.effectivePlaybackPath, track.durationMs)
                 emit(EditorEvent.ShowMessage("Added audio: ${track.displayName}"))
             }.onFailure { err ->
@@ -367,6 +373,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     activeClipId = validClips.firstOrNull()?.id,
                     activeAudioClipId = null,
                     activeTextId = null,
+                    activeTool = null,
                     playheadMs = 0L,
                     isPlaying = false,
                     isLoadingMedia = false,
@@ -443,6 +450,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeClipId = null,
                 activeAudioClipId = null,
                 activeTextId = null,
+                activeTool = null,
                 playheadMs = 0L,
                 isPlaying = false,
                 hasUnsavedChanges = false,
@@ -464,10 +472,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val activeClip = if (it.activeClipId != null) prev.clips.firstOrNull { c -> c.id == it.activeClipId } else null
             val activeAudio = if (it.activeAudioClipId != null) prev.audioTracks.firstOrNull { a -> a.id == it.activeAudioClipId }?.id else null
             val activeText = if (it.activeTextId != null) prev.textOverlays.firstOrNull { t -> t.id == it.activeTextId }?.id else null
-            val safeTool = when {
-                activeAudio != null -> EditorToolTab.AUDIO
-                activeText != null -> EditorToolTab.TEXT
-                else -> it.activeTool
+            val hasVisualOrText = activeClip != null || activeText != null
+            val hasAny = hasVisualOrText || activeAudio != null
+            val safeTool = if (!it.isToolSheetExpanded || it.activeTool == null) {
+                null
+            } else {
+                when (it.activeTool) {
+                    EditorToolTab.EDIT -> if (hasAny) EditorToolTab.EDIT else null
+                    EditorToolTab.TRANSFORM -> if (hasVisualOrText) EditorToolTab.TRANSFORM else null
+                    EditorToolTab.STYLE -> if (hasVisualOrText) EditorToolTab.STYLE else null
+                    EditorToolTab.TEXT -> EditorToolTab.TEXT
+                    EditorToolTab.AUDIO -> EditorToolTab.AUDIO
+                }
             }
             it.copy(
                 project = prev,
@@ -475,6 +491,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeAudioClipId = activeAudio,
                 activeTextId = activeText,
                 activeTool = safeTool,
+                isToolSheetExpanded = it.isToolSheetExpanded && safeTool != null,
                 playheadMs = it.playheadMs.coerceIn(0L, prev.totalDurationMs),
                 hasUnsavedChanges = prev != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
@@ -492,10 +509,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val activeClip = if (it.activeClipId != null) next.clips.firstOrNull { c -> c.id == it.activeClipId } else null
             val activeAudio = if (it.activeAudioClipId != null) next.audioTracks.firstOrNull { a -> a.id == it.activeAudioClipId }?.id else null
             val activeText = if (it.activeTextId != null) next.textOverlays.firstOrNull { t -> t.id == it.activeTextId }?.id else null
-            val safeTool = when {
-                activeAudio != null -> EditorToolTab.AUDIO
-                activeText != null -> EditorToolTab.TEXT
-                else -> it.activeTool
+            val hasVisualOrText = activeClip != null || activeText != null
+            val hasAny = hasVisualOrText || activeAudio != null
+            val safeTool = if (!it.isToolSheetExpanded || it.activeTool == null) {
+                null
+            } else {
+                when (it.activeTool) {
+                    EditorToolTab.EDIT -> if (hasAny) EditorToolTab.EDIT else null
+                    EditorToolTab.TRANSFORM -> if (hasVisualOrText) EditorToolTab.TRANSFORM else null
+                    EditorToolTab.STYLE -> if (hasVisualOrText) EditorToolTab.STYLE else null
+                    EditorToolTab.TEXT -> EditorToolTab.TEXT
+                    EditorToolTab.AUDIO -> EditorToolTab.AUDIO
+                }
             }
             it.copy(
                 project = next,
@@ -503,6 +528,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeAudioClipId = activeAudio,
                 activeTextId = activeText,
                 activeTool = safeTool,
+                isToolSheetExpanded = it.isToolSheetExpanded && safeTool != null,
                 playheadMs = it.playheadMs.coerceIn(0L, next.totalDurationMs),
                 hasUnsavedChanges = next != lastSavedProject,
                 canUndo = undoStack.isNotEmpty(),
@@ -536,7 +562,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val targetClip = project.clips.firstOrNull { it.id == clipId } ?: return
         val range = targetClip.timelineStartMs to targetClip.timelineEndMs
         _uiState.update {
-            val nextTool = if (it.activeTool == EditorToolTab.TEXT || it.activeTool == EditorToolTab.AUDIO) {
+            val nextTool = if (!it.isToolSheetExpanded) {
+                null
+            } else if (it.activeTool == EditorToolTab.TEXT || it.activeTool == EditorToolTab.AUDIO) {
                 EditorToolTab.EDIT
             } else {
                 it.activeTool
@@ -561,11 +589,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val track = if (audioClipId != null) {
                 it.project?.audioTracks?.firstOrNull { a -> a.id == audioClipId }
             } else null
+            val nextTool = if (!it.isToolSheetExpanded) {
+                null
+            } else if (audioClipId != null) {
+                when (it.activeTool) {
+                    EditorToolTab.EDIT, EditorToolTab.AUDIO -> it.activeTool
+                    else -> EditorToolTab.AUDIO
+                }
+            } else {
+                if (it.activeTool == EditorToolTab.AUDIO) EditorToolTab.AUDIO else null
+            }
             it.copy(
                 activeClipId = if (audioClipId != null) null else it.activeClipId,
                 activeAudioClipId = audioClipId,
                 activeTextId = null,
-                activeTool = if (audioClipId != null) EditorToolTab.AUDIO else EditorToolTab.EDIT,
+                activeTool = nextTool,
+                isToolSheetExpanded = it.isToolSheetExpanded && nextTool != null,
                 playheadMs = if (track != null && it.playheadMs !in track.startOffsetMs..track.timelineEndMs) {
                     track.startOffsetMs
                 } else {
@@ -580,11 +619,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val ov = if (textId != null) {
                 it.project?.textOverlays?.firstOrNull { t -> t.id == textId }
             } else null
+            val nextTool = if (!it.isToolSheetExpanded) {
+                null
+            } else if (textId != null) {
+                when (it.activeTool) {
+                    EditorToolTab.EDIT, EditorToolTab.TRANSFORM, EditorToolTab.STYLE, EditorToolTab.TEXT -> it.activeTool
+                    else -> EditorToolTab.TEXT
+                }
+            } else {
+                if (it.activeTool == EditorToolTab.TEXT) EditorToolTab.TEXT else null
+            }
             it.copy(
                 activeClipId = if (textId != null) null else it.activeClipId,
                 activeTextId = textId,
                 activeAudioClipId = null,
-                activeTool = if (textId != null) EditorToolTab.TEXT else EditorToolTab.EDIT,
+                activeTool = nextTool,
+                isToolSheetExpanded = it.isToolSheetExpanded && nextTool != null,
                 playheadMs = if (ov != null && it.playheadMs !in ov.startMs..ov.endMs) {
                     ov.startMs
                 } else {
@@ -595,17 +645,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearSelection() {
+        flushContinuousEditIfNeeded()
         _uiState.update { state ->
-            val fallbackTool = if (state.activeTool == EditorToolTab.AUDIO || state.activeTool == EditorToolTab.TEXT) {
-                EditorToolTab.EDIT
-            } else {
-                state.activeTool
-            }
             state.copy(
                 activeClipId = null,
                 activeAudioClipId = null,
                 activeTextId = null,
-                activeTool = fallbackTool,
+                activeTool = null,
                 isToolSheetExpanded = false
             )
         }
@@ -613,25 +659,43 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearSubSelection() {
         _uiState.update { state ->
-            val fallbackTool = if (state.activeTool == EditorToolTab.AUDIO || state.activeTool == EditorToolTab.TEXT) {
-                EditorToolTab.EDIT
-            } else {
+            val keepTool = if (state.isToolSheetExpanded && state.activeClip != null &&
+                state.activeTool != EditorToolTab.AUDIO && state.activeTool != EditorToolTab.TEXT
+            ) {
                 state.activeTool
+            } else {
+                null
             }
             state.copy(
                 activeAudioClipId = null,
                 activeTextId = null,
-                activeTool = fallbackTool
+                activeTool = keepTool,
+                isToolSheetExpanded = state.isToolSheetExpanded && keepTool != null
             )
         }
     }
 
     fun setActiveTool(tool: EditorToolTab) {
+        val current = _uiState.value
+        if (!current.isToolEligible(tool)) {
+            val msg = when (tool) {
+                EditorToolTab.EDIT -> "Select a clip on the timeline first"
+                EditorToolTab.TRANSFORM -> "Select a video, photo, or text layer first"
+                EditorToolTab.STYLE -> "Select a video, photo, or text layer first"
+                else -> "Select a clip first"
+            }
+            emit(EditorEvent.ShowMessage(msg))
+            return
+        }
+        if (current.isToolSheetExpanded && current.activeTool == tool) {
+            flushContinuousEditIfNeeded()
+            _uiState.update { it.copy(activeTool = null, isToolSheetExpanded = false) }
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 activeTool = tool,
-                activeAudioClipId = if (tool == EditorToolTab.TEXT) null else state.activeAudioClipId,
-                activeTextId = if (tool == EditorToolTab.AUDIO) null else state.activeTextId
+                isToolSheetExpanded = true
             )
         }
     }
@@ -639,8 +703,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setToolSheetExpanded(expanded: Boolean) {
         if (!expanded) {
             flushContinuousEditIfNeeded()
+            _uiState.update { it.copy(isToolSheetExpanded = false, activeTool = null) }
+            return
         }
-        _uiState.update { it.copy(isToolSheetExpanded = expanded) }
+        _uiState.update { state ->
+            val validTool = state.activeTool?.takeIf { state.isToolEligible(it) }
+            state.copy(
+                isToolSheetExpanded = validTool != null,
+                activeTool = validTool
+            )
+        }
     }
 
     fun toggleSnapEnabled() {
@@ -1551,7 +1623,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             activeTextId = overlay.id
         )
         _uiState.update {
-            it.copy(activeTextId = overlay.id, activeAudioClipId = null, activeClipId = null, activeTool = EditorToolTab.TEXT)
+            it.copy(
+                activeTextId = overlay.id,
+                activeAudioClipId = null,
+                activeClipId = null,
+                activeTool = if (it.isToolSheetExpanded) EditorToolTab.TEXT else null
+            )
         }
     }
 
@@ -1600,7 +1677,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 _uiState.update {
                     it.copy(
-                        activeTool = EditorToolTab.TEXT,
+                        activeTool = if (it.isToolSheetExpanded) EditorToolTab.TEXT else null,
                         playheadMs = overlays.firstOrNull()?.startMs ?: it.playheadMs
                     )
                 }
@@ -1735,7 +1812,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             activeTextId = if (wasActive) null else _uiState.value.activeTextId
         )
         if (wasActive) {
-            _uiState.update { it.copy(activeTool = EditorToolTab.EDIT) }
+            _uiState.update { it.copy(activeTool = null, isToolSheetExpanded = false) }
         }
     }
 
@@ -1995,7 +2072,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             activeAudioClipId = if (wasActive) null else _uiState.value.activeAudioClipId
         )
         if (wasActive) {
-            _uiState.update { it.copy(activeTool = EditorToolTab.EDIT) }
+            _uiState.update { it.copy(activeTool = null, isToolSheetExpanded = false) }
         }
     }
 
@@ -2043,7 +2120,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val project = _uiState.value.project ?: return
         val target = project.tracks.firstOrNull { it.id == trackId } ?: return
         val sameType = project.tracks.filter { it.type == target.type }
-        if (sameType.size <= 1) {
+        if (target.type != EditorTrackType.TEXT && sameType.size <= 1) {
             emit(EditorEvent.ShowMessage("At least one ${target.type.label} track is required."))
             return
         }
@@ -2309,7 +2386,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val peaks = existingPeaks ?: EditorStorage.extractWaveformPeaks(
                     context = getApplication(),
                     filePath = playPath,
-                    bucketCount = 120,
+                    bucketCount = 0,
                     fallbackDurationMs = clip.sourceDurationMs
                 )
                 if (peaks.isNotEmpty()) {
@@ -2324,7 +2401,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val peaks = EditorStorage.extractWaveformPeaks(
                 context = getApplication(),
                 filePath = filePath,
-                bucketCount = 120,
+                bucketCount = 0,
                 fallbackDurationMs = durationMs
             )
             if (peaks.isNotEmpty()) {

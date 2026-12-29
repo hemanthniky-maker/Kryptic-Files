@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,15 +23,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -67,7 +72,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.model.AspectRatioPreset
 import com.example.model.EditorAudioTrack
 import com.example.model.EditorClip
 import com.example.model.EditorColorGrade
@@ -108,7 +112,12 @@ fun KrypticEditorExpandedToolSheet(
     onApplyPreset: (EditorColorGrade) -> Unit,
     onUpdateGrade: ((EditorColorGrade) -> EditorColorGrade) -> Unit,
     onApplyGradeToAllClips: () -> Unit,
-    onSetAspectRatio: (AspectRatioPreset) -> Unit,
+    onSplit: () -> Unit,
+    onDuplicateClip: () -> Unit,
+    onDeleteClip: () -> Unit,
+    onUnlinkClip: (String) -> Unit,
+    onUnlinkAudio: (String) -> Unit,
+    onNudgeTimelineItem: (Long) -> Unit,
     onUpdateActiveClipTransform: (Boolean, (EditorClip) -> EditorClip) -> Unit,
     onResetActiveClipTransform: () -> Unit,
     onResetActiveTextTransform: () -> Unit,
@@ -116,10 +125,16 @@ fun KrypticEditorExpandedToolSheet(
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
     onSetOpacity: (Float) -> Unit,
+    onSelectText: (String?) -> Unit,
     onApplyStyleToAllSubtitles: (String) -> Unit,
+    onDuplicateText: (String) -> Unit,
+    onDeleteText: (String) -> Unit,
     onUpdateText: (String, Boolean, (EditorTextOverlay) -> EditorTextOverlay) -> Unit,
     onSetClipVolume: (Float) -> Unit,
     onToggleClipMute: () -> Unit,
+    onSelectAudioClip: (String?) -> Unit,
+    onDuplicateAudioClip: (String) -> Unit,
+    onDeleteAudioTrack: (String) -> Unit,
     onTrimAudioClip: (String, Long, Long) -> Unit,
     onUpdateAudioTrack: (String, Boolean, (EditorAudioTrack) -> EditorAudioTrack) -> Unit,
     onToggleAudioTrackMute: (String) -> Unit,
@@ -141,7 +156,6 @@ fun KrypticEditorExpandedToolSheet(
 
     val activeEffectiveTool = when {
         tool == EditorToolTab.STYLE && activeText != null -> EditorToolTab.TEXT
-        tool == EditorToolTab.STYLE && activeAudioClip != null -> EditorToolTab.AUDIO
         tool == EditorToolTab.EDIT && activeAudioClip != null -> EditorToolTab.AUDIO
         tool == EditorToolTab.EDIT && activeText != null -> EditorToolTab.TEXT
         else -> tool
@@ -158,8 +172,8 @@ fun KrypticEditorExpandedToolSheet(
 
         EditorToolTab.TRANSFORM -> when {
             activeText != null -> listOf("Free Transform", "Timing", "Colors", "Pill Style")
-            activeClip != null -> listOf("Position", "Scale & Angle", "Canvas & Opacity")
-            else -> listOf("Aspect Ratio")
+            activeClip != null -> listOf("Position", "Scale & Angle", "Opacity")
+            else -> emptyList()
         }
 
         EditorToolTab.TEXT -> if (activeText != null) {
@@ -180,7 +194,6 @@ fun KrypticEditorExpandedToolSheet(
         modifier = modifier
             .fillMaxWidth()
             .border(1.dp, outlineVariant.copy(alpha = 0.25f), sheetShape)
-            .navigationBarsPadding()
             .testTag("editor_expanded_tool_sheet")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -410,10 +423,20 @@ fun KrypticEditorExpandedToolSheet(
                             onCommitContinuousEdit = onCommitContinuousEdit
                         )
                     } else {
-                        SheetEmptyActions(onPickClips, onPickAudioTrack, onAddTextRequest, onPickSrt)
+                        SheetSelectionPrompt("Select a video, photo, or text layer on the timeline to adjust its style.")
                     }
 
                     EditorToolTab.EDIT -> if (activeClip != null) {
+                        ExpandedClipActionStrip(
+                            clip = activeClip,
+                            isReversing = activeClip.id in reversingClipIds,
+                            onSplit = onSplit,
+                            onDuplicate = onDuplicateClip,
+                            onToggleReverse = onToggleReverse,
+                            onUnlink = { onUnlinkClip(activeClip.id) },
+                            onNudge = onNudgeTimelineItem,
+                            onDelete = onDeleteClip
+                        )
                         ExpandedEditContent(
                             subTab = safeTabIdx,
                             clip = activeClip,
@@ -427,25 +450,33 @@ fun KrypticEditorExpandedToolSheet(
                             onCommitContinuousEdit = onCommitContinuousEdit
                         )
                     } else {
-                        SheetEmptyActions(onPickClips, onPickAudioTrack, onAddTextRequest, onPickSrt)
+                        SheetSelectionPrompt("Select a clip on the timeline to edit it.")
                     }
 
                     EditorToolTab.TRANSFORM -> when {
-                        activeText != null -> ExpandedTextContent(
-                            subTab = safeTabIdx,
-                            project = project,
-                            activeText = activeText,
-                            onEditTextRequest = { onEditTextRequest(activeText) },
-                            onUpdateText = onUpdateText,
-                            onResetTransform = onResetActiveTextTransform,
-                            onCommitContinuousEdit = onCommitContinuousEdit
-                        )
+                        activeText != null -> {
+                            ExpandedTextActionStrip(
+                                onEditText = { onEditTextRequest(activeText) },
+                                onAddNew = onAddTextRequest,
+                                onPickSrt = onPickSrt,
+                                onDuplicate = { onDuplicateText(activeText.id) },
+                                onNudge = onNudgeTimelineItem,
+                                onDelete = { onDeleteText(activeText.id) }
+                            )
+                            ExpandedTextContent(
+                                subTab = safeTabIdx,
+                                project = project,
+                                activeText = activeText,
+                                onEditTextRequest = { onEditTextRequest(activeText) },
+                                onUpdateText = onUpdateText,
+                                onResetTransform = onResetActiveTextTransform,
+                                onCommitContinuousEdit = onCommitContinuousEdit
+                            )
+                        }
 
                         activeClip != null -> ExpandedTransformContent(
                             subTab = safeTabIdx,
-                            project = project,
                             clip = activeClip,
-                            onSetAspectRatio = onSetAspectRatio,
                             onUpdateTransform = onUpdateActiveClipTransform,
                             onRotate90 = onRotate90,
                             onFlipH = onFlipH,
@@ -454,13 +485,18 @@ fun KrypticEditorExpandedToolSheet(
                             onCommitContinuousEdit = onCommitContinuousEdit
                         )
 
-                        else -> SheetAspectRatioGrid(
-                            selected = project.aspectRatio,
-                            onSelect = onSetAspectRatio
-                        )
+                        else -> SheetSelectionPrompt("Select a video, photo, or text layer on the timeline to transform it.")
                     }
 
                     EditorToolTab.TEXT -> if (activeText != null) {
+                        ExpandedTextActionStrip(
+                            onEditText = { onEditTextRequest(activeText) },
+                            onAddNew = onAddTextRequest,
+                            onPickSrt = onPickSrt,
+                            onDuplicate = { onDuplicateText(activeText.id) },
+                            onNudge = onNudgeTimelineItem,
+                            onDelete = { onDeleteText(activeText.id) }
+                        )
                         ExpandedTextContent(
                             subTab = safeTabIdx,
                             project = project,
@@ -471,21 +507,44 @@ fun KrypticEditorExpandedToolSheet(
                             onCommitContinuousEdit = onCommitContinuousEdit
                         )
                     } else {
-                        SheetEmptyActions(onPickClips, onPickAudioTrack, onAddTextRequest, onPickSrt)
+                        ExpandedTextBrowser(
+                            project = project,
+                            onAddTextRequest = onAddTextRequest,
+                            onPickSrt = onPickSrt,
+                            onSelectText = onSelectText
+                        )
                     }
 
                     EditorToolTab.AUDIO -> when {
-                        resolvedAudio != null -> ExpandedAudioContent(
-                            subTab = safeTabIdx,
-                            project = project,
-                            audio = resolvedAudio,
-                            onToggleMute = { onToggleAudioTrackMute(resolvedAudio.id) },
-                            onTrimAudioClip = onTrimAudioClip,
-                            onUpdateAudioTrack = onUpdateAudioTrack,
-                            onCommitContinuousEdit = onCommitContinuousEdit
-                        )
+                        resolvedAudio != null -> {
+                            ExpandedAudioActionStrip(
+                                audio = resolvedAudio,
+                                onPickAudioTrack = onPickAudioTrack,
+                                onUnlink = { onUnlinkAudio(resolvedAudio.id) },
+                                onDuplicate = { onDuplicateAudioClip(resolvedAudio.id) },
+                                onNudge = onNudgeTimelineItem,
+                                onDelete = { onDeleteAudioTrack(resolvedAudio.id) }
+                            )
+                            ExpandedAudioContent(
+                                subTab = safeTabIdx,
+                                project = project,
+                                audio = resolvedAudio,
+                                onToggleMute = { onToggleAudioTrackMute(resolvedAudio.id) },
+                                onTrimAudioClip = onTrimAudioClip,
+                                onUpdateAudioTrack = onUpdateAudioTrack,
+                                onCommitContinuousEdit = onCommitContinuousEdit
+                            )
+                        }
 
                         activeClip != null && !activeClip.hasDetachedAudio -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SheetPillButton("Import Audio", Icons.Rounded.MusicNote, false, onPickAudioTrack, testTag = "editor_add_audio_button")
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -523,7 +582,11 @@ fun KrypticEditorExpandedToolSheet(
                             }
                         }
 
-                        else -> SheetEmptyActions(onPickClips, onPickAudioTrack, onAddTextRequest, onPickSrt)
+                        else -> ExpandedAudioBrowser(
+                            project = project,
+                            onPickAudioTrack = onPickAudioTrack,
+                            onSelectAudioClip = onSelectAudioClip
+                        )
                     }
                 }
             }
@@ -953,9 +1016,7 @@ private fun ExpandedEditContent(
 @Composable
 private fun ExpandedTransformContent(
     subTab: Int,
-    project: EditorProject,
     clip: EditorClip,
-    onSetAspectRatio: (AspectRatioPreset) -> Unit,
     onUpdateTransform: (Boolean, (EditorClip) -> EditorClip) -> Unit,
     onRotate90: () -> Unit,
     onFlipH: () -> Unit,
@@ -1018,13 +1079,13 @@ private fun ExpandedTransformContent(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SheetPillButton(label = "Rotate ${clip.rotationDeg}°", icon = Icons.Rounded.Rotate90DegreesCw, selected = clip.rotationDeg != 0, onClick = onRotate90)
-                SheetPillButton(label = if (clip.flipH) "Flip H ✓" else "Flip H", icon = Icons.Rounded.Flip, selected = clip.flipH, onClick = onFlipH)
-                SheetPillButton(label = if (clip.flipV) "Flip V ✓" else "Flip V", icon = Icons.Rounded.Flip, selected = clip.flipV, onClick = onFlipV)
+                SheetPillButton(label = "Rotate ${clip.rotationDeg}°", icon = Icons.Rounded.Rotate90DegreesCw, selected = clip.rotationDeg != 0, onClick = onRotate90, testTag = "editor_rotate")
+                SheetPillButton(label = if (clip.flipH) "Flip H ✓" else "Flip H", icon = Icons.Rounded.Flip, selected = clip.flipH, onClick = onFlipH, testTag = "editor_flip_h")
+                SheetPillButton(label = if (clip.flipV) "Flip V ✓" else "Flip V", icon = Icons.Rounded.Flip, selected = clip.flipV, onClick = onFlipV, testTag = "editor_flip_v")
             }
         }
 
-        else -> { // Canvas & Opacity
+        else -> { // Opacity only (Canvas aspect ratio lives exclusively in Top Bar Project Settings)
             KrypticSheetSlider(
                 label = "Opacity",
                 valueText = "${(clip.opacity * 100f).roundToInt()}%",
@@ -1038,7 +1099,6 @@ private fun ExpandedTransformContent(
                     onCommitContinuousEdit()
                 }
             )
-            SheetAspectRatioGrid(selected = project.aspectRatio, onSelect = onSetAspectRatio)
         }
     }
 }
@@ -1395,50 +1455,218 @@ private fun ExpandedFadeSliders(
 }
 
 @Composable
-private fun SheetAspectRatioGrid(
-    selected: AspectRatioPreset,
-    onSelect: (AspectRatioPreset) -> Unit
+private fun ExpandedClipActionStrip(
+    clip: EditorClip,
+    isReversing: Boolean,
+    onSplit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onToggleReverse: () -> Unit,
+    onUnlink: () -> Unit,
+    onNudge: (Long) -> Unit,
+    onDelete: () -> Unit
 ) {
-    Text("Canvas Aspect Ratio", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SheetPillButton("Split", Icons.Rounded.ContentCut, false, onSplit, testTag = "editor_split_button")
+        SheetPillButton("Copy", Icons.Rounded.ContentCopy, false, onDuplicate, testTag = "editor_duplicate_button")
+        if (!clip.isImage) {
+            SheetPillButton(
+                label = when {
+                    isReversing -> "Reversing…"
+                    clip.isReversed -> "Reversed ✓"
+                    else -> "Reverse"
+                },
+                icon = Icons.Rounded.FastRewind,
+                selected = clip.isReversed,
+                onClick = { if (!isReversing) onToggleReverse() },
+                testTag = "editor_reverse_button"
+            )
+        }
+        if (clip.linkGroupId != null) {
+            SheetPillButton("Unlink", Icons.Rounded.LinkOff, false, onUnlink, testTag = "editor_unlink_clip")
+        }
+        SheetPillButton("-0.1s", Icons.AutoMirrored.Rounded.ArrowBack, false, { onNudge(-100L) }, testTag = "editor_move_left")
+        SheetPillButton("+0.1s", Icons.AutoMirrored.Rounded.ArrowForward, false, { onNudge(100L) }, testTag = "editor_move_right")
+        SheetPillButton(
+            label = "Delete",
+            icon = Icons.Rounded.Delete,
+            selected = false,
+            onClick = onDelete,
+            contentColor = MaterialTheme.colorScheme.error,
+            testTag = "editor_delete_clip"
+        )
+    }
+}
+
+@Composable
+private fun ExpandedTextActionStrip(
+    onEditText: () -> Unit,
+    onAddNew: () -> Unit,
+    onPickSrt: () -> Unit,
+    onDuplicate: () -> Unit,
+    onNudge: (Long) -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SheetPillButton("Edit Text", Icons.Rounded.Edit, false, onEditText, testTag = "editor_edit_text_button")
+        SheetPillButton("Copy", Icons.Rounded.ContentCopy, false, onDuplicate, testTag = "editor_duplicate_text")
+        SheetPillButton("-0.1s", Icons.AutoMirrored.Rounded.ArrowBack, false, { onNudge(-100L) }, testTag = "editor_text_nudge_left")
+        SheetPillButton("+0.1s", Icons.AutoMirrored.Rounded.ArrowForward, false, { onNudge(100L) }, testTag = "editor_text_nudge_right")
+        SheetPillButton("Add Text", Icons.Rounded.Add, false, onAddNew, testTag = "editor_add_text_button")
+        SheetPillButton("Import SRT", Icons.Rounded.Subtitles, false, onPickSrt, testTag = "editor_import_srt_button")
+        SheetPillButton(
+            label = "Delete",
+            icon = Icons.Rounded.Delete,
+            selected = false,
+            onClick = onDelete,
+            contentColor = MaterialTheme.colorScheme.error,
+            testTag = "editor_delete_text"
+        )
+    }
+}
+
+@Composable
+private fun ExpandedAudioActionStrip(
+    audio: EditorAudioTrack,
+    onPickAudioTrack: () -> Unit,
+    onUnlink: () -> Unit,
+    onDuplicate: () -> Unit,
+    onNudge: (Long) -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SheetPillButton("Import", Icons.Rounded.Add, false, onPickAudioTrack, testTag = "editor_add_audio_button")
+        SheetPillButton("Copy", Icons.Rounded.ContentCopy, false, onDuplicate, testTag = "editor_duplicate_audio")
+        if (audio.linkGroupId != null) {
+            SheetPillButton("Unlink", Icons.Rounded.LinkOff, false, onUnlink, testTag = "editor_unlink_audio")
+        }
+        SheetPillButton("-0.1s", Icons.AutoMirrored.Rounded.ArrowBack, false, { onNudge(-100L) }, testTag = "editor_audio_nudge_left")
+        SheetPillButton("+0.1s", Icons.AutoMirrored.Rounded.ArrowForward, false, { onNudge(100L) }, testTag = "editor_audio_nudge_right")
+        SheetPillButton(
+            label = "Delete",
+            icon = Icons.Rounded.Delete,
+            selected = false,
+            onClick = onDelete,
+            contentColor = MaterialTheme.colorScheme.error,
+            testTag = "editor_delete_audio"
+        )
+    }
+}
+
+@Composable
+private fun ExpandedTextBrowser(
+    project: EditorProject,
+    onAddTextRequest: () -> Unit,
+    onPickSrt: () -> Unit,
+    onSelectText: (String?) -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        AspectRatioPreset.entries.forEach { preset ->
-            SheetPillButton(
-                label = preset.label,
-                selected = selected == preset,
-                onClick = { onSelect(preset) }
-            )
+        SheetPillButton("Add Text", Icons.Rounded.Add, true, onAddTextRequest, testTag = "editor_add_text_button")
+        SheetPillButton("Import SRT", Icons.Rounded.Subtitles, false, onPickSrt, testTag = "editor_import_srt_button")
+    }
+    if (project.textOverlays.isEmpty()) {
+        Text(
+            text = "No text overlays yet. Adding text or importing an SRT file will create a text track on the timeline.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        Text(
+            text = "Existing text & subtitles:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            project.textOverlays.forEach { ov ->
+                SheetPillButton(
+                    label = ov.text.take(18),
+                    icon = Icons.Rounded.Title,
+                    selected = false,
+                    onClick = { onSelectText(ov.id) }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun SheetEmptyActions(
-    onPickClips: () -> Unit,
+private fun ExpandedAudioBrowser(
+    project: EditorProject,
     onPickAudioTrack: () -> Unit,
-    onAddTextRequest: () -> Unit,
-    onPickSrt: () -> Unit
+    onSelectAudioClip: (String?) -> Unit
 ) {
-    Text(
-        text = "Select a clip on the timeline or add media below:",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        SheetPillButton("Add Clip", Icons.Rounded.MovieCreation, false, onPickClips)
-        SheetPillButton("Import Audio", Icons.Rounded.MusicNote, false, onPickAudioTrack)
-        SheetPillButton("Add Text", Icons.Rounded.Title, false, onAddTextRequest)
-        SheetPillButton("Import SRT", Icons.Rounded.Subtitles, false, onPickSrt)
+        SheetPillButton("Import Audio", Icons.Rounded.Add, true, onPickAudioTrack, testTag = "editor_add_audio_button")
     }
+    if (project.audioTracks.isEmpty()) {
+        Text(
+            text = "No separate audio clips yet. Import a music track or voiceover to layer it on the timeline.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        Text(
+            text = "Audio clips on timeline:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            project.audioTracks.forEach { tr ->
+                SheetPillButton(
+                    label = tr.displayName.take(18),
+                    icon = Icons.Rounded.GraphicEq,
+                    selected = false,
+                    onClick = { onSelectAudioClip(tr.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetSelectionPrompt(message: String) {
+    Text(
+        text = message,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 @Composable
@@ -1446,15 +1674,18 @@ private fun SheetPillButton(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    contentColor: Color? = null,
+    testTag: String? = null
 ) {
     val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-    val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+    val fg = contentColor ?: if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
     Box(
         modifier = Modifier
             .height(48.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
         contentAlignment = Alignment.Center
     ) {
         Surface(

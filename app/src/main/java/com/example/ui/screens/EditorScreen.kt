@@ -109,7 +109,6 @@ import com.example.ui.components.KrypticEditorExportBottomSheet
 import com.example.ui.components.KrypticEditorTextInputDialogs
 import com.example.ui.components.KrypticEditorTimeline
 import com.example.ui.components.KrypticEditorToolBottomRail
-import com.example.ui.components.KrypticEditorToolPanelContent
 import com.example.ui.components.KrypticEditorTopBar
 import com.example.ui.components.KrypticEditorViewport
 import com.example.ui.components.KrypticTabHeader
@@ -117,6 +116,7 @@ import com.example.ui.components.KrypticTimelineResizeHandle
 import com.example.ui.components.computeFadeMultiplier
 import com.example.ui.components.formatShortTime
 import com.example.ui.components.formatTimecode
+import com.example.ui.components.timelineNaturalHeightDp
 import com.example.ui.theme.KrypticMonoStyle
 import kotlinx.coroutines.delay
 import java.io.File
@@ -640,56 +640,12 @@ fun EditorScreen(
         )
     }
 
-    // KrypticEditorToolPanels: Compact 1-row quick bar
-    val toolDockPane: @Composable (Modifier) -> Unit = { dockMod ->
-        KrypticEditorToolPanelContent(
-            tool = uiState.activeTool,
-            project = project,
-            activeClip = uiState.activeClip,
-            activeAudioClip = uiState.activeAudioClip,
-            activeText = uiState.activeText,
-            reversingClipIds = uiState.reversingClipIds,
-            onOpenExpandedSheet = { subTabIdx ->
-                expandedSheetSubTab = subTabIdx
-                onSetToolSheetExpanded(true)
-            },
-            onClearSubSelection = onClearSubSelection,
-            onSetActiveTool = onSetActiveTool,
-            onPickClips = onPickClips,
-            onSplit = onSplit,
-            onDuplicate = onDuplicate,
-            onDeleteClip = onDeleteClip,
-            onNudgeTimelineItem = onNudgeTimelineItem,
-            onToggleReverse = onToggleReverse,
-            onUnlinkClip = onUnlinkClip,
-            onUnlinkAudio = onUnlinkAudio,
-            onApplyPreset = onApplyPreset,
-            onResetActiveClipTransform = onResetActiveClipTransform,
-            onResetActiveTextTransform = onResetActiveTextTransform,
-            onRotate90 = onRotate90,
-            onFlipH = onFlipH,
-            onFlipV = onFlipV,
-            onSelectText = onSelectText,
-            onAddTextRequest = { showAddTextDialog = true },
-            onEditTextRequest = { editingTextTarget = it },
-            onPickSrt = onPickSrt,
-            onApplyStyleToAllSubtitles = onApplyStyleToAllSubtitles,
-            onDuplicateText = onDuplicateText,
-            onDeleteText = onDeleteText,
-            onToggleClipMute = onToggleClipMute,
-            onPickAudioTrack = onPickAudioTrack,
-            onSelectAudioClip = onSelectAudioClip,
-            onDuplicateAudioClip = onDuplicateAudioClip,
-            onToggleAudioTrackMute = onToggleAudioTrackMute,
-            onDeleteAudioTrack = onDeleteAudioTrack,
-            modifier = dockMod
-        )
-    }
-
     // KrypticEditorExpandedToolSheet: Dark studio Cover-mode slider sheet
     val expandedSheetPane: @Composable (Modifier) -> Unit = { sheetMod ->
-        KrypticEditorExpandedToolSheet(
-            tool = uiState.activeTool,
+        val activeExpandedTool = uiState.activeTool
+        if (activeExpandedTool != null) {
+            KrypticEditorExpandedToolSheet(
+            tool = activeExpandedTool,
             subTabIndex = expandedSheetSubTab,
             onSelectSubTab = { expandedSheetSubTab = it },
             project = project,
@@ -713,7 +669,12 @@ fun EditorScreen(
             onApplyPreset = onApplyPreset,
             onUpdateGrade = onUpdateGrade,
             onApplyGradeToAllClips = onApplyGradeToAllClips,
-            onSetAspectRatio = onSetAspectRatio,
+            onSplit = onSplit,
+            onDuplicateClip = onDuplicate,
+            onDeleteClip = onDeleteClip,
+            onUnlinkClip = onUnlinkClip,
+            onUnlinkAudio = onUnlinkAudio,
+            onNudgeTimelineItem = onNudgeTimelineItem,
             onUpdateActiveClipTransform = onUpdateActiveClipTransform,
             onResetActiveClipTransform = onResetActiveClipTransform,
             onResetActiveTextTransform = onResetActiveTextTransform,
@@ -721,20 +682,29 @@ fun EditorScreen(
             onFlipH = onFlipH,
             onFlipV = onFlipV,
             onSetOpacity = onSetOpacity,
+            onSelectText = onSelectText,
             onApplyStyleToAllSubtitles = onApplyStyleToAllSubtitles,
+            onDuplicateText = onDuplicateText,
+            onDeleteText = onDeleteText,
             onUpdateText = onUpdateText,
             onSetClipVolume = onSetClipVolume,
             onToggleClipMute = onToggleClipMute,
+            onSelectAudioClip = onSelectAudioClip,
+            onDuplicateAudioClip = onDuplicateAudioClip,
+            onDeleteAudioTrack = onDeleteAudioTrack,
             onTrimAudioClip = onTrimAudioClip,
             onUpdateAudioTrack = onUpdateAudioTrack,
-            onToggleAudioTrackMute = onToggleAudioTrackMute,
-            modifier = sheetMod
-        )
+                onToggleAudioTrackMute = onToggleAudioTrackMute,
+                modifier = sheetMod
+            )
+        }
     }
 
     val bottomRail: @Composable () -> Unit = {
         KrypticEditorToolBottomRail(
             activeTool = uiState.activeTool,
+            isToolSheetExpanded = uiState.isToolSheetExpanded,
+            isToolEligible = uiState::isToolEligible,
             onSelectTool = onSetActiveTool
         )
     }
@@ -767,7 +737,7 @@ fun EditorScreen(
                             controlBar()
                         }
                     }
-                    if (uiState.isToolSheetExpanded) {
+                    if (uiState.isToolSheetExpanded && uiState.activeTool != null) {
                         expandedSheetPane(
                             Modifier
                                 .weight(0.55f)
@@ -780,21 +750,34 @@ fun EditorScreen(
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState())
                         ) {
-                            timelinePane(null, 180.dp)
-                            toolDockPane(Modifier.fillMaxWidth())
+                            timelinePane(null, 220.dp)
                         }
                     }
                 }
-                if (!uiState.isToolSheetExpanded) {
-                    bottomRail()
-                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                bottomRail()
             }
         } else {
-            val minTimelineH = 128.dp
-            val maxTimelineH = (maxHeight - 360.dp).coerceIn(200.dp, maxHeight * 0.54f)
-            val defaultTimelineH = (maxHeight * 0.28f).coerceIn(160.dp, maxTimelineH)
-            val effectiveTimelineH = (customTimelineHeightDp ?: defaultTimelineH).coerceIn(minTimelineH, maxTimelineH)
-            val expandedSheetH = (maxHeight * 0.45f).coerceIn(270.dp, 370.dp)
+            val topBarReserve = 56.dp
+            val handleReserve = 22.dp
+            val controlBarReserve = 48.dp
+            val dividerReserve = 1.dp
+            val bottomRailReserve = 54.dp
+
+            val naturalTimelineH = timelineNaturalHeightDp(project.tracks)
+            val minViewportH = (maxHeight * 0.34f).coerceIn(190.dp, 280.dp)
+            val minTimelineH = minOf(naturalTimelineH, 108.dp)
+            val maxTimelineH = (
+                maxHeight - topBarReserve - minViewportH - handleReserve - controlBarReserve - dividerReserve - bottomRailReserve
+                ).coerceAtLeast(minTimelineH)
+            val maxUsefulTimelineH = maxOf(naturalTimelineH, minTimelineH).coerceAtMost(maxTimelineH)
+            val defaultTimelineH = naturalTimelineH.coerceIn(minTimelineH, maxUsefulTimelineH)
+            val effectiveTimelineH = (customTimelineHeightDp ?: defaultTimelineH).coerceIn(minTimelineH, maxUsefulTimelineH)
+
+            val maxExpandedSheetH = (
+                maxHeight - topBarReserve - minViewportH - dividerReserve - bottomRailReserve
+                ).coerceAtLeast(220.dp)
+            val expandedSheetH = (maxHeight * 0.42f).coerceIn(240.dp, maxExpandedSheetH)
 
             Column(modifier = Modifier.fillMaxSize()) {
                 topBarContent()
@@ -802,28 +785,28 @@ fun EditorScreen(
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .heightIn(min = 120.dp)
+                        .heightIn(min = minViewportH)
                 )
-                if (uiState.isToolSheetExpanded) {
+                if (uiState.isToolSheetExpanded && uiState.activeTool != null) {
                     expandedSheetPane(
                         Modifier
                             .fillMaxWidth()
                             .height(expandedSheetH)
                     )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                 } else {
                     KrypticTimelineResizeHandle(
                         onResizeDeltaDp = { deltaDp ->
                             val base = customTimelineHeightDp ?: defaultTimelineH
-                            customTimelineHeightDp = (base + deltaDp.dp).coerceIn(minTimelineH, maxTimelineH)
+                            customTimelineHeightDp = (base + deltaDp.dp).coerceIn(minTimelineH, maxUsefulTimelineH)
                         },
                         onResetHeight = { customTimelineHeightDp = null }
                     )
                     controlBar()
-                    timelinePane(effectiveTimelineH, maxTimelineH)
+                    timelinePane(effectiveTimelineH, maxUsefulTimelineH)
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                    toolDockPane(Modifier.fillMaxWidth())
-                    bottomRail()
                 }
+                bottomRail()
             }
         }
     }

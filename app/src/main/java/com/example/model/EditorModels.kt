@@ -375,7 +375,10 @@ data class EditorProject(
                 orderIndex = 0
             )
         }
-        if (ensured.none { it.type == EditorTrackType.TEXT }) {
+        val needsDefaultTextTrack = textOverlays.any {
+            !it.isSubtitle && it.trackId == EditorTextOverlay.DEFAULT_TEXT_TRACK_ID
+        } && ensured.none { it.id == EditorTextOverlay.DEFAULT_TEXT_TRACK_ID }
+        if (needsDefaultTextTrack || (textOverlays.isNotEmpty() && ensured.none { it.type == EditorTrackType.TEXT })) {
             ensured += EditorTrack(
                 id = EditorTextOverlay.DEFAULT_TEXT_TRACK_ID,
                 type = EditorTrackType.TEXT,
@@ -389,7 +392,8 @@ data class EditorProject(
         val validAudioIds = ensured.filter { it.type == EditorTrackType.AUDIO }.map { it.id }.toSet()
         val defaultAudioId = ensured.first { it.type == EditorTrackType.AUDIO }.id
         val validTextIds = ensured.filter { it.type == EditorTrackType.TEXT }.map { it.id }.toSet()
-        val defaultTextId = ensured.first { it.type == EditorTrackType.TEXT }.id
+        val defaultTextId = ensured.firstOrNull { it.type == EditorTrackType.TEXT }?.id
+            ?: EditorTextOverlay.DEFAULT_TEXT_TRACK_ID
 
         val clampedClips = clips.map { c ->
             val maxDur = if (c.isImage) EditorClip.MAX_IMAGE_DURATION_MS else c.sourceDurationMs.coerceAtLeast(250L)
@@ -497,12 +501,6 @@ data class EditorProject(
                 type = EditorTrackType.AUDIO,
                 name = "A1",
                 orderIndex = 0
-            ),
-            EditorTrack(
-                id = EditorTextOverlay.DEFAULT_TEXT_TRACK_ID,
-                type = EditorTrackType.TEXT,
-                name = "T1",
-                orderIndex = 0
             )
         )
     }
@@ -560,7 +558,7 @@ data class EditorUiState(
     val activeClipId: String? = null,
     val activeAudioClipId: String? = null,
     val activeTextId: String? = null,
-    val activeTool: EditorToolTab = EditorToolTab.EDIT,
+    val activeTool: EditorToolTab? = null,
     val isToolSheetExpanded: Boolean = false,
     val playheadMs: Long = 0L,
     val isPlaying: Boolean = false,
@@ -584,4 +582,15 @@ data class EditorUiState(
 
     val activeText: EditorTextOverlay?
         get() = if (activeTextId != null) project?.textOverlays?.firstOrNull { it.id == activeTextId } else null
+
+    val hasAnySelection: Boolean
+        get() = activeClip != null || activeAudioClip != null || activeText != null
+
+    fun isToolEligible(tool: EditorToolTab): Boolean = when (tool) {
+        EditorToolTab.EDIT -> hasAnySelection
+        EditorToolTab.TRANSFORM -> activeClip != null || activeText != null
+        EditorToolTab.STYLE -> activeClip != null || activeText != null
+        EditorToolTab.TEXT -> true
+        EditorToolTab.AUDIO -> true
+    }
 }
