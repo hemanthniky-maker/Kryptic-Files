@@ -10,6 +10,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import com.example.data.EditorExporter
 import com.example.data.EditorStorage
@@ -176,10 +177,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             hasAudio = false
                         )
                     } else {
-                        val meta = readVideoMetadata(cached.absolutePath)
+                        val lastError = StringBuilder()
+                        val meta = readVideoMetadata(cached.absolutePath, lastError)
                             ?: run {
                                 runCatching { cached.delete() }
-                                error("Unable to read valid video stream from $displayName.")
+                                val detail = lastError.toString().trim().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+                                error("Unable to read valid video stream from $displayName$detail.")
                             }
                         val dur = meta.durationMs.coerceAtLeast(300L)
                         val linkId = if (meta.hasAudio) UUID.randomUUID().toString() else null
@@ -747,11 +750,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Tap-to-multi-select timeline items across Video, Audio, and Text tracks.
-     * - Tapping an unselected item adds it to selection (entering single-select if count == 1, or multi-select if >= 2).
-     * - Tapping an already-selected item toggles it out of selection.
+     * Handles tapping a timeline item:
+     * - Normal tap (`allowMultiSelect = false`) selects only that item (unless already in multi-select mode).
+     * - When `allowMultiSelect = true` (e.g. a clip's contextual menu is open) OR 2+ items are already selected,
+     *   tapping adds/toggles the item in the multi-selection set.
      */
-    fun tapTimelineItem(type: EditorTrackType, id: String) {
+    fun tapTimelineItem(type: EditorTrackType, id: String, allowMultiSelect: Boolean = false) {
         val project = _uiState.value.project ?: return
         val exists = when (type) {
             EditorTrackType.VIDEO -> project.clips.any { it.id == id }
@@ -761,6 +765,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!exists) return
 
         val state = _uiState.value
+        val inMultiSelect = allowMultiSelect || state.selectedTimelineKeys.size >= 2
+        if (!inMultiSelect) {
+            when (type) {
+                EditorTrackType.VIDEO -> selectClip(id)
+                EditorTrackType.AUDIO -> selectAudioClip(id)
+                EditorTrackType.TEXT -> selectTextOverlay(id)
+            }
+            return
+        }
+
         val baseKeys = state.selectedTimelineKeys.ifEmpty {
             buildSet {
                 state.activeClipId?.let { add(timelineItemKey(EditorTrackType.VIDEO, it)) }
@@ -815,126 +829,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun groupSelectedTimelineItems() {
-        flushContinuousEditIfNeeded()
-        val state = _uiState.value
-        val project = state.project ?: return
-        val keys = state.selectedTimelineKeys
-        if (keys.size < 2) {
-            emit(EditorEvent.ShowMessage("Select at least 2 clips to group"))
-            return
-        }
-        var unlockedSelectedCount = 0
-        project.clips.forEach { c ->
-            if (timelineItemKey(EditorTrackType.VIDEO, c.id) in keys && !project.isTrackLocked(c.trackId)) {
-                unlockedSelectedCount++
-            }
-        }
-        project.audioTracks.forEach { a ->
-            if (timelineItemKey(EditorTrackType.AUDIO, a.id) in keys && !project.isTrackLocked(a.trackId)) {
-                unlockedSelectedCount++
-            }
-        }
-        project.textOverlays.forEach { t ->
-            if (timelineItemKey(EditorTrackType.TEXT, t.id) in keys && !project.isTrackLocked(t.trackId)) {
-                unlockedSelectedCount++
-            }
-        }
-        if (unlockedSelectedCount < 2) {
-            emit(EditorEvent.ShowMessage("Select at least 2 unlocked clips to group"))
-            return
-        }
-
-        val newGroupId = UUID.randomUUID().toString()
-        val updatedClips = project.clips.map { c ->
-            if (timelineItemKey(EditorTrackType.VIDEO, c.id) in keys && !project.isTrackLocked(c.trackId)) {
-                c.copy(groupId = newGroupId)
-            } else c
-        }
-        val updatedAudios = project.audioTracks.map { a ->
-            if (timelineItemKey(EditorTrackType.AUDIO, a.id) in keys && !project.isTrackLocked(a.trackId)) {
-                a.copy(groupId = newGroupId)
-            } else a
-        }
-        val updatedTexts = project.textOverlays.map { t ->
-            if (timelineItemKey(EditorTrackType.TEXT, t.id) in keys && !project.isTrackLocked(t.trackId)) {
-                t.copy(groupId = newGroupId)
-            } else t
-        }
-        commitProject(
-            project.copy(
-                clips = updatedClips,
-                audioTracks = updatedAudios,
-                textOverlays = updatedTexts
-            ).ensureTracksAndClamp(),
-            activeClipId = state.activeClipId,
-            activeAudioClipId = state.activeAudioClipId,
-            activeTextId = state.activeTextId,
-            selectedTimelineKeys = keys
-        )
-        emit(EditorEvent.ShowMessage("Grouped $unlockedSelectedCount clips"))
-    }
-
-    fun ungroupTimelineItems(anchorKey: String? = null) {
-        flushContinuousEditIfNeeded()
-        val state = _uiState.value
-        val project = state.project ?: return
-        val keys = buildSet {
-            addAll(state.selectedTimelineKeys)
-            if (anchorKey != null) add(anchorKey)
-        }
-        val targetGroupIds = buildSet {
-            project.clips.forEach { c ->
-                if (timelineItemKey(EditorTrackType.VIDEO, c.id) in keys) c.groupId?.let(::add)
-            }
-            project.audioTracks.forEach { a ->
-                if (timelineItemKey(EditorTrackType.AUDIO, a.id) in keys) a.groupId?.let(::add)
-            }
-            project.textOverlays.forEach { t ->
-                if (timelineItemKey(EditorTrackType.TEXT, t.id) in keys) t.groupId?.let(::add)
-            }
-        }
-        if (targetGroupIds.isEmpty()) return
-
-        val updatedClips = project.clips.map { c ->
-            if (c.groupId in targetGroupIds) c.copy(groupId = null) else c
-        }
-        val updatedAudios = project.audioTracks.map { a ->
-            if (a.groupId in targetGroupIds) a.copy(groupId = null) else a
-        }
-        val updatedTexts = project.textOverlays.map { t ->
-            if (t.groupId in targetGroupIds) t.copy(groupId = null) else t
-        }
-        commitProject(
-            project.copy(
-                clips = updatedClips,
-                audioTracks = updatedAudios,
-                textOverlays = updatedTexts
-            ).ensureTracksAndClamp(),
-            activeClipId = state.activeClipId,
-            activeAudioClipId = state.activeAudioClipId,
-            activeTextId = state.activeTextId,
-            selectedTimelineKeys = state.selectedTimelineKeys
-        )
-        emit(EditorEvent.ShowMessage("Ungrouped clips"))
-    }
-
     fun deleteSelectedTimelineItems() {
         val state = _uiState.value
         if (state.selectedTimelineKeys.isEmpty()) return
         deleteTimelineItemsByKeys(state.selectedTimelineKeys)
-    }
-
-    fun deleteTimelineGroup(groupId: String) {
-        val project = _uiState.value.project ?: return
-        val groupKeys = buildSet {
-            project.clips.forEach { if (it.groupId == groupId) add(timelineItemKey(EditorTrackType.VIDEO, it.id)) }
-            project.audioTracks.forEach { if (it.groupId == groupId) add(timelineItemKey(EditorTrackType.AUDIO, it.id)) }
-            project.textOverlays.forEach { if (it.groupId == groupId) add(timelineItemKey(EditorTrackType.TEXT, it.id)) }
-        }
-        if (groupKeys.isNotEmpty()) {
-            deleteTimelineItemsByKeys(groupKeys)
-        }
     }
 
     private fun deleteTimelineItemsByKeys(keys: Set<String>) {
@@ -1380,13 +1278,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (project.isTrackLocked(clip.trackId) || project.isTrackLocked(targetTrackId)) return
         val targetTrack = project.videoTracks.firstOrNull { it.id == targetTrackId } ?: return
 
-        val gid = clip.groupId
         val intervals = project.clips
-            .filter {
-                it.trackId == targetTrack.id &&
-                    it.id != clip.id &&
-                    (gid == null || it.groupId != gid || targetTrack.id != clip.trackId)
-            }
+            .filter { it.trackId == targetTrack.id && it.id != clip.id }
             .map { it.timelineStartMs to it.timelineEndMs }
         val resolvedStart = resolveNonOverlappingStart(
             intervals = intervals,
@@ -1397,43 +1290,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!recordUndo && continuousEditBaseline == null) {
             continuousEditBaseline = project
         }
-        val nextProj = if (gid != null) {
-            shiftCrossTrackGroup(
-                project = project,
-                groupId = gid,
-                anchorType = EditorTrackType.VIDEO,
-                anchorId = clip.id,
-                anchorOriginStartMs = clip.timelineStartMs,
-                anchorTargetStartMs = resolvedStart,
-                anchorTargetTrackId = targetTrack.id,
-                anchorLinkGroupId = clip.linkGroupId
-            )
-        } else {
-            val linkId = clip.linkGroupId
-            val updatedClips = project.clips.map {
-                if (it.id == clipId) it.copy(trackId = targetTrack.id, timelineStartMs = resolvedStart) else it
-            }
-            val updatedAudios = if (linkId != null) {
-                project.audioTracks.map { aud ->
-                    if (aud.linkGroupId == linkId && !project.isTrackLocked(aud.trackId)) {
-                        val audIntervals = project.audioTracks
-                            .filter { it.trackId == aud.trackId && it.id != aud.id }
-                            .map { it.startOffsetMs to it.timelineEndMs }
-                        val safeAudStart = resolveNonOverlappingStart(
-                            intervals = audIntervals,
-                            requestedStartMs = resolvedStart,
-                            itemDurationMs = aud.trimmedDurationMs
-                        )
-                        aud.copy(startOffsetMs = safeAudStart)
-                    } else aud
-                }
-            } else project.audioTracks
-            project.copy(
-                clips = updatedClips,
-                audioTracks = updatedAudios,
-                updatedAtMs = System.currentTimeMillis()
-            ).ensureTracksAndClamp()
+        val linkId = clip.linkGroupId
+        val updatedClips = project.clips.map {
+            if (it.id == clipId) it.copy(trackId = targetTrack.id, timelineStartMs = resolvedStart) else it
         }
+        val updatedAudios = if (linkId != null) {
+            project.audioTracks.map { aud ->
+                if (aud.linkGroupId == linkId && !project.isTrackLocked(aud.trackId)) {
+                    val audIntervals = project.audioTracks
+                        .filter { it.trackId == aud.trackId && it.id != aud.id }
+                        .map { it.startOffsetMs to it.timelineEndMs }
+                    val safeAudStart = resolveNonOverlappingStart(
+                        intervals = audIntervals,
+                        requestedStartMs = resolvedStart,
+                        itemDurationMs = aud.trimmedDurationMs
+                    )
+                    aud.copy(startOffsetMs = safeAudStart)
+                } else aud
+            }
+        } else project.audioTracks
+        val nextProj = project.copy(
+            clips = updatedClips,
+            audioTracks = updatedAudios,
+            updatedAtMs = System.currentTimeMillis()
+        ).ensureTracksAndClamp()
 
         if (recordUndo) {
             val preserveMulti = _uiState.value.selectedTimelineKeys.size >= 2
@@ -1762,22 +1642,71 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val updatedAudios: List<EditorAudioTrack>
         val updatedTexts: List<EditorTextOverlay>
 
+        var skippedLockedTracks = 0
         if (rippleAllTracks) {
+            skippedLockedTracks = project.tracks.count { it.locked }
             updatedClips = project.clips.map { c ->
-                if (!project.isTrackLocked(c.trackId) && c.timelineStartMs >= gapEndMs - 10L) {
-                    c.copy(timelineStartMs = (c.timelineStartMs - gapMs).coerceAtLeast(0L))
-                } else c
+                if (project.isTrackLocked(c.trackId)) {
+                    c
+                } else when {
+                    c.timelineStartMs >= gapEndMs - 10L -> {
+                        c.copy(timelineStartMs = (c.timelineStartMs - gapMs).coerceAtLeast(0L))
+                    }
+                    c.timelineStartMs > gapStartMs -> {
+                        val overlap = (c.timelineStartMs - gapStartMs).coerceAtMost(gapMs)
+                        c.copy(timelineStartMs = (c.timelineStartMs - overlap).coerceAtLeast(0L))
+                    }
+                    c.timelineStartMs <= gapStartMs && c.timelineEndMs > gapStartMs + 250L -> {
+                        val overlapEff = minOf(gapEndMs, c.timelineEndMs) - gapStartMs
+                        if (overlapEff > 10L) {
+                            val shrinkSrc = if (c.isImage) overlapEff else (overlapEff * c.speed.coerceIn(0.25f, 4f)).toLong()
+                            val nextTrimEnd = (c.trimEndMs - shrinkSrc).coerceAtLeast(c.trimStartMs + 250L)
+                            c.copy(trimEndMs = nextTrimEnd)
+                        } else c
+                    }
+                    else -> c
+                }
             }
             updatedAudios = project.audioTracks.map { a ->
-                if (!project.isTrackLocked(a.trackId) && a.startOffsetMs >= gapEndMs - 10L) {
-                    a.copy(startOffsetMs = (a.startOffsetMs - gapMs).coerceAtLeast(0L))
-                } else a
+                if (project.isTrackLocked(a.trackId)) {
+                    a
+                } else when {
+                    a.startOffsetMs >= gapEndMs - 10L -> {
+                        a.copy(startOffsetMs = (a.startOffsetMs - gapMs).coerceAtLeast(0L))
+                    }
+                    a.startOffsetMs > gapStartMs -> {
+                        val overlap = (a.startOffsetMs - gapStartMs).coerceAtMost(gapMs)
+                        a.copy(startOffsetMs = (a.startOffsetMs - overlap).coerceAtLeast(0L))
+                    }
+                    a.startOffsetMs <= gapStartMs && a.timelineEndMs > gapStartMs + 250L -> {
+                        val overlapEff = minOf(gapEndMs, a.timelineEndMs) - gapStartMs
+                        if (overlapEff > 10L) {
+                            val shrinkSrc = (overlapEff * a.speed.coerceIn(0.25f, 4f)).toLong()
+                            val nextTrimEnd = (a.trimEndMs - shrinkSrc).coerceAtLeast(a.trimStartMs + 250L)
+                            a.copy(trimEndMs = nextTrimEnd)
+                        } else a
+                    }
+                    else -> a
+                }
             }
             updatedTexts = project.textOverlays.map { t ->
-                if (!project.isTrackLocked(t.trackId) && t.startMs >= gapEndMs - 10L) {
-                    val shift = gapMs.coerceAtMost(t.startMs)
-                    t.copy(startMs = t.startMs - shift, endMs = t.endMs - shift)
-                } else t
+                if (project.isTrackLocked(t.trackId)) {
+                    t
+                } else when {
+                    t.startMs >= gapEndMs - 10L -> {
+                        val shift = gapMs.coerceAtMost(t.startMs)
+                        t.copy(startMs = t.startMs - shift, endMs = t.endMs - shift)
+                    }
+                    t.startMs > gapStartMs -> {
+                        val shift = (t.startMs - gapStartMs).coerceAtMost(gapMs)
+                        t.copy(startMs = t.startMs - shift, endMs = (t.endMs - shift).coerceAtLeast(t.startMs - shift + 250L))
+                    }
+                    t.startMs <= gapStartMs && t.endMs > gapStartMs + 250L -> {
+                        val overlap = minOf(gapEndMs, t.endMs) - gapStartMs
+                        t.copy(endMs = (t.endMs - overlap).coerceAtLeast(t.startMs + 250L))
+                    }
+                    else -> t
+                }
             }
         } else {
             val shiftedLinkGroups = mutableSetOf<String>()
@@ -1820,7 +1749,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 textOverlays = updatedTexts
             ).ensureTracksAndClamp()
         )
-        emit(EditorEvent.ShowMessage(if (rippleAllTracks) "Closed gap across tracks" else "Closed gap"))
+        val msg = when {
+            rippleAllTracks && skippedLockedTracks > 0 -> "Rippled unlocked tracks ($skippedLockedTracks locked skipped)"
+            rippleAllTracks -> "Closed gap across all tracks"
+            else -> "Closed gap"
+        }
+        emit(EditorEvent.ShowMessage(msg))
     }
 
     fun duplicateActiveClip() {
@@ -1849,8 +1783,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val clone = active.copy(
             id = UUID.randomUUID().toString(),
             timelineStartMs = startPos,
-            linkGroupId = cloneLinkId,
-            groupId = null
+            linkGroupId = cloneLinkId
         )
         val clonedAudio = if (active.linkGroupId != null && cloneLinkId != null) {
             project.audioTracks.firstOrNull { it.linkGroupId == active.linkGroupId }?.let { linked ->
@@ -1865,8 +1798,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val audClone = linked.copy(
                     id = UUID.randomUUID().toString(),
                     startOffsetMs = audStart,
-                    linkGroupId = cloneLinkId,
-                    groupId = null
+                    linkGroupId = cloneLinkId
                 )
                 _waveforms.value[linked.id]?.let { peaks ->
                     _waveforms.update { it + (audClone.id to peaks) }
@@ -2122,52 +2054,92 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val app = getApplication<Application>()
             val revDir = File(app.cacheDir, "editor_reversed").apply { mkdirs() }
             val srcFile = File(active.cachePath)
-            val sig = "${srcFile.name}_${srcFile.length()}_${active.hasAudio}".hashCode().toUInt().toString(16)
+            val trimStart = active.trimStartMs.coerceAtLeast(0L)
+            val trimEnd = active.trimEndMs.coerceIn(trimStart + 250L, active.sourceDurationMs)
+            val isTrimmedSegment = trimStart > 50L || trimEnd < active.sourceDurationMs - 50L
+            val segDurMs = if (isTrimmedSegment) (trimEnd - trimStart).coerceAtLeast(250L) else active.sourceDurationMs
+            val sig = "${srcFile.name}_${srcFile.length()}_${active.hasAudio}_${if (isTrimmedSegment) "${trimStart}_${trimEnd}" else "full"}".hashCode().toUInt().toString(16)
             val outFile = File(revDir, "rev_$sig.mp4")
 
             val result = withContext(Dispatchers.IO) {
                 if (outFile.exists() && outFile.length() > 1024L) {
-                    Result.success(outFile.absolutePath)
+                    Result.success(outFile.absolutePath to isTrimmedSegment)
                 } else {
                     runCatching {
                         MediaProcessor.ensureEngineInitialized()
-                        val args = mutableListOf(
-                            "-y", "-hide_banner", "-nostdin",
-                            "-i", active.cachePath,
-                            "-vf", "reverse"
-                        )
-                        if (active.hasAudio) {
-                            args += listOf(
-                                "-af", "areverse",
-                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-                                "-c:a", "aac", "-b:a", "192k",
-                                outFile.absolutePath
+                        val chunkMs = 2_500L
+                        val revStartMs = if (isTrimmedSegment) trimStart else 0L
+                        val totalMs = segDurMs.coerceAtLeast(250L)
+                        if (totalMs <= 3_500L) {
+                            reverseSegmentToFile(
+                                srcPath = active.cachePath,
+                                startMs = revStartMs,
+                                durationMs = totalMs,
+                                hasAudio = active.hasAudio,
+                                outFile = outFile
                             )
                         } else {
-                            args += listOf(
-                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-                                "-an",
-                                outFile.absolutePath
-                            )
+                            val tmpDir = File(revDir, "chunks_$sig").apply {
+                                deleteRecursively()
+                                mkdirs()
+                            }
+                            try {
+                                val chunkFiles = mutableListOf<File>()
+                                var cursor = revStartMs
+                                val endAt = revStartMs + totalMs
+                                var idx = 0
+                                while (cursor < endAt) {
+                                    val dur = minOf(chunkMs, endAt - cursor)
+                                    val chunkOut = File(tmpDir, String.format(Locale.US, "c_%04d.mp4", idx++))
+                                    reverseSegmentToFile(
+                                        srcPath = active.cachePath,
+                                        startMs = cursor,
+                                        durationMs = dur,
+                                        hasAudio = active.hasAudio,
+                                        outFile = chunkOut
+                                    )
+                                    chunkFiles += chunkOut
+                                    cursor += dur
+                                }
+                                val listFile = File(tmpDir, "concat.txt")
+                                listFile.writeText(chunkFiles.asReversed().joinToString("\n") { "file '${it.absolutePath}'" })
+                                val concatArgs = arrayOf(
+                                    "-y", "-hide_banner", "-nostdin",
+                                    "-f", "concat", "-safe", "0",
+                                    "-i", listFile.absolutePath,
+                                    "-c", "copy",
+                                    outFile.absolutePath
+                                )
+                                val session = FFmpegKit.executeWithArguments(concatArgs)
+                                if (!ReturnCode.isSuccess(session.returnCode) || !outFile.exists() || outFile.length() == 0L) {
+                                    runCatching { outFile.delete() }
+                                    error("Reverse concat failed.")
+                                }
+                            } finally {
+                                runCatching { tmpDir.deleteRecursively() }
+                            }
                         }
-                        val session = FFmpegKit.executeWithArguments(args.toTypedArray())
-                        if (!ReturnCode.isSuccess(session.returnCode) || !outFile.exists() || outFile.length() == 0L) {
-                            runCatching { outFile.delete() }
-                            error("Reverse encoding failed.")
-                        }
-                        outFile.absolutePath
+                        outFile.absolutePath to isTrimmedSegment
                     }
                 }
             }
 
-            result.onSuccess { revPath ->
+            result.onSuccess { (revPath, wasTrimmedSeg) ->
                 val latest = _uiState.value.project
                 val latestClip = latest?.clips?.firstOrNull { it.id == active.id }
                 if (latest != null && latestClip != null) {
-                    val newTrimStart = (latestClip.sourceDurationMs - latestClip.trimEndMs)
-                        .coerceIn(0L, (latestClip.sourceDurationMs - 250L).coerceAtLeast(0L))
-                    val newTrimEnd = (latestClip.sourceDurationMs - latestClip.trimStartMs)
-                        .coerceIn(newTrimStart + 250L, latestClip.sourceDurationMs)
+                    val newTrimStart = if (wasTrimmedSeg) {
+                        0L
+                    } else {
+                        (latestClip.sourceDurationMs - latestClip.trimEndMs)
+                            .coerceIn(0L, (latestClip.sourceDurationMs - 250L).coerceAtLeast(0L))
+                    }
+                    val newTrimEnd = if (wasTrimmedSeg) {
+                        latestClip.trimmedSourceMs
+                    } else {
+                        (latestClip.sourceDurationMs - latestClip.trimStartMs)
+                            .coerceIn(newTrimStart + 250L, latestClip.sourceDurationMs)
+                    }
                     val groupId = latestClip.linkGroupId
                     val updatedProj = latest.copy(
                         clips = latest.clips.map {
@@ -2571,57 +2543,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val target = project.textOverlays.firstOrNull { it.id == id } ?: return
         if (project.isTrackLocked(target.trackId) || project.isTrackLocked(targetTrackId)) return
         val track = project.textTracks.firstOrNull { it.id == targetTrackId } ?: return
-        val gid = target.groupId
-        if (gid == null || newDurationMs != null) {
-            val span = (newDurationMs ?: target.durationMs).coerceAtLeast(250L)
-            val intervals = project.textOverlays
-                .filter { it.trackId == track.id && it.id != id }
-                .map { it.startMs to it.endMs }
-            val safeStart = resolveNonOverlappingStart(intervals, requestedStartMs.coerceAtLeast(0L), span)
-            updateTextOverlay(id, recordUndo) {
-                it.copy(trackId = track.id, startMs = safeStart, endMs = safeStart + span)
-            }
-            return
-        }
-
+        val span = (newDurationMs ?: target.durationMs).coerceAtLeast(250L)
         val intervals = project.textOverlays
-            .filter {
-                it.trackId == track.id &&
-                    it.id != id &&
-                    (it.groupId != gid || track.id != target.trackId)
-            }
+            .filter { it.trackId == track.id && it.id != id }
             .map { it.startMs to it.endMs }
-        val safeStart = resolveNonOverlappingStart(intervals, requestedStartMs.coerceAtLeast(0L), target.durationMs)
-        if (!recordUndo && continuousEditBaseline == null) {
-            continuousEditBaseline = project
-        }
-        val nextProj = shiftCrossTrackGroup(
-            project = project,
-            groupId = gid,
-            anchorType = EditorTrackType.TEXT,
-            anchorId = target.id,
-            anchorOriginStartMs = target.startMs,
-            anchorTargetStartMs = safeStart,
-            anchorTargetTrackId = track.id,
-            anchorLinkGroupId = null
-        )
-        if (recordUndo) {
-            val preserveMulti = _uiState.value.selectedTimelineKeys.size >= 2
-            commitProject(
-                nextProj,
-                activeClipId = null,
-                activeAudioClipId = null,
-                activeTextId = if (preserveMulti) null else id,
-                selectedTimelineKeys = if (preserveMulti) _uiState.value.selectedTimelineKeys else null
-            )
-        } else {
-            _uiState.update {
-                it.copy(
-                    project = nextProj,
-                    playheadMs = it.playheadMs.coerceIn(0L, nextProj.totalDurationMs),
-                    hasUnsavedChanges = nextProj != lastSavedProject
-                )
-            }
+        val safeStart = resolveNonOverlappingStart(intervals, requestedStartMs.coerceAtLeast(0L), span)
+        updateTextOverlay(id, recordUndo) {
+            it.copy(trackId = track.id, startMs = safeStart, endMs = safeStart + span)
         }
     }
 
@@ -2657,8 +2585,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val clone = target.copy(
             id = UUID.randomUUID().toString(),
             startMs = nextStart,
-            endMs = nextStart + span,
-            groupId = null
+            endMs = nextStart + span
         )
         commitProject(
             project.copy(textOverlays = project.textOverlays + clone).ensureTracksAndClamp(),
@@ -2840,13 +2767,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (project.isTrackLocked(audio.trackId) || project.isTrackLocked(targetTrackId)) return
         val track = project.audioTimelineTracks.firstOrNull { it.id == targetTrackId } ?: return
 
-        val gid = audio.groupId
         val intervals = project.audioTracks
-            .filter {
-                it.trackId == track.id &&
-                    it.id != audio.id &&
-                    (gid == null || it.groupId != gid || track.id != audio.trackId)
-            }
+            .filter { it.trackId == track.id && it.id != audio.id }
             .map { it.startOffsetMs to it.timelineEndMs }
         val resolvedStart = resolveNonOverlappingStart(
             intervals = intervals,
@@ -2857,43 +2779,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             continuousEditBaseline = project
         }
 
-        val nextProj = if (gid != null) {
-            shiftCrossTrackGroup(
-                project = project,
-                groupId = gid,
-                anchorType = EditorTrackType.AUDIO,
-                anchorId = audio.id,
-                anchorOriginStartMs = audio.startOffsetMs,
-                anchorTargetStartMs = resolvedStart,
-                anchorTargetTrackId = track.id,
-                anchorLinkGroupId = audio.linkGroupId
-            )
-        } else {
-            val linkId = audio.linkGroupId
-            val updatedAudios = project.audioTracks.map {
-                if (it.id == id) it.copy(trackId = track.id, startOffsetMs = resolvedStart) else it
-            }
-            val updatedClips = if (linkId != null) {
-                project.clips.map { c ->
-                    if (c.linkGroupId == linkId && !project.isTrackLocked(c.trackId)) {
-                        val clipIntervals = project.clips
-                            .filter { it.trackId == c.trackId && it.id != c.id }
-                            .map { it.timelineStartMs to it.timelineEndMs }
-                        val safeClipStart = resolveNonOverlappingStart(
-                            intervals = clipIntervals,
-                            requestedStartMs = resolvedStart,
-                            itemDurationMs = c.effectiveDurationMs
-                        )
-                        c.copy(timelineStartMs = safeClipStart)
-                    } else c
-                }
-            } else project.clips
-            project.copy(
-                audioTracks = updatedAudios,
-                clips = updatedClips,
-                updatedAtMs = System.currentTimeMillis()
-            ).ensureTracksAndClamp()
+        val linkId = audio.linkGroupId
+        val updatedAudios = project.audioTracks.map {
+            if (it.id == id) it.copy(trackId = track.id, startOffsetMs = resolvedStart) else it
         }
+        val updatedClips = if (linkId != null) {
+            project.clips.map { c ->
+                if (c.linkGroupId == linkId && !project.isTrackLocked(c.trackId)) {
+                    val clipIntervals = project.clips
+                        .filter { it.trackId == c.trackId && it.id != c.id }
+                        .map { it.timelineStartMs to it.timelineEndMs }
+                    val safeClipStart = resolveNonOverlappingStart(
+                        intervals = clipIntervals,
+                        requestedStartMs = resolvedStart,
+                        itemDurationMs = c.effectiveDurationMs
+                    )
+                    c.copy(timelineStartMs = safeClipStart)
+                } else c
+            }
+        } else project.clips
+        val nextProj = project.copy(
+            audioTracks = updatedAudios,
+            clips = updatedClips,
+            updatedAtMs = System.currentTimeMillis()
+        ).ensureTracksAndClamp()
 
         if (recordUndo) {
             val preserveMulti = _uiState.value.selectedTimelineKeys.size >= 2
@@ -2930,8 +2839,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val clone = audio.copy(
             id = UUID.randomUUID().toString(),
             startOffsetMs = startPos,
-            linkGroupId = null,
-            groupId = null
+            linkGroupId = null
         )
         _waveforms.value[audio.id]?.let { peaks ->
             _waveforms.update { it + (clone.id to peaks) }
@@ -3238,109 +3146,41 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun shiftCrossTrackGroup(
-        project: EditorProject,
-        groupId: String,
-        anchorType: EditorTrackType,
-        anchorId: String,
-        anchorOriginStartMs: Long,
-        anchorTargetStartMs: Long,
-        anchorTargetTrackId: String,
-        anchorLinkGroupId: String?
-    ): EditorProject {
-        val rawDelta = anchorTargetStartMs - anchorOriginStartMs
-        val memberStarts = buildList {
-            project.clips.forEach { if (it.groupId == groupId && !project.isTrackLocked(it.trackId)) add(it.timelineStartMs) }
-            project.audioTracks.forEach { if (it.groupId == groupId && !project.isTrackLocked(it.trackId)) add(it.startOffsetMs) }
-            project.textOverlays.forEach { if (it.groupId == groupId && !project.isTrackLocked(it.trackId)) add(it.startMs) }
+    private fun reverseSegmentToFile(
+        srcPath: String,
+        startMs: Long,
+        durationMs: Long,
+        hasAudio: Boolean,
+        outFile: File
+    ) {
+        val ssSec = String.format(Locale.US, "%.3f", startMs.coerceAtLeast(0L) / 1000.0)
+        val durSec = String.format(Locale.US, "%.3f", durationMs.coerceAtLeast(250L) / 1000.0)
+        val args = mutableListOf(
+            "-y", "-hide_banner", "-nostdin",
+            "-ss", ssSec,
+            "-t", durSec,
+            "-i", srcPath,
+            "-vf", "reverse"
+        )
+        if (hasAudio) {
+            args += listOf(
+                "-af", "areverse",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "160k",
+                outFile.absolutePath
+            )
+        } else {
+            args += listOf(
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p",
+                "-an",
+                outFile.absolutePath
+            )
         }
-        val minMemberStart = memberStarts.minOrNull() ?: 0L
-        val deltaMs = rawDelta.coerceAtLeast(-minMemberStart)
-
-        val updatedClips = project.clips.map { c ->
-            val isAnchor = anchorType == EditorTrackType.VIDEO && c.id == anchorId
-            val isGroupMember = c.groupId == groupId && !project.isTrackLocked(c.trackId)
-            val isLinkedFromAnchor = anchorLinkGroupId != null && c.linkGroupId == anchorLinkGroupId && !project.isTrackLocked(c.trackId)
-            when {
-                isAnchor -> {
-                    val safeStart = (c.timelineStartMs + deltaMs).coerceAtLeast(0L)
-                    c.copy(trackId = anchorTargetTrackId, timelineStartMs = safeStart)
-                }
-                isGroupMember -> {
-                    val desired = (c.timelineStartMs + deltaMs).coerceAtLeast(0L)
-                    val nonGroupIntervals = project.clips
-                        .filter { it.trackId == c.trackId && it.groupId != groupId && it.id != c.id }
-                        .map { it.timelineStartMs to it.timelineEndMs }
-                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, c.effectiveDurationMs)
-                    c.copy(timelineStartMs = safe)
-                }
-                isLinkedFromAnchor -> {
-                    val desired = (anchorOriginStartMs + deltaMs).coerceAtLeast(0L)
-                    val nonGroupIntervals = project.clips
-                        .filter { it.trackId == c.trackId && it.groupId != groupId && it.id != c.id }
-                        .map { it.timelineStartMs to it.timelineEndMs }
-                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, c.effectiveDurationMs)
-                    c.copy(timelineStartMs = safe)
-                }
-                else -> c
-            }
+        val session = FFmpegKit.executeWithArguments(args.toTypedArray())
+        if (!ReturnCode.isSuccess(session.returnCode) || !outFile.exists() || outFile.length() == 0L) {
+            runCatching { outFile.delete() }
+            error("Reverse encoding failed.")
         }
-
-        val updatedAudios = project.audioTracks.map { a ->
-            val isAnchor = anchorType == EditorTrackType.AUDIO && a.id == anchorId
-            val isGroupMember = a.groupId == groupId && !project.isTrackLocked(a.trackId)
-            val isLinkedFromAnchor = anchorLinkGroupId != null && a.linkGroupId == anchorLinkGroupId && !project.isTrackLocked(a.trackId)
-            when {
-                isAnchor -> {
-                    val safeStart = (a.startOffsetMs + deltaMs).coerceAtLeast(0L)
-                    a.copy(trackId = anchorTargetTrackId, startOffsetMs = safeStart)
-                }
-                isGroupMember -> {
-                    val desired = (a.startOffsetMs + deltaMs).coerceAtLeast(0L)
-                    val nonGroupIntervals = project.audioTracks
-                        .filter { it.trackId == a.trackId && it.groupId != groupId && it.id != a.id }
-                        .map { it.startOffsetMs to it.timelineEndMs }
-                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, a.trimmedDurationMs)
-                    a.copy(startOffsetMs = safe)
-                }
-                isLinkedFromAnchor -> {
-                    val desired = (anchorOriginStartMs + deltaMs).coerceAtLeast(0L)
-                    val nonGroupIntervals = project.audioTracks
-                        .filter { it.trackId == a.trackId && it.groupId != groupId && it.id != a.id }
-                        .map { it.startOffsetMs to it.timelineEndMs }
-                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, a.trimmedDurationMs)
-                    a.copy(startOffsetMs = safe)
-                }
-                else -> a
-            }
-        }
-
-        val updatedTexts = project.textOverlays.map { t ->
-            val isAnchor = anchorType == EditorTrackType.TEXT && t.id == anchorId
-            val isGroupMember = t.groupId == groupId && !project.isTrackLocked(t.trackId)
-            when {
-                isAnchor -> {
-                    val safeStart = (t.startMs + deltaMs).coerceAtLeast(0L)
-                    t.copy(trackId = anchorTargetTrackId, startMs = safeStart, endMs = safeStart + t.durationMs)
-                }
-                isGroupMember -> {
-                    val desired = (t.startMs + deltaMs).coerceAtLeast(0L)
-                    val nonGroupIntervals = project.textOverlays
-                        .filter { it.trackId == t.trackId && it.groupId != groupId && it.id != t.id }
-                        .map { it.startMs to it.endMs }
-                    val safe = resolveNonOverlappingStart(nonGroupIntervals, desired, t.durationMs)
-                    t.copy(startMs = safe, endMs = safe + t.durationMs)
-                }
-                else -> t
-            }
-        }
-
-        return project.copy(
-            clips = updatedClips,
-            audioTracks = updatedAudios,
-            textOverlays = updatedTexts,
-            updatedAtMs = System.currentTimeMillis()
-        ).ensureTracksAndClamp()
     }
 
     private fun pushUndoSnapshot(snapshot: EditorProject) {
@@ -3463,28 +3303,128 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val hasAudio: Boolean
     )
 
-    private suspend fun readVideoMetadata(path: String): VideoMeta? = withContext(Dispatchers.IO) {
+    /**
+     * 3-tier video metadata probe so files that play on-device never fail import due to
+     * strict MediaMetadataRetriever failures:
+     *   1) MediaMetadataRetriever
+     *   2) MediaExtractor
+     *   3) FFprobeKit (handles exotic containers, 10-bit HEVC, AV1, non-standard moov atoms)
+     */
+    private suspend fun readVideoMetadata(path: String, errorOut: StringBuilder? = null): VideoMeta? = withContext(Dispatchers.IO) {
+        // Tier 1: MediaMetadataRetriever
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(path)
             val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            if (dur <= 0L || rawW <= 0 || rawH <= 0) return@withContext null
-
-            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)?.equals("yes", true) ?: false
-            val captureFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
-                ?: readVideoFpsFallback(path)
-            if (rot == 90 || rot == 270) {
-                VideoMeta(dur, rawH, rawW, captureFps, hasAudio)
-            } else {
-                VideoMeta(dur, rawW, rawH, captureFps, hasAudio)
+            if (dur > 0L && rawW > 0 && rawH > 0) {
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)?.equals("yes", true) ?: false
+                val captureFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+                    ?: readVideoFpsFallback(path)
+                return@withContext if (rot == 90 || rot == 270) {
+                    VideoMeta(dur, rawH, rawW, captureFps, hasAudio)
+                } else {
+                    VideoMeta(dur, rawW, rawH, captureFps, hasAudio)
+                }
             }
-        } catch (_: Throwable) {
-            null
+        } catch (t: Throwable) {
+            errorOut?.append("MMR: ${t.javaClass.simpleName}")
         } finally {
             runCatching { retriever.release() }
+        }
+
+        // Tier 2: MediaExtractor fallback
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(path)
+            var width = 0
+            var height = 0
+            var rotation = 0
+            var durationMs = 0L
+            var fps = 30f
+            var hasAudio = false
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/") && width == 0) {
+                    if (f.containsKey(MediaFormat.KEY_WIDTH)) width = f.getInteger(MediaFormat.KEY_WIDTH)
+                    if (f.containsKey(MediaFormat.KEY_HEIGHT)) height = f.getInteger(MediaFormat.KEY_HEIGHT)
+                    if (f.containsKey(MediaFormat.KEY_ROTATION)) rotation = f.getInteger(MediaFormat.KEY_ROTATION)
+                    if (f.containsKey(MediaFormat.KEY_DURATION)) durationMs = f.getLong(MediaFormat.KEY_DURATION) / 1000L
+                    if (f.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                        fps = f.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat().coerceIn(15f, 120f)
+                    }
+                } else if (mime.startsWith("audio/")) {
+                    hasAudio = true
+                }
+            }
+            if (durationMs > 0L && width > 0 && height > 0) {
+                return@withContext if (rotation == 90 || rotation == 270) {
+                    VideoMeta(durationMs, height, width, fps, hasAudio)
+                } else {
+                    VideoMeta(durationMs, width, height, fps, hasAudio)
+                }
+            }
+        } catch (t: Throwable) {
+            if (errorOut != null && errorOut.isNotEmpty()) errorOut.append("; ")
+            errorOut?.append("MX: ${t.javaClass.simpleName}")
+        } finally {
+            runCatching { extractor.release() }
+        }
+
+        // Tier 3: FFprobeKit fallback
+        try {
+            MediaProcessor.ensureEngineInitialized()
+            val probe = FFprobeKit.getMediaInformation(path)
+            val info = probe?.mediaInformation
+            val streams = info?.streams.orEmpty()
+            val vStream = streams.firstOrNull { it.type?.equals("video", ignoreCase = true) == true }
+            if (vStream != null) {
+                val rawW = vStream.width?.toInt() ?: 0
+                val rawH = vStream.height?.toInt() ?: 0
+                val durSec = info?.duration?.toDoubleOrNull()
+                    ?: vStream.getStringProperty("duration")?.toDoubleOrNull()
+                    ?: 0.0
+                val durMs = (durSec * 1000.0).toLong()
+                val rot = vStream.tags?.optString("rotate")?.toIntOrNull()
+                    ?: vStream.getAllProperties()?.optJSONArray("side_data_list")
+                        ?.let { arr ->
+                            (0 until arr.length())
+                                .mapNotNull { arr.optJSONObject(it)?.optInt("rotation", Int.MIN_VALUE)?.takeIf { r -> r != Int.MIN_VALUE } }
+                                .firstOrNull()
+                        } ?: 0
+                val fps = parseFrameRate(vStream.averageFrameRate ?: vStream.realFrameRate)
+                val hasAudio = streams.any { it.type?.equals("audio", ignoreCase = true) == true }
+                if (rawW > 0 && rawH > 0 && durMs > 0L) {
+                    return@withContext if (abs(rot) % 180 == 90) {
+                        VideoMeta(durMs, rawH, rawW, fps, hasAudio)
+                    } else {
+                        VideoMeta(durMs, rawW, rawH, fps, hasAudio)
+                    }
+                } else {
+                    val codec = vStream.codec ?: "unknown"
+                    if (errorOut != null && errorOut.isNotEmpty()) errorOut.append("; ")
+                    errorOut?.append("codec=$codec ${rawW}x${rawH}")
+                }
+            }
+        } catch (t: Throwable) {
+            if (errorOut != null && errorOut.isNotEmpty()) errorOut.append("; ")
+            errorOut?.append("FP: ${t.javaClass.simpleName}")
+        }
+        null
+    }
+
+    private fun parseFrameRate(rateStr: String?): Float {
+        if (rateStr.isNullOrBlank()) return 30f
+        val parts = rateStr.split("/")
+        return if (parts.size == 2) {
+            val num = parts[0].toFloatOrNull() ?: 30f
+            val den = parts[1].toFloatOrNull() ?: 1f
+            if (den > 0f) (num / den).coerceIn(15f, 120f) else 30f
+        } else {
+            rateStr.toFloatOrNull()?.coerceIn(15f, 120f) ?: 30f
         }
     }
 

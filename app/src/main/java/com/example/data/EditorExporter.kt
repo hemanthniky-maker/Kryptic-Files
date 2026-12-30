@@ -369,26 +369,75 @@ object EditorExporter {
         var currentVLabel = "vbase"
         val audioMixRefs = mutableListOf("[abase]")
 
+        // Precompute outgoing tail hold durations so adjacent clips remain visible under incoming transitions
+        val tailHoldMsByClipId = mutableMapOf<String, Long>()
+        visibleClips.groupBy { it.trackId }.values.forEach { trClips ->
+            val sorted = trClips.sortedBy { it.timelineStartMs }
+            for (k in 0 until sorted.lastIndex) {
+                val cur = sorted[k]
+                val nxt = sorted[k + 1]
+                val flush = (nxt.timelineStartMs - cur.timelineEndMs) in -50L..120L
+                val isDual = nxt.transitionInType != EditorTransitionType.NONE &&
+                    nxt.transitionInType != EditorTransitionType.DIP_BLACK &&
+                    nxt.transitionInType != EditorTransitionType.DIP_WHITE
+                if (flush && isDual && nxt.transitionInDurationMs >= 100L) {
+                    val hold = nxt.transitionInDurationMs.coerceAtMost(nxt.effectiveDurationMs / 2L)
+                    tailHoldMsByClipId[cur.id] = hold
+                }
+            }
+        }
+
         // Layer each visible visual clip onto its exact timeline position & track stacking order
         visibleClips.forEachIndexed { i, clip ->
             val vLabel = "vc$i"
             val vOutLabel = "vcomp$i"
+            val tailHoldMs = tailHoldMsByClipId[clip.id] ?: 0L
             val startSec = fmtSec(clip.timelineStartMs)
-            val endSec = fmtSec(clip.timelineEndMs.coerceAtMost(totalDurationMs))
+            val endSec = fmtSec((clip.timelineEndMs + tailHoldMs).coerceAtMost(totalDurationMs))
 
             val vChain = buildTimelineVideoFilterChain(
                 clip = clip,
                 outW = outW,
                 outH = outH,
                 renderFps = renderFps,
-                timelineStartSec = startSec
+                timelineStartSec = startSec,
+                tailHoldSec = if (tailHoldMs > 0L) fmtSec(tailHoldMs) else null
             )
             val ox = fmtFloat(clip.offsetXFraction.coerceIn(-1f, 1f))
             val oy = fmtFloat(clip.offsetYFraction.coerceIn(-1f, 1f))
-            val xExpr = "(W-w)/2+(W*$ox)"
+            val transType = clip.transitionInType
+            val td = fmtFloat((clip.transitionInDurationMs / 1000f).coerceAtMost((clip.effectiveDurationMs / 1000f) / 2f).coerceAtLeast(0.1f))
+            val hasTrans = transType != EditorTransitionType.NONE && clip.transitionInDurationMs >= 100L
+
+            val xExpr = when {
+                hasTrans && transType == EditorTransitionType.SLIDE_LEFT ->
+                    "(W-w)/2+(W*$ox)+W*(1-min(1,max(0,(t-$startSec)/$td)))"
+                hasTrans && transType == EditorTransitionType.SLIDE_RIGHT ->
+                    "(W-w)/2+(W*$ox)-W*(1-min(1,max(0,(t-$startSec)/$td)))"
+                else -> "(W-w)/2+(W*$ox)"
+            }
             val yExpr = "(H-h)/2+(H*$oy)"
+
             filterParts += "[$i:v]$vChain[$vLabel]"
-            filterParts += "[$currentVLabel][$vLabel]overlay=x='$xExpr':y='$yExpr':enable='between(t,$startSec,$endSec)':eof_action=pass[$vOutLabel]"
+
+            if (hasTrans && transType == EditorTransitionType.WIPE_LEFT) {
+                val clipDurSec = fmtSec(clip.effectiveDurationMs + tailHoldMs)
+                val wmBg = "wmbg$i"
+                val wmFg = "wmfg$i"
+                val wMask = "wmask$i"
+                val vPlaced = "vpl$i"
+                val vMasked = "vmask$i"
+                filterParts += "color=c=black:s=${outW}x${outH}:r=$renderFps:d=$totalDurSec,format=gray[$wmBg]"
+                filterParts += "color=c=white:s=${outW}x${outH}:r=$renderFps:d=$clipDurSec,format=gray,setpts=PTS+$startSec/TB[$wmFg]"
+                filterParts += "[$wmBg][$wmFg]overlay=x='-W+W*min(1,max(0,(t-$startSec)/$td))':y=0:eof_action=pass,format=gray[$wMask]"
+                filterParts += "color=c=black@0.0:s=${outW}x${outH}:r=$renderFps:d=$totalDurSec,format=yuva420p[$vPlaced]"
+                val vCanvas = "vcan$i"
+                filterParts += "[$vPlaced][$vLabel]overlay=x='$xExpr':y='$yExpr':enable='between(t,$startSec,$endSec)':eof_action=pass[$vCanvas]"
+                filterParts += "[$vCanvas][$wMask]alphamerge[$vMasked]"
+                filterParts += "[$currentVLabel][$vMasked]overlay=0:0:enable='between(t,$startSec,$endSec)':eof_action=pass[$vOutLabel]"
+            } else {
+                filterParts += "[$currentVLabel][$vLabel]overlay=x='$xExpr':y='$yExpr':enable='between(t,$startSec,$endSec)':eof_action=pass[$vOutLabel]"
+            }
             currentVLabel = vOutLabel
 
             if (!clip.hasDetachedAudio && !project.isTrackMuted(clip.trackId) && !clip.isImage && clip.hasAudio && !clip.muted && clip.volume > 0.001f) {
@@ -552,7 +601,8 @@ object EditorExporter {
         outW: Int,
         outH: Int,
         renderFps: Int,
-        timelineStartSec: String
+        timelineStartSec: String,
+        tailHoldSec: String? = null
     ): String {
         val steps = mutableListOf<String>()
 
@@ -641,17 +691,30 @@ object EditorExporter {
             steps += "fade=t=in:st=0:d=$d:alpha=1"
         }
         if (clip.transitionInType != EditorTransitionType.NONE && clip.transitionInDurationMs >= 100L) {
-            val td = fmtFloat((clip.transitionInDurationMs / 1000f).coerceAtMost(effSec / 2f))
-            steps += when (clip.transitionInType) {
-                EditorTransitionType.DIP_BLACK -> "fade=t=in:st=0:d=$td:color=black"
-                EditorTransitionType.DIP_WHITE -> "fade=t=in:st=0:d=$td:color=white"
-                else -> "fade=t=in:st=0:d=$td:alpha=1"
+            val td = fmtFloat((clip.transitionInDurationMs / 1000f).coerceAtMost(effSec / 2f).coerceAtLeast(0.1f))
+            when (clip.transitionInType) {
+                EditorTransitionType.DIP_BLACK -> steps += "fade=t=in:st=0:d=$td:color=black"
+                EditorTransitionType.DIP_WHITE -> steps += "fade=t=in:st=0:d=$td:color=white"
+                EditorTransitionType.CROSSFADE -> steps += "fade=t=in:st=0:d=$td:alpha=1"
+                EditorTransitionType.ZOOM -> {
+                    steps += "scale=w='max(2,trunc(iw*(1.35-0.35*min(1,t/$td))/2)*2)':h='max(2,trunc(ih*(1.35-0.35*min(1,t/$td))/2)*2)':eval=frame"
+                    steps += "fade=t=in:st=0:d=$td:alpha=1"
+                }
+                // SLIDE_LEFT, SLIDE_RIGHT, and WIPE_LEFT are animated cleanly at overlay/mask time
+                EditorTransitionType.SLIDE_LEFT,
+                EditorTransitionType.SLIDE_RIGHT,
+                EditorTransitionType.WIPE_LEFT,
+                EditorTransitionType.NONE -> Unit
             }
         }
         if (clip.fadeOutMs > 50L) {
             val dVal = (clip.fadeOutMs / 1000f).coerceAtMost(effSec / 2f)
             val stVal = (effSec - dVal).coerceAtLeast(0f)
             steps += "fade=t=out:st=${fmtFloat(stVal)}:d=${fmtFloat(dVal)}:alpha=1"
+        }
+
+        if (tailHoldSec != null) {
+            steps += "tpad=stop_mode=clone:stop_duration=$tailHoldSec"
         }
 
         steps += "settb=AVTB"

@@ -87,8 +87,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import android.util.Log
 import com.example.R
 import com.example.model.AspectRatioPreset
 import com.example.model.EditorAudioTrack
@@ -235,12 +237,9 @@ fun EditorScreen(
     onResetAudioFades: () -> Unit = {},
     onResetTextStyle: () -> Unit = {},
     onChooseExportFolder: () -> Unit = {},
-    onTapTimelineItem: (EditorTrackType, String) -> Unit = { _, _ -> },
+    onTapTimelineItem: (EditorTrackType, String, Boolean) -> Unit = { _, _, _ -> },
     onEnsureItemSelectedForMenu: (EditorTrackType, String) -> Unit = { _, _ -> },
-    onGroupSelected: () -> Unit = {},
-    onUngroupItems: (String?) -> Unit = {},
     onDeleteSelected: () -> Unit = {},
-    onDeleteGroup: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = uiState.project
@@ -320,19 +319,41 @@ fun EditorScreen(
         }
     }
 
-    val videoTrackIdsKey = remember(project.videoTracks, project.clips) {
+    // Cap concurrent hardware video decoders (max 3) strictly to tracks near the playhead
+    // so multi-layer timelines never exhaust device MediaCodec limits or crash with OOM.
+    val maxConcurrentVideoDecoders = 3
+    val windowBucketMs = (uiState.playheadMs / 1000L) * 1000L
+    val activeVideoTrackIdsKey = remember(project.videoTracks, project.clips, windowBucketMs) {
+        val windowStart = (windowBucketMs - 1_000L).coerceAtLeast(0L)
+        val windowEnd = windowBucketMs + 3_000L
         project.videoTracks
-            .filter { tr -> project.clips.any { it.trackId == tr.id && !it.isImage } }
-            .joinToString(",") { it.id }
-    }
-    LaunchedEffect(videoTrackIdsKey) {
-        val currentIds = project.videoTracks
-            .filter { tr -> project.clips.any { it.trackId == tr.id && !it.isImage } }
+            .filter { tr ->
+                tr.visible && project.clips.any {
+                    it.trackId == tr.id &&
+                        !it.isImage &&
+                        it.timelineEndMs >= windowStart &&
+                        it.timelineStartMs <= windowEnd
+                }
+            }
+            .sortedByDescending { tr ->
+                val coversNow = project.clips.any {
+                    it.trackId == tr.id && !it.isImage && windowBucketMs in it.timelineStartMs..it.timelineEndMs
+                }
+                if (coversNow) 1 else 0
+            }
+            .take(maxConcurrentVideoDecoders)
             .map { it.id }
+            .sorted()
+            .joinToString(",")
+    }
+    LaunchedEffect(activeVideoTrackIdsKey) {
+        val currentIds = activeVideoTrackIdsKey
+            .split(',')
+            .filter { it.isNotBlank() }
             .toSet()
         val staleIds = trackPlayers.keys - currentIds
         staleIds.forEach { trackId ->
-            trackPlayers.remove(trackId)?.release()
+            runCatching { trackPlayers.remove(trackId)?.release() }
             loadedClipKeyPerTrack.remove(trackId)
             lastAppliedSpeedPerTrack.remove(trackId)
             lastSeekAtPerTrack.remove(trackId)
@@ -340,40 +361,75 @@ fun EditorScreen(
         }
         currentIds.forEach { trackId ->
             if (!trackPlayers.containsKey(trackId)) {
-                trackPlayers[trackId] = ExoPlayer.Builder(context).build().apply {
-                    repeatMode = Player.REPEAT_MODE_OFF
+                runCatching {
+                    ExoPlayer.Builder(context).build().apply {
+                        repeatMode = Player.REPEAT_MODE_OFF
+                        addListener(object : Player.Listener {
+                            override fun onPlayerError(error: PlaybackException) {
+                                Log.w("EditorScreen", "Video track $trackId playback error: ${error.errorCodeName}")
+                                playWhenReady = false
+                            }
+                        })
+                    }
+                }.onSuccess { ep ->
+                    trackPlayers[trackId] = ep
+                }.onFailure { err ->
+                    Log.w("EditorScreen", "Unable to allocate video decoder for $trackId: ${err.message}")
                 }
             }
         }
     }
 
-    val audioTrackSignature = remember(project.audioTracks) {
-        project.audioTracks.joinToString(";") { "${it.id}:${it.effectivePlaybackPath}" }
+    val audioTrackSignature = remember(project.audioTracks, windowBucketMs) {
+        val windowStart = (windowBucketMs - 1_500L).coerceAtLeast(0L)
+        val windowEnd = windowBucketMs + 4_000L
+        project.audioTracks
+            .filter { it.timelineEndMs >= windowStart && it.startOffsetMs <= windowEnd }
+            .take(6)
+            .joinToString(";") { "${it.id}:${it.effectivePlaybackPath}" }
     }
     LaunchedEffect(audioTrackSignature) {
-        val currentIds = project.audioTracks.map { it.id }.toSet()
+        val windowStart = (windowBucketMs - 1_500L).coerceAtLeast(0L)
+        val windowEnd = windowBucketMs + 4_000L
+        val activeAudios = project.audioTracks
+            .filter { it.timelineEndMs >= windowStart && it.startOffsetMs <= windowEnd }
+            .take(6)
+        val currentIds = activeAudios.map { it.id }.toSet()
         val stale = extraAudioPlayers.keys - currentIds
         stale.forEach { id ->
-            extraAudioPlayers.remove(id)?.release()
+            runCatching { extraAudioPlayers.remove(id)?.release() }
             loadedAudioPathPerId.remove(id)
             lastAppliedSpeedPerAudio.remove(id)
             lastSeekAtPerAudio.remove(id)
             lastSeekTargetPerAudio.remove(id)
         }
-        project.audioTracks.forEach { track ->
+        activeAudios.forEach { track ->
             val playbackPath = track.effectivePlaybackPath
             if (File(playbackPath).exists()) {
                 val existing = extraAudioPlayers[track.id]
                 if (existing == null) {
-                    val ap = ExoPlayer.Builder(context).build().apply {
-                        setMediaItem(MediaItem.fromUri(Uri.fromFile(File(playbackPath))))
-                        prepare()
+                    runCatching {
+                        ExoPlayer.Builder(context).build().apply {
+                            addListener(object : Player.Listener {
+                                override fun onPlayerError(error: PlaybackException) {
+                                    Log.w("EditorScreen", "Audio track ${track.id} error: ${error.errorCodeName}")
+                                    playWhenReady = false
+                                }
+                            })
+                            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(playbackPath))))
+                            prepare()
+                        }
+                    }.onSuccess { ap ->
+                        extraAudioPlayers[track.id] = ap
+                        loadedAudioPathPerId[track.id] = playbackPath
+                    }.onFailure { err ->
+                        Log.w("EditorScreen", "Unable to allocate audio decoder for ${track.id}: ${err.message}")
                     }
-                    extraAudioPlayers[track.id] = ap
-                    loadedAudioPathPerId[track.id] = playbackPath
                 } else if (loadedAudioPathPerId[track.id] != playbackPath) {
-                    existing.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(playbackPath))))
-                    existing.prepare()
+                    runCatching {
+                        existing.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(playbackPath))))
+                        existing.prepare()
+                    }
                     loadedAudioPathPerId[track.id] = playbackPath
                     lastAppliedSpeedPerAudio.remove(track.id)
                     lastSeekAtPerAudio.remove(track.id)
@@ -501,7 +557,7 @@ fun EditorScreen(
         }
     }
 
-    LaunchedEffect(uiState.playheadMs, uiState.isPlaying, project, uiState.isPreviewMuted, videoTrackIdsKey) {
+    LaunchedEffect(uiState.playheadMs, uiState.isPlaying, project, uiState.isPreviewMuted, activeVideoTrackIdsKey) {
         if (!uiState.isPlaying) {
             syncTrackPlayersAt(project, uiState.playheadMs, playing = false, muted = uiState.isPreviewMuted)
         }
@@ -665,10 +721,7 @@ fun EditorScreen(
             selectedTimelineKeys = uiState.selectedTimelineKeys,
             onTapTimelineItem = onTapTimelineItem,
             onEnsureItemSelectedForMenu = onEnsureItemSelectedForMenu,
-            onGroupSelected = onGroupSelected,
-            onUngroupItem = onUngroupItems,
-            onDeleteSelected = onDeleteSelected,
-            onDeleteGroup = onDeleteGroup
+            onDeleteSelected = onDeleteSelected
         )
     }
 
@@ -762,8 +815,6 @@ fun EditorScreen(
             onDuplicateText = onDuplicateText,
             onDeleteText = onDeleteText,
             selectedTimelineKeys = uiState.selectedTimelineKeys,
-            onGroupSelected = onGroupSelected,
-            onUngroupSelected = { onUngroupItems(null) },
             onDeleteSelected = onDeleteSelected
         )
     }

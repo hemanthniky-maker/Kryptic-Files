@@ -43,7 +43,6 @@ import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.GroupWork
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MovieCreation
@@ -151,24 +150,13 @@ fun KrypticEditorToolBottomRail(
     onEditText: (EditorTextOverlay) -> Unit,
     onDuplicateText: (String) -> Unit,
     onDeleteText: (String) -> Unit,
-    // Multi-selection & cross-track grouping
+    // Multi-selection
     selectedTimelineKeys: Set<String> = emptySet(),
-    onGroupSelected: () -> Unit = {},
-    onUngroupSelected: () -> Unit = {},
     onDeleteSelected: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val bgColor = MaterialTheme.colorScheme.surfaceContainerLowest
     val isMultiSelect = selectedTimelineKeys.size >= 2
-    val hasGroupedSelection = remember(project, selectedTimelineKeys, activeClip?.groupId, activeAudioClip?.groupId, activeText?.groupId) {
-        if (isMultiSelect) {
-            project.clips.any { timelineItemKey(EditorTrackType.VIDEO, it.id) in selectedTimelineKeys && it.groupId != null } ||
-                project.audioTracks.any { timelineItemKey(EditorTrackType.AUDIO, it.id) in selectedTimelineKeys && it.groupId != null } ||
-                project.textOverlays.any { timelineItemKey(EditorTrackType.TEXT, it.id) in selectedTimelineKeys && it.groupId != null }
-        } else {
-            activeClip?.groupId != null || activeAudioClip?.groupId != null || activeText?.groupId != null
-        }
-    }
     val isLocked = remember(project, activeClip?.trackId, activeAudioClip?.trackId, activeText?.trackId, isMultiSelect) {
         if (isMultiSelect) {
             false
@@ -292,24 +280,6 @@ fun KrypticEditorToolBottomRail(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     DynamicBarItem(
-                        label = "Group",
-                        icon = Icons.Rounded.GroupWork,
-                        selected = false,
-                        dimmed = false,
-                        testTag = "bar_multi_group",
-                        onClick = onGroupSelected
-                    )
-                    if (hasGroupedSelection) {
-                        DynamicBarItem(
-                            label = "Ungroup",
-                            icon = Icons.Rounded.LinkOff,
-                            selected = false,
-                            dimmed = false,
-                            testTag = "bar_multi_ungroup",
-                            onClick = onUngroupSelected
-                        )
-                    }
-                    DynamicBarItem(
                         label = "Delete (${selectedTimelineKeys.size})",
                         icon = Icons.Rounded.Delete,
                         selected = false,
@@ -406,9 +376,6 @@ fun KrypticEditorToolBottomRail(
                             if (activeClip.linkGroupId != null) {
                                 DynamicBarItem("Unlink", Icons.Rounded.LinkOff, false, isLocked, "bar_unlink", barGuard { onUnlinkClip(activeClip.id) })
                             }
-                            if (activeClip.groupId != null) {
-                                DynamicBarItem("Ungroup", Icons.Rounded.GroupWork, false, isLocked, "bar_ungroup", barGuard(onUngroupSelected))
-                            }
                             DynamicBarItem("Duplicate", Icons.Rounded.ContentCopy, false, isLocked, "bar_duplicate", barGuard(onDuplicateClip))
                             DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_delete", barGuard(onDeleteClip), isDestructive = true)
                         }
@@ -420,9 +387,6 @@ fun KrypticEditorToolBottomRail(
                             DynamicBarItem("Color", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.COLOR, isLocked, "bar_color", barGuard { onOpenSheet(EditorSheetType.COLOR) }, hasDot = activeClip.isColorModified)
                             DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TRANSFORM, isLocked, "bar_transform", barGuard { onOpenSheet(EditorSheetType.TRANSFORM) }, hasDot = !activeClip.isTransformDefault)
                             DynamicBarItem("Fades", Icons.Rounded.Gradient, isToolSheetExpanded && activeSheet == EditorSheetType.FADES, isLocked, "bar_fades", barGuard { onOpenSheet(EditorSheetType.FADES) }, hasDot = activeClip.isFadesModified)
-                            if (activeClip.groupId != null) {
-                                DynamicBarItem("Ungroup", Icons.Rounded.GroupWork, false, isLocked, "bar_ungroup", barGuard(onUngroupSelected))
-                            }
                             DynamicBarItem("Duplicate", Icons.Rounded.ContentCopy, false, isLocked, "bar_duplicate", barGuard(onDuplicateClip))
                             DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_delete", barGuard(onDeleteClip), isDestructive = true)
                         }
@@ -436,9 +400,6 @@ fun KrypticEditorToolBottomRail(
                             DynamicBarItem("Trim", Icons.Rounded.Timer, isToolSheetExpanded && activeSheet == EditorSheetType.TRIM, isLocked, "bar_audio_trim", barGuard { onOpenSheet(EditorSheetType.TRIM) }, hasDot = activeAudioClip.isTrimModified)
                             if (activeAudioClip.linkGroupId != null) {
                                 DynamicBarItem("Unlink", Icons.Rounded.LinkOff, false, isLocked, "bar_audio_unlink", barGuard { onUnlinkAudio(activeAudioClip.id) })
-                            }
-                            if (activeAudioClip.groupId != null) {
-                                DynamicBarItem("Ungroup", Icons.Rounded.GroupWork, false, isLocked, "bar_ungroup", barGuard(onUngroupSelected))
                             }
                             DynamicBarItem(
                                 label = if (activeAudioClip.muted) "Unmute" else "Mute",
@@ -459,9 +420,6 @@ fun KrypticEditorToolBottomRail(
                             DynamicBarItem("Style", Icons.Rounded.Palette, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_STYLE, isLocked, "bar_text_style", barGuard { onOpenSheet(EditorSheetType.TEXT_STYLE) }, hasDot = activeText.isStyleModified)
                             DynamicBarItem("Transform", Icons.Rounded.OpenWith, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_TRANSFORM, isLocked, "bar_text_transform", barGuard { onOpenSheet(EditorSheetType.TEXT_TRANSFORM) }, hasDot = !activeText.isTransformDefault)
                             DynamicBarItem("Timing", Icons.Rounded.Schedule, isToolSheetExpanded && activeSheet == EditorSheetType.TEXT_TIMING, isLocked, "bar_text_timing", barGuard { onOpenSheet(EditorSheetType.TEXT_TIMING) })
-                            if (activeText.groupId != null) {
-                                DynamicBarItem("Ungroup", Icons.Rounded.GroupWork, false, isLocked, "bar_ungroup", barGuard(onUngroupSelected))
-                            }
                             DynamicBarItem("Duplicate", Icons.Rounded.ContentCopy, false, isLocked, "bar_text_duplicate", barGuard { onDuplicateText(activeText.id) })
                             DynamicBarItem("Delete", Icons.Rounded.Delete, false, isLocked, "bar_text_delete", barGuard { onDeleteText(activeText.id) }, isDestructive = true)
                         }

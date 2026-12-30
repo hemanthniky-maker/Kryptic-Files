@@ -727,10 +727,11 @@ class EditorViewModelRobolectricTest {
         assertEquals(4_000L, p.clips.first { it.id == "img1" }.timelineStartMs)
         // AfterGap started at 7500ms (>= gapEndMs 6000ms) -> shifted left by 2000ms to 5500ms
         assertEquals(5_500L, p.textOverlays.first { it.id == afterGapId }.startMs)
-        // txt2 started at 4200ms (overlapping the gap, < gapEndMs) -> left untouched so it won't collide with txt1
-        assertEquals(4_200L, p.textOverlays.first { it.id == "txt2" }.startMs)
-        // aud1 started at 1000ms (before gapEndMs) -> unchanged
+        // txt2 started at 4200ms (inside the gap [4000..6000)) -> shifted flush to gapStartMs 4000ms
+        assertEquals(4_000L, p.textOverlays.first { it.id == "txt2" }.startMs)
+        // aud1 spanned 1000..5000ms across gapStartMs 4000ms -> shortened by 1000ms overlap to end at 4000ms
         assertEquals(1_000L, p.audioTracks.single().startOffsetMs)
+        assertEquals(4_000L, p.audioTracks.single().timelineEndMs)
     }
 
     @Test
@@ -765,8 +766,14 @@ class EditorViewModelRobolectricTest {
     }
 
     @Test
-    fun `openDraft starts unselected and multi-select cross-track grouping moves ungroups deletes and persists`() {
-        val vm = openTestProject(baseProject())
+    fun `openDraft starts unselected and long-press multi-select toggles deletes and preserves linkGroupId`() {
+        val base = baseProject().let { proj ->
+            proj.copy(
+                clips = proj.clips.map { if (it.id == "clip1") it.copy(linkGroupId = "av_pair_1") else it },
+                audioTracks = proj.audioTracks.map { if (it.id == "aud1") it.copy(linkGroupId = "av_pair_1") else it }
+            )
+        }
+        val vm = openTestProject(base)
 
         // Newly opened project starts with zero selection
         assertNull(vm.uiState.value.activeClipId)
@@ -774,7 +781,7 @@ class EditorViewModelRobolectricTest {
         assertNull(vm.uiState.value.activeTextId)
         assertTrue(vm.uiState.value.selectedTimelineKeys.isEmpty())
 
-        // Tap clip1 (single-select), open tool sheet, then tap aud1 (multi-select closes sheet)
+        // Normal tap single-selects clip1; normal tap on aud1 replaces selection (does NOT multi-select)
         vm.tapTimelineItem(EditorTrackType.VIDEO, "clip1")
         assertEquals("clip1", vm.uiState.value.activeClipId)
         assertEquals(setOf("video:clip1"), vm.uiState.value.selectedTimelineKeys)
@@ -782,70 +789,80 @@ class EditorViewModelRobolectricTest {
         assertTrue(vm.uiState.value.isToolSheetExpanded)
 
         vm.tapTimelineItem(EditorTrackType.AUDIO, "aud1")
+        assertFalse(vm.uiState.value.isMultiSelected)
+        assertEquals("aud1", vm.uiState.value.activeAudioClipId)
+        assertEquals(setOf("audio:aud1"), vm.uiState.value.selectedTimelineKeys)
+
+        // Multi-select mode (initiated via long-press contextual bar) adds clip1 and closes tool sheet
+        vm.tapTimelineItem(EditorTrackType.VIDEO, "clip1", allowMultiSelect = true)
         assertTrue(vm.uiState.value.isMultiSelected)
         assertNull(vm.uiState.value.activeClipId)
         assertNull(vm.uiState.value.activeAudioClipId)
         assertFalse(vm.uiState.value.isToolSheetExpanded)
-        assertEquals(setOf("video:clip1", "audio:aud1"), vm.uiState.value.selectedTimelineKeys)
+        assertEquals(setOf("audio:aud1", "video:clip1"), vm.uiState.value.selectedTimelineKeys)
 
-        // Tap txt1 to include a third track in the selection
+        // Once >= 2 items are selected, normal taps continue toggling multi-selection
         vm.tapTimelineItem(EditorTrackType.TEXT, "txt1")
-        assertEquals(setOf("video:clip1", "audio:aud1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
+        assertEquals(setOf("audio:aud1", "video:clip1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
 
         // ensureItemSelectedForMenu must preserve existing multi-selection
         vm.ensureItemSelectedForMenu(EditorTrackType.VIDEO, "clip1")
-        assertEquals(setOf("video:clip1", "audio:aud1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
+        assertEquals(setOf("audio:aud1", "video:clip1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
 
-        // Tapping an already selected item removes it; leaving 2 items still multi-selected
+        // Storage roundtrip preserves linkGroupId for A/V pairs
+        val snapshot = vm.uiState.value.project!!
+        runBlocking { EditorStorage.saveDraft(app, snapshot) }
+        val reloaded = runBlocking { EditorStorage.loadDraft(app, snapshot.id) }!!
+        assertEquals("av_pair_1", reloaded.clips.first { it.id == "clip1" }.linkGroupId)
+        assertEquals("av_pair_1", reloaded.audioTracks.first { it.id == "aud1" }.linkGroupId)
+
+        // snapTargets excludes linked A/V peers (aud1 end 5000ms) while keeping unrelated edges (txt1 start 1000ms, img1 start 6000ms)
+        val targetsWithoutLink = reloaded.snapTargets(
+            excludeId = "clip1",
+            playheadMs = 9999L,
+            excludeLinkGroupId = "av_pair_1"
+        )
+        assertFalse(targetsWithoutLink.contains(5_000L))
+        assertTrue(targetsWithoutLink.contains(1_000L))
+        assertTrue(targetsWithoutLink.contains(6_000L))
+
+        // Excluding txt1 as well removes 1000ms (since aud1 is already excluded via linkGroupId)
+        val targetsWithoutLinkAndText = reloaded.snapTargets(
+            excludeId = "clip1",
+            playheadMs = 9999L,
+            excludeIds = setOf("txt1"),
+            excludeLinkGroupId = "av_pair_1"
+        )
+        assertFalse(targetsWithoutLinkAndText.contains(1_000L))
+        assertFalse(targetsWithoutLinkAndText.contains(5_000L))
+
+        // Tapping an already selected item removes it; deleteSelectedTimelineItems deletes remaining selected items
         vm.tapTimelineItem(EditorTrackType.VIDEO, "clip1")
         assertEquals(setOf("audio:aud1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
-        // Re-add clip1 and group all 3 across tracks
-        vm.tapTimelineItem(EditorTrackType.VIDEO, "clip1")
-        vm.groupSelectedTimelineItems()
-
-        val grouped = vm.uiState.value.project!!
-        val gid = grouped.clips.first { it.id == "clip1" }.groupId
-        assertNotNull(gid)
-        assertEquals(gid, grouped.audioTracks.first { it.id == "aud1" }.groupId)
-        assertEquals(gid, grouped.textOverlays.first { it.id == "txt1" }.groupId)
-        // Unrelated items remain ungrouped
-        assertNull(grouped.clips.first { it.id == "img1" }.groupId)
-        assertNull(grouped.textOverlays.first { it.id == "txt2" }.groupId)
-
-        // Storage roundtrip persists groupId across all 3 track types
-        runBlocking { EditorStorage.saveDraft(app, grouped) }
-        val reloaded = runBlocking { EditorStorage.loadDraft(app, grouped.id) }!!
-        assertEquals(gid, reloaded.clips.first { it.id == "clip1" }.groupId)
-        assertEquals(gid, reloaded.audioTracks.first { it.id == "aud1" }.groupId)
-        assertEquals(gid, reloaded.textOverlays.first { it.id == "txt1" }.groupId)
-
-        // Move clip1 +150ms -> aud1 (1000->1150) and txt1 (1000->1150) shift identically on their own tracks
-        // (staying clear of non-group txt2 starting at 4200ms)
-        vm.moveClip("clip1", "v1", 150L, recordUndo = true)
-        val afterMove = vm.uiState.value.project!!
-        assertEquals(150L, afterMove.clips.first { it.id == "clip1" }.timelineStartMs)
-        assertEquals(1_150L, afterMove.audioTracks.first { it.id == "aud1" }.startOffsetMs)
-        assertEquals(1_150L, afterMove.textOverlays.first { it.id == "txt1" }.startMs)
-        // img1 not in group stays at 6000ms
-        assertEquals(6_000L, afterMove.clips.first { it.id == "img1" }.timelineStartMs)
-
-        // Ungroup clears groupId on all members
-        vm.ungroupTimelineItems("video:clip1")
-        val afterUngroup = vm.uiState.value.project!!
-        assertNull(afterUngroup.clips.first { it.id == "clip1" }.groupId)
-        assertNull(afterUngroup.audioTracks.first { it.id == "aud1" }.groupId)
-        assertNull(afterUngroup.textOverlays.first { it.id == "txt1" }.groupId)
-
-        // Re-group (items stay selected after ungroup), then delete group removes all 3 members (img1 remains)
-        assertEquals(setOf("video:clip1", "audio:aud1", "text:txt1"), vm.uiState.value.selectedTimelineKeys)
-        vm.groupSelectedTimelineItems()
-        val gid2 = vm.uiState.value.project!!.clips.first { it.id == "clip1" }.groupId!!
-        vm.deleteTimelineGroup(gid2)
+        vm.deleteSelectedTimelineItems()
         val afterDelete = vm.uiState.value.project!!
-        assertFalse(afterDelete.clips.any { it.id == "clip1" })
+        assertTrue(afterDelete.clips.any { it.id == "clip1" })
         assertTrue(afterDelete.clips.any { it.id == "img1" })
         assertFalse(afterDelete.audioTracks.any { it.id == "aud1" })
         assertFalse(afterDelete.textOverlays.any { it.id == "txt1" })
         assertTrue(vm.uiState.value.selectedTimelineKeys.isEmpty())
+    }
+
+    @Test
+    fun `ripple all tracks skips locked tracks cleanly`() {
+        val base = baseProject().let { proj ->
+            proj.copy(
+                tracks = proj.tracks.map { if (it.id == "t1") it.copy(locked = true) else it }
+            )
+        }
+        val vm = openTestProject(base)
+        vm.closeGap(trackId = "v1", gapStartMs = 4_000L, gapEndMs = 6_000L, rippleAllTracks = true)
+        val after = vm.uiState.value.project!!
+        // v1 clip shifted into gap
+        assertEquals(4_000L, after.clips.first { it.id == "img1" }.timelineStartMs)
+        // Locked t1 text stayed untouched
+        assertEquals(4_200L, after.textOverlays.first { it.id == "txt2" }.startMs)
+        // Unlocked a1 audio shortened from 5000ms to 4000ms
+        assertEquals(4_000L, after.audioTracks.first { it.id == "aud1" }.timelineEndMs)
     }
 }

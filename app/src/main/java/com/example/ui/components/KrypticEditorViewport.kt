@@ -6,6 +6,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RenderEffect
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.LruCache
 import android.view.LayoutInflater
@@ -269,6 +270,56 @@ fun KrypticEditorViewport(
                         (clip.opacity.coerceIn(0.15f, 1f) * fadeMult * transAlpha).coerceIn(0f, 1f)
                     } else 0f
 
+                    // Render the outgoing adjacent clip's final frame underneath during a transition window
+                    // so CROSSFADE, SLIDE_LEFT/RIGHT, WIPE_LEFT, and ZOOM transition smoothly from A to B
+                    // without requiring an extra hardware ExoPlayer decoder.
+                    val outgoingClip = remember(project.clips, clip?.id, track.id, transType, transProgress) {
+                        if (clip != null && track.visible && transType != EditorTransitionType.NONE && transProgress < 0.999f) {
+                            project.clips
+                                .filter { it.trackId == track.id && it.id != clip.id && it.timelineEndMs <= clip.timelineStartMs + 120L }
+                                .maxByOrNull { it.timelineEndMs }
+                                ?.takeIf { clip.timelineStartMs - it.timelineEndMs <= 120L }
+                        } else null
+                    }
+                    if (outgoingClip != null && transProgress < 0.999f) {
+                        val outBmp by produceState<Bitmap?>(initialValue = null, outgoingClip.id, outgoingClip.effectivePlaybackPath, outgoingClip.trimEndMs) {
+                            value = withContext(Dispatchers.IO) {
+                                loadTransitionTailFrame(outgoingClip)
+                            }
+                        }
+                        outBmp?.let { bmp ->
+                            val outSlideX = when (transType) {
+                                EditorTransitionType.SLIDE_LEFT -> -stageSize.width.toFloat() * transProgress
+                                EditorTransitionType.SLIDE_RIGHT -> stageSize.width.toFloat() * transProgress
+                                else -> 0f
+                            }
+                            val outAlpha = when (transType) {
+                                EditorTransitionType.DIP_BLACK, EditorTransitionType.DIP_WHITE -> 0f
+                                else -> outgoingClip.opacity.coerceIn(0.15f, 1f)
+                            }
+                            val outRotZ = outgoingClip.rotationDeg.toFloat()
+                            val outFreeRot = outgoingClip.freeRotationDeg
+                            val outScale = outgoingClip.scale.coerceIn(0.20f, 4.0f)
+                            val outTx = outgoingClip.offsetXFraction * stageSize.width.toFloat()
+                            val outTy = outgoingClip.offsetYFraction * stageSize.height.toFloat()
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        translationX = outTx + outSlideX
+                                        translationY = outTy
+                                        scaleX = outScale * (if (outgoingClip.flipH) -1f else 1f)
+                                        scaleY = outScale * (if (outgoingClip.flipV) -1f else 1f)
+                                        rotationZ = outFreeRot + outRotZ
+                                        alpha = outAlpha
+                                    }
+                            )
+                        }
+                    }
+
                     val rotScale = remember(stageSize, clip?.width, clip?.height, isQuarterTurn) {
                         if (!isQuarterTurn || clip == null || stageSize.width <= 0 || stageSize.height <= 0) {
                             1f
@@ -339,7 +390,10 @@ fun KrypticEditorViewport(
                                             val targetView = findTextureView(pv) ?: pv
                                             val nextPaint = cm?.let { Paint().apply { colorFilter = ColorMatrixColorFilter(it) } }
                                             cachedLayerPaint = nextPaint
-                                            targetView.setLayerType(View.LAYER_TYPE_HARDWARE, nextPaint)
+                                            targetView.setLayerType(
+                                                if (nextPaint != null) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE,
+                                                nextPaint
+                                            )
                                         }
                                     } else if (showVideoView && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && cachedLayerPaint != null) {
                                         val targetView = findTextureView(pv) ?: pv
@@ -360,9 +414,10 @@ fun KrypticEditorViewport(
                     }
 
                     if (clip != null && clip.isImage && track.visible && alphaVal > 0.005f) {
-                        val imageBitmap by produceState<Bitmap?>(initialValue = null, clip.effectivePlaybackPath) {
+                        val decodeSide = if (activeVisuals.size >= 3) 960 else 1280
+                        val imageBitmap by produceState<Bitmap?>(initialValue = null, clip.effectivePlaybackPath, decodeSide) {
                             value = withContext(Dispatchers.IO) {
-                                decodeScaledBitmap(clip.effectivePlaybackPath, maxSide = 1280)
+                                decodeScaledBitmap(clip.effectivePlaybackPath, maxSide = decodeSide)
                             }
                         }
                         val bmp = imageBitmap
@@ -942,6 +997,50 @@ private fun decodeScaledBitmap(path: String, maxSide: Int): Bitmap? {
             previewBitmapCache.put(cacheKey, bmp)
         }
     }.getOrNull()
+}
+
+private val transitionTailCache = object : LruCache<String, Bitmap>(16 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+}
+
+private fun loadTransitionTailFrame(clip: EditorClip): Bitmap? {
+    val path = clip.effectivePlaybackPath
+    if (path.isBlank()) return null
+    if (clip.isImage) {
+        return decodeScaledBitmap(path, maxSide = 720)
+    }
+    val cacheKey = "${clip.id}@$path@${clip.trimEndMs}"
+    transitionTailCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+    val file = File(path)
+    if (!file.exists()) return null
+
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(file.absolutePath)
+        val targetUs = (clip.trimEndMs - 50L).coerceAtLeast(0L) * 1000L
+        val raw = retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?: retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_PREVIOUS_SYNC)
+            ?: retriever.frameAtTime
+            ?: return null
+        val maxSide = 720
+        val maxDim = maxOf(raw.width, raw.height)
+        val result = if (maxDim > maxSide) {
+            val scale = maxSide.toFloat() / maxDim.toFloat()
+            val tw = (raw.width * scale).toInt().coerceAtLeast(1)
+            val th = (raw.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(raw, tw, th, true)
+            if (scaled !== raw) raw.recycle()
+            scaled
+        } else {
+            raw
+        }
+        transitionTailCache.put(cacheKey, result)
+        result
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
 }
 
 internal fun computeFadeMultiplier(clip: EditorClip, localEffectiveMs: Long): Float {

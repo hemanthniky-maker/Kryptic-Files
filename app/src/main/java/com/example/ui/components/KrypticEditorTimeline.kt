@@ -35,12 +35,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.GroupWork
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
@@ -271,12 +271,9 @@ fun KrypticEditorTimeline(
     onCloseGap: (trackId: String, gapStartMs: Long, gapEndMs: Long, rippleAllTracks: Boolean) -> Unit = { _, _, _, _ -> },
     onSetClipTransition: (clipId: String, type: EditorTransitionType, durationMs: Long, applyToAll: Boolean) -> Unit = { _, _, _, _ -> },
     selectedTimelineKeys: Set<String> = emptySet(),
-    onTapTimelineItem: (EditorTrackType, String) -> Unit = { _, _ -> },
+    onTapTimelineItem: (EditorTrackType, String, Boolean) -> Unit = { _, _, _ -> },
     onEnsureItemSelectedForMenu: (EditorTrackType, String) -> Unit = { _, _ -> },
-    onGroupSelected: () -> Unit = {},
-    onUngroupItem: (String?) -> Unit = {},
     onDeleteSelected: () -> Unit = {},
-    onDeleteGroup: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isMultiSelect = selectedTimelineKeys.size >= 2
@@ -350,6 +347,14 @@ fun KrypticEditorTimeline(
     var showAddTrackMenu by remember { mutableStateOf(false) }
     var timelineEditTextTarget by remember { mutableStateOf<EditorTextOverlay?>(null) }
     var selectedGap by remember { mutableStateOf<TimelineGapKey?>(null) }
+    // Non-modal contextual action bar target (so tapping other clips multi-selects them immediately)
+    var contextMenuTargetKey by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(selectedTimelineKeys.size) {
+        if (selectedTimelineKeys.size >= 2 || selectedTimelineKeys.isEmpty()) {
+            contextMenuTargetKey = null
+        }
+    }
 
     LaunchedEffect(playheadMs, isPlaying, viewportWidthPx, isPinching) {
         if (isPlaying && !isPinching && viewportWidthPx > 0) {
@@ -384,12 +389,18 @@ fun KrypticEditorTimeline(
     fun computeSnappedStart(
         itemId: String,
         rawStartMs: Long,
-        durationMs: Long
+        durationMs: Long,
+        excludeLinkGroupId: String? = null
     ): Pair<Long, Long?> {
         val safeRaw = rawStartMs.coerceAtLeast(0L)
         if (!latestSnapEnabled) return safeRaw to null
-        val anchors = latestProject.snapTargets(excludeId = itemId, playheadMs = latestPlayheadMs)
-        val thresh = latestSnapThresholdMs.coerceIn(60L, 450L)
+        val anchors = latestProject.snapTargets(
+            excludeId = itemId,
+            playheadMs = latestPlayheadMs,
+            excludeIds = selectedTimelineKeys.mapNotNull { k -> k.substringAfter(':', "").ifBlank { null } }.toSet(),
+            excludeLinkGroupId = excludeLinkGroupId
+        )
+        val thresh = latestSnapThresholdMs.coerceIn(70L, 480L)
 
         var bestDelta = Long.MAX_VALUE
         var snappedStart = safeRaw
@@ -413,13 +424,38 @@ fun KrypticEditorTimeline(
         return snappedStart.coerceAtLeast(0L) to anchorHit
     }
 
-    fun computeSnappedTimestamp(itemId: String, rawMs: Long): Long {
+    fun computeSnappedTimestamp(
+        itemId: String,
+        rawMs: Long,
+        excludeLinkGroupId: String? = null
+    ): Long {
         val safe = rawMs.coerceAtLeast(0L)
         if (!latestSnapEnabled) return safe
-        val anchors = latestProject.snapTargets(excludeId = itemId, playheadMs = latestPlayheadMs)
-        val thresh = latestSnapThresholdMs.coerceIn(60L, 450L)
+        val anchors = latestProject.snapTargets(
+            excludeId = itemId,
+            playheadMs = latestPlayheadMs,
+            excludeLinkGroupId = excludeLinkGroupId
+        )
+        val thresh = latestSnapThresholdMs.coerceIn(70L, 480L)
         val best = anchors.minByOrNull { abs(it - safe) } ?: return safe
         return if (abs(best - safe) <= thresh) best else safe
+    }
+
+    fun resolveSnapAnchorAfterClamp(
+        validStart: Long,
+        durationMs: Long,
+        snappedStart: Long,
+        hitAnchor: Long?,
+        intervals: List<Pair<Long, Long>>
+    ): Long? {
+        if (!latestSnapEnabled) return null
+        if (validStart == snappedStart && hitAnchor != null) return hitAnchor
+        val validEnd = validStart + durationMs
+        intervals.forEach { (s, e) ->
+            if (abs(validStart - e) <= 5L) return e
+            if (abs(validEnd - s) <= 5L) return s
+        }
+        return null
     }
 
     val containerHeightMod = if (timelineHeightDp != null) {
@@ -914,16 +950,14 @@ fun KrypticEditorTimeline(
                                             surfaceHigh = surfaceHigh,
                                             onSelect = {
                                                 selectedGap = null
-                                                onTapTimelineItem(EditorTrackType.VIDEO, clip.id)
+                                                val allowMulti = contextMenuTargetKey != null
+                                                onTapTimelineItem(EditorTrackType.VIDEO, clip.id, allowMulti)
                                             },
                                             onEnsureSelectedForMenu = {
                                                 selectedGap = null
                                                 onEnsureItemSelectedForMenu(EditorTrackType.VIDEO, clip.id)
+                                                contextMenuTargetKey = itemKey
                                             },
-                                            onGroupSelected = onGroupSelected,
-                                            onUngroup = { onUngroupItem(itemKey) },
-                                            onDeleteSelected = onDeleteSelected,
-                                            onDeleteGroup = { gid -> onDeleteGroup(gid) },
                                             onUnlink = { onUnlinkClip(clip.id) },
                                             onSetFades = { fIn, fOut -> onSetClipFades(clip.id, fIn, fOut) },
                                             onCommitFades = onCommitContinuousEdit,
@@ -937,14 +971,14 @@ fun KrypticEditorTimeline(
                                                 val cur = latestProject.clips.firstOrNull { it.id == clip.id }
                                                 if (cur != null && latestSnapEnabled) {
                                                     if (isLeft) {
-                                                        val snappedStart = computeSnappedTimestamp(cur.id, cur.timelineStartMs)
+                                                        val snappedStart = computeSnappedTimestamp(cur.id, cur.timelineStartMs, cur.linkGroupId)
                                                         val diffEff = snappedStart - cur.timelineStartMs
                                                         if (diffEff != 0L) {
                                                             val diffSrc = if (cur.isImage) diffEff else (diffEff * cur.speed).toLong()
                                                             onTrimClipByDelta(cur.id, true, diffSrc)
                                                         }
                                                     } else {
-                                                        val snappedEnd = computeSnappedTimestamp(cur.id, cur.timelineEndMs)
+                                                        val snappedEnd = computeSnappedTimestamp(cur.id, cur.timelineEndMs, cur.linkGroupId)
                                                         val diffEff = snappedEnd - cur.timelineEndMs
                                                         if (diffEff != 0L) {
                                                             val diffSrc = if (cur.isImage) diffEff else (diffEff * cur.speed).toLong()
@@ -961,7 +995,8 @@ fun KrypticEditorTimeline(
                                                 val (snappedStart, hitAnchor) = computeSnappedStart(
                                                     itemId = curClip.id,
                                                     rawStartMs = rawStart,
-                                                    durationMs = curClip.effectiveDurationMs
+                                                    durationMs = curClip.effectiveDurationMs,
+                                                    excludeLinkGroupId = curClip.linkGroupId
                                                 )
                                                 val intervals = latestProject.clips
                                                     .filter { it.trackId == targetId && it.id != curClip.id }
@@ -971,7 +1006,13 @@ fun KrypticEditorTimeline(
                                                     requestedStartMs = snappedStart,
                                                     itemDurationMs = curClip.effectiveDurationMs
                                                 )
-                                                val finalAnchor = if (validStart == snappedStart) hitAnchor else null
+                                                val finalAnchor = resolveSnapAnchorAfterClamp(
+                                                    validStart = validStart,
+                                                    durationMs = curClip.effectiveDurationMs,
+                                                    snappedStart = snappedStart,
+                                                    hitAnchor = hitAnchor,
+                                                    intervals = intervals
+                                                )
                                                 if (finalAnchor != null && finalAnchor != lastHapticSnapMs) {
                                                     lastHapticSnapMs = finalAnchor
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1087,16 +1128,14 @@ fun KrypticEditorTimeline(
                                             surfaceHigh = surfaceHigh,
                                             onSelect = {
                                                 selectedGap = null
-                                                onTapTimelineItem(EditorTrackType.AUDIO, audioClip.id)
+                                                val allowMulti = contextMenuTargetKey != null
+                                                onTapTimelineItem(EditorTrackType.AUDIO, audioClip.id, allowMulti)
                                             },
                                             onEnsureSelectedForMenu = {
                                                 selectedGap = null
                                                 onEnsureItemSelectedForMenu(EditorTrackType.AUDIO, audioClip.id)
+                                                contextMenuTargetKey = itemKey
                                             },
-                                            onGroupSelected = onGroupSelected,
-                                            onUngroup = { onUngroupItem(itemKey) },
-                                            onDeleteSelected = onDeleteSelected,
-                                            onDeleteGroup = { gid -> onDeleteGroup(gid) },
                                             onUnlink = { onUnlinkAudio(audioClip.id) },
                                             onSetFades = { fIn, fOut -> onSetAudioFades(audioClip.id, fIn, fOut) },
                                             onCommitFades = onCommitContinuousEdit,
@@ -1110,11 +1149,11 @@ fun KrypticEditorTimeline(
                                                 val cur = latestProject.audioTracks.firstOrNull { it.id == audioClip.id }
                                                 if (cur != null && latestSnapEnabled) {
                                                     if (isLeft) {
-                                                        val snappedStart = computeSnappedTimestamp(cur.id, cur.startOffsetMs)
+                                                        val snappedStart = computeSnappedTimestamp(cur.id, cur.startOffsetMs, cur.linkGroupId)
                                                         val diff = snappedStart - cur.startOffsetMs
                                                         if (diff != 0L) onTrimAudioClipByDelta(cur.id, true, diff)
                                                     } else {
-                                                        val snappedEnd = computeSnappedTimestamp(cur.id, cur.timelineEndMs)
+                                                        val snappedEnd = computeSnappedTimestamp(cur.id, cur.timelineEndMs, cur.linkGroupId)
                                                         val diff = snappedEnd - cur.timelineEndMs
                                                         if (diff != 0L) onTrimAudioClipByDelta(cur.id, false, diff)
                                                     }
@@ -1128,7 +1167,8 @@ fun KrypticEditorTimeline(
                                                 val (snappedStart, hitAnchor) = computeSnappedStart(
                                                     itemId = cur.id,
                                                     rawStartMs = rawStart,
-                                                    durationMs = cur.trimmedDurationMs
+                                                    durationMs = cur.trimmedDurationMs,
+                                                    excludeLinkGroupId = cur.linkGroupId
                                                 )
                                                 val intervals = latestProject.audioTracks
                                                     .filter { it.trackId == targetId && it.id != cur.id }
@@ -1138,7 +1178,13 @@ fun KrypticEditorTimeline(
                                                     requestedStartMs = snappedStart,
                                                     itemDurationMs = cur.trimmedDurationMs
                                                 )
-                                                val finalAnchor = if (validStart == snappedStart) hitAnchor else null
+                                                val finalAnchor = resolveSnapAnchorAfterClamp(
+                                                    validStart = validStart,
+                                                    durationMs = cur.trimmedDurationMs,
+                                                    snappedStart = snappedStart,
+                                                    hitAnchor = hitAnchor,
+                                                    intervals = intervals
+                                                )
                                                 if (finalAnchor != null && finalAnchor != lastHapticSnapMs) {
                                                     lastHapticSnapMs = finalAnchor
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1233,16 +1279,14 @@ fun KrypticEditorTimeline(
                                             surfaceHigh = surfaceHigh,
                                             onSelect = {
                                                 selectedGap = null
-                                                onTapTimelineItem(EditorTrackType.TEXT, ov.id)
+                                                val allowMulti = contextMenuTargetKey != null
+                                                onTapTimelineItem(EditorTrackType.TEXT, ov.id, allowMulti)
                                             },
                                             onEnsureSelectedForMenu = {
                                                 selectedGap = null
                                                 onEnsureItemSelectedForMenu(EditorTrackType.TEXT, ov.id)
+                                                contextMenuTargetKey = itemKey
                                             },
-                                            onGroupSelected = onGroupSelected,
-                                            onUngroup = { onUngroupItem(itemKey) },
-                                            onDeleteSelected = onDeleteSelected,
-                                            onDeleteGroup = { gid -> onDeleteGroup(gid) },
                                             onLeftTrim = { deltaMs ->
                                                 onTrimTextByDelta(ov.id, true, deltaMs)
                                             },
@@ -1281,7 +1325,13 @@ fun KrypticEditorTimeline(
                                                     requestedStartMs = snappedStart,
                                                     itemDurationMs = cur.durationMs
                                                 )
-                                                val finalAnchor = if (validStart == snappedStart) hitAnchor else null
+                                                val finalAnchor = resolveSnapAnchorAfterClamp(
+                                                    validStart = validStart,
+                                                    durationMs = cur.durationMs,
+                                                    snappedStart = snappedStart,
+                                                    hitAnchor = hitAnchor,
+                                                    intervals = intervals
+                                                )
                                                 if (finalAnchor != null && finalAnchor != lastHapticSnapMs) {
                                                     lastHapticSnapMs = finalAnchor
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1477,6 +1527,84 @@ fun KrypticEditorTimeline(
                 }
             }
         }
+
+        // Non-modal contextual action pill bar opened by long-press.
+        // Because it does not use a modal Popup, tapping other clips immediately adds them to multi-selection
+        // and closes this bar automatically once 2+ clips are selected.
+        val menuKey = contextMenuTargetKey
+        if (menuKey != null && !isMultiSelect) {
+            TimelineNonModalContextBar(
+                project = project,
+                targetKey = menuKey,
+                primary = primary,
+                secondary = secondary,
+                tertiary = tertiary,
+                onDismiss = { contextMenuTargetKey = null },
+                onSplitAtPlayhead = {
+                    contextMenuTargetKey = null
+                    onSplitAtPlayhead()
+                },
+                onDuplicateClip = { id ->
+                    contextMenuTargetKey = null
+                    onDuplicateClip(id)
+                },
+                onUnlinkClip = { id ->
+                    contextMenuTargetKey = null
+                    onUnlinkClip(id)
+                },
+                onToggleClipMute = { id ->
+                    contextMenuTargetKey = null
+                    onToggleClipMute(id)
+                },
+                onResetClipTrim = { id ->
+                    contextMenuTargetKey = null
+                    onResetClipTrim(id)
+                },
+                onDeleteClip = { id ->
+                    contextMenuTargetKey = null
+                    onDeleteClip(id)
+                },
+                onDuplicateAudio = { id ->
+                    contextMenuTargetKey = null
+                    onDuplicateAudioClip(id)
+                },
+                onUnlinkAudio = { id ->
+                    contextMenuTargetKey = null
+                    onUnlinkAudio(id)
+                },
+                onToggleAudioMute = { id ->
+                    contextMenuTargetKey = null
+                    onToggleAudioTrackMute(id)
+                },
+                onResetAudioTrim = { id ->
+                    contextMenuTargetKey = null
+                    onResetAudioClipTrim(id)
+                },
+                onDeleteAudio = { id ->
+                    contextMenuTargetKey = null
+                    onDeleteAudioTrack(id)
+                },
+                onEditText = { ov ->
+                    contextMenuTargetKey = null
+                    timelineEditTextTarget = ov
+                },
+                onDuplicateText = { id ->
+                    contextMenuTargetKey = null
+                    onDuplicateText(id)
+                },
+                onToggleTextPill = { ov ->
+                    contextMenuTargetKey = null
+                    onUpdateText(ov.id, true) { it.copy(hasBackgroundPill = !it.hasBackgroundPill) }
+                },
+                onDeleteText = { id ->
+                    contextMenuTargetKey = null
+                    onDeleteText(id)
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
         }
     }
 
@@ -1659,10 +1787,6 @@ private fun TimelineVideoClipItem(
     surfaceHigh: Color,
     onSelect: () -> Unit,
     onEnsureSelectedForMenu: () -> Unit,
-    onGroupSelected: () -> Unit,
-    onUngroup: () -> Unit,
-    onDeleteSelected: () -> Unit,
-    onDeleteGroup: (String) -> Unit,
     onUnlink: () -> Unit,
     onSetFades: (Long, Long) -> Unit,
     onCommitFades: () -> Unit,
@@ -1693,7 +1817,6 @@ private fun TimelineVideoClipItem(
 
     var leftDragAccum by remember(clip.id) { mutableFloatStateOf(0f) }
     var rightDragAccum by remember(clip.id) { mutableFloatStateOf(0f) }
-    var menuExpanded by remember { mutableStateOf(false) }
 
     val showSingleHandles = isSelected && !isMultiSelect && !isTrackLocked
     val handleHitWidth = if (widthDp >= 96.dp) 28.dp else if (widthDp >= 52.dp) 20.dp else 10.dp
@@ -1704,16 +1827,12 @@ private fun TimelineVideoClipItem(
         else -> 2.dp
     }
     val borderStrokeDp = when {
-        !isSelected -> if (clip.groupId != null && widthDp >= 16.dp) 1.5.dp else if (widthDp >= 16.dp) 1.dp else 0.5.dp
+        !isSelected -> if (widthDp >= 16.dp) 1.dp else 0.5.dp
         widthDp >= 36.dp -> 2.5.dp
         widthDp >= 16.dp -> 1.5.dp
         else -> 1.dp
     }
-    val borderColor = when {
-        isSelected -> primary
-        clip.groupId != null -> secondary.copy(alpha = 0.78f)
-        else -> Color.White.copy(alpha = 0.1f)
-    }
+    val borderColor = if (isSelected) primary else Color.White.copy(alpha = 0.1f)
     val showFadeHandles = showSingleHandles && (widthDp >= 100.dp || (isFadesSheetOpen && widthDp >= 44.dp))
     val yieldTrimToFades = showSingleHandles && isFadesSheetOpen && widthDp >= 44.dp
 
@@ -1830,16 +1949,6 @@ private fun TimelineVideoClipItem(
                     )
                 }
             }
-            if (clip.groupId != null && widthDp >= 44.dp) {
-                Surface(color = Color.Black.copy(alpha = 0.78f), shape = RoundedCornerShape(4.dp)) {
-                    Text(
-                        text = "GRP",
-                        style = KrypticMonoStyle.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
-                        color = secondary,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
-            }
             if (clip.linkGroupId != null && widthDp >= 44.dp) {
                 Surface(color = Color.Black.copy(alpha = 0.72f), shape = RoundedCornerShape(4.dp)) {
                     Icon(
@@ -1894,7 +2003,6 @@ private fun TimelineVideoClipItem(
                     onEnsureSelectedForMenu = { latestOnEnsureMenu() },
                     onOpenMenu = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        menuExpanded = true
                     },
                     onDragStart = {},
                     onDragMove = { delta -> latestOnDragUpdate(delta) },
@@ -1902,138 +2010,6 @@ private fun TimelineVideoClipItem(
                     onDragCancel = { latestOnDragCancel() }
                 )
         )
-
-        DropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false }
-        ) {
-            if (isMultiSelect) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.GroupWork, contentDescription = null, tint = secondary) },
-                    text = { Text("Group selected ($selectedCount)") },
-                    onClick = {
-                        menuExpanded = false
-                        onGroupSelected()
-                    }
-                )
-                if (clip.groupId != null) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = secondary) },
-                        text = { Text("Ungroup") },
-                        onClick = {
-                            menuExpanded = false
-                            onUngroup()
-                        }
-                    )
-                }
-                HorizontalDivider()
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                    },
-                    text = { Text("Delete selected ($selectedCount)", color = MaterialTheme.colorScheme.error) },
-                    onClick = {
-                        menuExpanded = false
-                        onDeleteSelected()
-                    }
-                )
-            } else {
-            DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null) },
-                text = { Text("Split at playhead") },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onSplitAtPlayhead()
-                }
-            )
-            DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                text = { Text("Duplicate") },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onDuplicate()
-                }
-            )
-            if (clip.linkGroupId != null) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = tertiary) },
-                    text = { Text("Unlink audio") },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onUnlink()
-                    }
-                )
-            }
-            if (!clip.isImage && clip.hasAudio) {
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(
-                            if (clip.muted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                            contentDescription = null
-                        )
-                    },
-                    text = { Text(if (clip.muted) "Unmute clip audio" else "Mute clip audio") },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onToggleMute()
-                    }
-                )
-            }
-            val canResetTrim = if (clip.isImage) {
-                clip.effectiveDurationMs != 4_000L
-            } else {
-                clip.trimStartMs > 0L || clip.trimEndMs < clip.sourceDurationMs
-            }
-            if (canResetTrim) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
-                    text = { Text(if (clip.isImage) "Reset duration (4s)" else "Reset trim") },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onResetTrim()
-                    }
-                )
-            }
-            val grpId = clip.groupId
-            if (grpId != null) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = secondary) },
-                    text = { Text("Ungroup") },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onUngroup()
-                    }
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                    text = { Text("Delete group", color = MaterialTheme.colorScheme.error) },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onDeleteGroup(grpId)
-                    }
-                )
-            }
-            HorizontalDivider()
-            DropdownMenuItem(
-                leadingIcon = {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                },
-                text = { Text("Delete clip", color = MaterialTheme.colorScheme.error) },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onDelete()
-                }
-            )
-            }
-        }
 
         // Fade ramp curves + top-corner fade handles (top 30% zone, non-conflicting with trim bars)
         TimelineFadeOverlayAndHandles(
@@ -2156,10 +2132,6 @@ private fun TimelineAudioClipItem(
     surfaceHigh: Color,
     onSelect: () -> Unit,
     onEnsureSelectedForMenu: () -> Unit,
-    onGroupSelected: () -> Unit,
-    onUngroup: () -> Unit,
-    onDeleteSelected: () -> Unit,
-    onDeleteGroup: (String) -> Unit,
     onUnlink: () -> Unit,
     onSetFades: (Long, Long) -> Unit,
     onCommitFades: () -> Unit,
@@ -2189,7 +2161,6 @@ private fun TimelineAudioClipItem(
 
     var leftDragAccum by remember(audioClip.id) { mutableFloatStateOf(0f) }
     var rightDragAccum by remember(audioClip.id) { mutableFloatStateOf(0f) }
-    var menuExpanded by remember { mutableStateOf(false) }
 
     val showSingleHandles = isSelected && !isMultiSelect && !isTrackLocked
     val handleHitWidth = if (widthDp >= 88.dp) 26.dp else if (widthDp >= 48.dp) 18.dp else 10.dp
@@ -2200,16 +2171,12 @@ private fun TimelineAudioClipItem(
         else -> 2.dp
     }
     val borderStrokeDp = when {
-        !isSelected -> if (audioClip.groupId != null && widthDp >= 16.dp) 1.5.dp else if (widthDp >= 16.dp) 1.dp else 0.5.dp
+        !isSelected -> if (widthDp >= 16.dp) 1.dp else 0.5.dp
         widthDp >= 36.dp -> 2.5.dp
         widthDp >= 16.dp -> 1.5.dp
         else -> 1.dp
     }
-    val borderColor = when {
-        isSelected -> tertiary
-        audioClip.groupId != null -> secondary.copy(alpha = 0.8f)
-        else -> tertiary.copy(alpha = 0.45f)
-    }
+    val borderColor = if (isSelected) tertiary else tertiary.copy(alpha = 0.45f)
     val effectivelyMuted = audioClip.muted || isTrackMuted
     val showFadeHandles = showSingleHandles && (widthDp >= 100.dp || (isFadesSheetOpen && widthDp >= 44.dp))
     val yieldTrimToFades = showSingleHandles && isFadesSheetOpen && widthDp >= 44.dp
@@ -2336,7 +2303,6 @@ private fun TimelineAudioClipItem(
                     onEnsureSelectedForMenu = { latestOnEnsureMenu() },
                     onOpenMenu = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        menuExpanded = true
                     },
                     onDragStart = {},
                     onDragMove = { delta -> latestOnDragUpdate(delta) },
@@ -2367,14 +2333,6 @@ private fun TimelineAudioClipItem(
                     tint = if (effectivelyMuted) MaterialTheme.colorScheme.error else tertiary,
                     modifier = Modifier.size(10.dp)
                 )
-                if (audioClip.groupId != null) {
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(
-                        text = "GRP",
-                        style = KrypticMonoStyle.copy(fontSize = 7.5.sp, fontWeight = FontWeight.Bold),
-                        color = secondary
-                    )
-                }
                 if (audioClip.linkGroupId != null) {
                     Spacer(modifier = Modifier.width(2.dp))
                     Icon(
@@ -2392,122 +2350,6 @@ private fun TimelineAudioClipItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-        }
-
-        DropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false }
-        ) {
-            if (isMultiSelect) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.GroupWork, contentDescription = null, tint = secondary) },
-                    text = { Text("Group selected ($selectedCount)") },
-                    onClick = {
-                        menuExpanded = false
-                        onGroupSelected()
-                    }
-                )
-                if (audioClip.groupId != null) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = secondary) },
-                        text = { Text("Ungroup") },
-                        onClick = {
-                            menuExpanded = false
-                            onUngroup()
-                        }
-                    )
-                }
-                HorizontalDivider()
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                    },
-                    text = { Text("Delete selected ($selectedCount)", color = MaterialTheme.colorScheme.error) },
-                    onClick = {
-                        menuExpanded = false
-                        onDeleteSelected()
-                    }
-                )
-            } else {
-            DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                text = { Text("Duplicate") },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onDuplicate()
-                }
-            )
-            if (audioClip.linkGroupId != null) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = tertiary) },
-                    text = { Text("Unlink from video") },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onUnlink()
-                    }
-                )
-            }
-            DropdownMenuItem(
-                leadingIcon = {
-                    Icon(
-                        if (audioClip.muted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                        contentDescription = null
-                    )
-                },
-                text = { Text(if (audioClip.muted) "Unmute audio" else "Mute audio") },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onToggleMute()
-                }
-            )
-            if (audioClip.trimStartMs > 0L || audioClip.trimEndMs < audioClip.durationMs) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
-                    text = { Text("Reset trim") },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onResetTrim()
-                    }
-                )
-            }
-            val grpId = audioClip.groupId
-            if (grpId != null) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = secondary) },
-                    text = { Text("Ungroup") },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onUngroup()
-                    }
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                    text = { Text("Delete group", color = MaterialTheme.colorScheme.error) },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onDeleteGroup(grpId)
-                    }
-                )
-            }
-            HorizontalDivider()
-            DropdownMenuItem(
-                leadingIcon = {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                },
-                text = { Text("Delete audio", color = MaterialTheme.colorScheme.error) },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onDelete()
-                }
-            )
             }
         }
 
@@ -2622,10 +2464,6 @@ private fun TimelineTextClipItem(
     surfaceHigh: Color,
     onSelect: () -> Unit,
     onEnsureSelectedForMenu: () -> Unit,
-    onGroupSelected: () -> Unit,
-    onUngroup: () -> Unit,
-    onDeleteSelected: () -> Unit,
-    onDeleteGroup: (String) -> Unit,
     onLeftTrim: (deltaMs: Long) -> Unit,
     onRightTrim: (deltaMs: Long) -> Unit,
     onTrimCommit: (isLeft: Boolean) -> Unit,
@@ -2651,7 +2489,6 @@ private fun TimelineTextClipItem(
 
     var leftDragAccum by remember(overlay.id) { mutableFloatStateOf(0f) }
     var rightDragAccum by remember(overlay.id) { mutableFloatStateOf(0f) }
-    var menuExpanded by remember { mutableStateOf(false) }
 
     val showSingleHandles = isSelected && !isMultiSelect && !isTrackLocked
     val handleHitWidth = if (widthDp >= 78.dp) 22.dp else 14.dp
@@ -2663,15 +2500,11 @@ private fun TimelineTextClipItem(
         else -> 2.dp
     }
     val textBorderDp = when {
-        !isSelected -> if (overlay.groupId != null && widthDp >= 16.dp) 1.5.dp else if (widthDp >= 16.dp) 1.dp else 0.5.dp
+        !isSelected -> if (widthDp >= 16.dp) 1.dp else 0.5.dp
         widthDp >= 36.dp -> 2.dp
         else -> 1.dp
     }
-    val borderColor = when {
-        isSelected -> primary
-        overlay.groupId != null -> secondary.copy(alpha = 0.85f)
-        else -> secondary.copy(alpha = 0.4f)
-    }
+    val borderColor = if (isSelected) primary else secondary.copy(alpha = 0.4f)
 
     Box(
         modifier = Modifier
@@ -2700,7 +2533,6 @@ private fun TimelineTextClipItem(
                     onEnsureSelectedForMenu = { latestOnEnsureMenu() },
                     onOpenMenu = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        menuExpanded = true
                     },
                     onDragStart = {},
                     onDragMove = { delta -> latestOnDragUpdate(delta) },
@@ -2720,17 +2552,6 @@ private fun TimelineTextClipItem(
                 tint = if (isSelected) primary else secondary,
                 modifier = Modifier.size(12.dp)
             )
-            if (overlay.groupId != null && widthDp >= 44.dp) {
-                Spacer(modifier = Modifier.width(3.dp))
-                Surface(color = Color.Black.copy(alpha = 0.65f), shape = RoundedCornerShape(4.dp)) {
-                    Text(
-                        text = "GRP",
-                        style = KrypticMonoStyle.copy(fontSize = 7.5.sp, fontWeight = FontWeight.Bold),
-                        color = secondary,
-                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
-                    )
-                }
-            }
             Spacer(modifier = Modifier.width(3.dp))
             Text(
                 text = overlay.text,
@@ -2739,104 +2560,6 @@ private fun TimelineTextClipItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-
-        DropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false }
-        ) {
-            if (isMultiSelect) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.GroupWork, contentDescription = null, tint = secondary) },
-                    text = { Text("Group selected ($selectedCount)") },
-                    onClick = {
-                        menuExpanded = false
-                        onGroupSelected()
-                    }
-                )
-                if (overlay.groupId != null) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = secondary) },
-                        text = { Text("Ungroup") },
-                        onClick = {
-                            menuExpanded = false
-                            onUngroup()
-                        }
-                    )
-                }
-                HorizontalDivider()
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                    },
-                    text = { Text("Delete selected ($selectedCount)", color = MaterialTheme.colorScheme.error) },
-                    onClick = {
-                        menuExpanded = false
-                        onDeleteSelected()
-                    }
-                )
-            } else {
-            DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                text = { Text("Edit text") },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onEditText()
-                }
-            )
-            DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                text = { Text("Duplicate") },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onDuplicate()
-                }
-            )
-            DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Rounded.Title, contentDescription = null) },
-                text = { Text(if (overlay.hasBackgroundPill) "Hide background pill" else "Show background pill") },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onTogglePill()
-                }
-            )
-            val grpId = overlay.groupId
-            if (grpId != null) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = secondary) },
-                    text = { Text("Ungroup") },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onUngroup()
-                    }
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                    text = { Text("Delete group", color = MaterialTheme.colorScheme.error) },
-                    enabled = !isTrackLocked,
-                    onClick = {
-                        menuExpanded = false
-                        onDeleteGroup(grpId)
-                    }
-                )
-            }
-            HorizontalDivider()
-            DropdownMenuItem(
-                leadingIcon = {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                },
-                text = { Text("Delete text", color = MaterialTheme.colorScheme.error) },
-                enabled = !isTrackLocked,
-                onClick = {
-                    menuExpanded = false
-                    onDelete()
-                }
-            )
-            }
         }
 
         if (showSingleHandles && widthDp >= 38.dp) {

@@ -1744,10 +1744,7 @@ private fun KrypticApp(
                     onChooseExportFolder = { editorPickMode = EditorExplorerPickMode.EXPORT_FOLDER },
                     onTapTimelineItem = editorViewModel::tapTimelineItem,
                     onEnsureItemSelectedForMenu = editorViewModel::ensureItemSelectedForMenu,
-                    onGroupSelected = editorViewModel::groupSelectedTimelineItems,
-                    onUngroupItems = editorViewModel::ungroupTimelineItems,
-                    onDeleteSelected = editorViewModel::deleteSelectedTimelineItems,
-                    onDeleteGroup = editorViewModel::deleteTimelineGroup
+                    onDeleteSelected = editorViewModel::deleteSelectedTimelineItems
                 )
             }
 

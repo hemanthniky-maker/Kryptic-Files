@@ -159,7 +159,6 @@ data class EditorClip(
     val fadeOutMs: Long = 0L,
     val colorGrade: EditorColorGrade = EditorColorGrade(),
     val linkGroupId: String? = null,
-    val groupId: String? = null,
     val hasDetachedAudio: Boolean = false,
     val isReversed: Boolean = false,
     val reversedCachePath: String? = null,
@@ -223,8 +222,7 @@ data class EditorTextOverlay(
     val pillCornerRadiusFactor: Float = 0.36f,
     val pillPaddingHFactor: Float = 0.55f,
     val pillPaddingVFactor: Float = 0.28f,
-    val isSubtitle: Boolean = false,
-    val groupId: String? = null
+    val isSubtitle: Boolean = false
 ) {
     val durationMs: Long
         get() = (endMs - startMs).coerceAtLeast(250L)
@@ -267,7 +265,6 @@ data class EditorAudioTrack(
     val fadeInMs: Long = 0L,
     val fadeOutMs: Long = 0L,
     val linkGroupId: String? = null,
-    val groupId: String? = null,
     val speed: Float = 1f,
     val isReversed: Boolean = false,
     val reversedCachePath: String? = null
@@ -381,22 +378,42 @@ data class EditorProject(
     }
 
     /**
-     * Collects snap anchor timestamps across all clips, audio clips, and text overlays (excluding [excludeId]).
+     * Collects snap anchor timestamps across all clips, audio clips, and text overlays
+     * excluding [excludeId], [excludeIds], and any items sharing [excludeLinkGroupId]
+     * so clips never fight to snap against themselves or their own linked A/V peer.
      */
-    fun snapTargets(excludeId: String? = null, playheadMs: Long? = null): List<Long> {
+    fun snapTargets(
+        excludeId: String? = null,
+        playheadMs: Long? = null,
+        excludeIds: Set<String> = emptySet(),
+        excludeLinkGroupId: String? = null
+    ): List<Long> {
         val targets = mutableSetOf(0L)
         if (playheadMs != null) targets += playheadMs.coerceAtLeast(0L)
-        clips.filter { it.id != excludeId }.forEach { c ->
-            targets += c.timelineStartMs
-            targets += c.timelineEndMs
+        clips.forEach { c ->
+            val skip = c.id == excludeId ||
+                c.id in excludeIds ||
+                (excludeLinkGroupId != null && c.linkGroupId == excludeLinkGroupId)
+            if (!skip) {
+                targets += c.timelineStartMs
+                targets += c.timelineEndMs
+            }
         }
-        audioTracks.filter { it.id != excludeId }.forEach { a ->
-            targets += a.startOffsetMs
-            targets += a.timelineEndMs
+        audioTracks.forEach { a ->
+            val skip = a.id == excludeId ||
+                a.id in excludeIds ||
+                (excludeLinkGroupId != null && a.linkGroupId == excludeLinkGroupId)
+            if (!skip) {
+                targets += a.startOffsetMs
+                targets += a.timelineEndMs
+            }
         }
-        textOverlays.filter { it.id != excludeId }.forEach { t ->
-            targets += t.startMs
-            targets += t.endMs
+        textOverlays.forEach { t ->
+            val skip = t.id == excludeId || t.id in excludeIds
+            if (!skip) {
+                targets += t.startMs
+                targets += t.endMs
+            }
         }
         return targets.sorted()
     }

@@ -24,8 +24,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -66,8 +76,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import com.example.model.EditorProject
+import com.example.model.EditorTextOverlay
 import com.example.model.EditorTransitionType
 import com.example.ui.theme.KrypticMonoStyle
+import androidx.compose.ui.graphics.vector.ImageVector
 import java.util.Locale
 import kotlin.math.roundToLong
 
@@ -541,6 +554,220 @@ fun TimelineFadeOverlayAndHandles(
                             .background(Color.White)
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Non-modal floating contextual action bar opened when long-pressing a timeline clip, audio, or text.
+ * Does NOT use a modal Popup so tapping any other clip immediately adds it to multi-selection
+ * (and automatically closes this bar once 2+ items are selected).
+ */
+@Composable
+fun TimelineNonModalContextBar(
+    project: EditorProject,
+    targetKey: String,
+    primary: Color,
+    secondary: Color,
+    tertiary: Color,
+    onDismiss: () -> Unit,
+    onSplitAtPlayhead: () -> Unit,
+    onDuplicateClip: (String) -> Unit,
+    onUnlinkClip: (String) -> Unit,
+    onToggleClipMute: (String) -> Unit,
+    onResetClipTrim: (String) -> Unit,
+    onDeleteClip: (String) -> Unit,
+    onDuplicateAudio: (String) -> Unit,
+    onUnlinkAudio: (String) -> Unit,
+    onToggleAudioMute: (String) -> Unit,
+    onResetAudioTrim: (String) -> Unit,
+    onDeleteAudio: (String) -> Unit,
+    onEditText: (EditorTextOverlay) -> Unit,
+    onDuplicateText: (String) -> Unit,
+    onToggleTextPill: (EditorTextOverlay) -> Unit,
+    onDeleteText: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val typePrefix = targetKey.substringBefore(':', "")
+    val itemId = targetKey.substringAfter(':', "")
+    val accent = when (typePrefix) {
+        "audio" -> tertiary
+        "text" -> secondary
+        else -> primary
+    }
+
+    val videoClip = if (typePrefix == "video") project.clips.firstOrNull { it.id == itemId } else null
+    val audioClip = if (typePrefix == "audio") project.audioTracks.firstOrNull { it.id == itemId } else null
+    val textOv = if (typePrefix == "text") project.textOverlays.firstOrNull { it.id == itemId } else null
+    if (videoClip == null && audioClip == null && textOv == null) return
+
+    val locked = when {
+        videoClip != null -> project.isTrackLocked(videoClip.trackId)
+        audioClip != null -> project.isTrackLocked(audioClip.trackId)
+        textOv != null -> project.isTrackLocked(textOv.trackId)
+        else -> false
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 8.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .testTag("timeline_context_action_bar")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Tap other clips to multi-select",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                    color = accent,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(width = 48.dp, height = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onDismiss)
+                        .testTag("timeline_context_close"),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close menu",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(16.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when {
+                    videoClip != null -> {
+                        ContextBarPill("Split", Icons.Rounded.ContentCut, enabled = !locked, onClick = onSplitAtPlayhead)
+                        ContextBarPill("Duplicate", Icons.Rounded.ContentCopy, enabled = !locked) { onDuplicateClip(videoClip.id) }
+                        if (videoClip.linkGroupId != null) {
+                            ContextBarPill("Unlink", Icons.Rounded.LinkOff, tint = tertiary, enabled = !locked) { onUnlinkClip(videoClip.id) }
+                        }
+                        if (!videoClip.isImage && videoClip.hasAudio) {
+                            ContextBarPill(
+                                label = if (videoClip.muted) "Unmute" else "Mute",
+                                icon = if (videoClip.muted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                                enabled = !locked
+                            ) { onToggleClipMute(videoClip.id) }
+                        }
+                        val canReset = if (videoClip.isImage) videoClip.effectiveDurationMs != 4_000L
+                        else videoClip.trimStartMs > 0L || videoClip.trimEndMs < videoClip.sourceDurationMs
+                        if (canReset) {
+                            ContextBarPill(
+                                label = if (videoClip.isImage) "Reset 4s" else "Reset trim",
+                                icon = Icons.Rounded.Refresh,
+                                enabled = !locked
+                            ) { onResetClipTrim(videoClip.id) }
+                        }
+                        ContextBarPill(
+                            label = "Delete",
+                            icon = Icons.Rounded.DeleteOutline,
+                            tint = MaterialTheme.colorScheme.error,
+                            enabled = !locked
+                        ) { onDeleteClip(videoClip.id) }
+                    }
+                    audioClip != null -> {
+                        ContextBarPill("Split", Icons.Rounded.ContentCut, enabled = !locked, onClick = onSplitAtPlayhead)
+                        ContextBarPill("Duplicate", Icons.Rounded.ContentCopy, enabled = !locked) { onDuplicateAudio(audioClip.id) }
+                        if (audioClip.linkGroupId != null) {
+                            ContextBarPill("Unlink", Icons.Rounded.LinkOff, tint = tertiary, enabled = !locked) { onUnlinkAudio(audioClip.id) }
+                        }
+                        ContextBarPill(
+                            label = if (audioClip.muted) "Unmute" else "Mute",
+                            icon = if (audioClip.muted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            enabled = !locked
+                        ) { onToggleAudioMute(audioClip.id) }
+                        if (audioClip.trimStartMs > 0L || audioClip.trimEndMs < audioClip.durationMs) {
+                            ContextBarPill("Reset trim", Icons.Rounded.Refresh, enabled = !locked) { onResetAudioTrim(audioClip.id) }
+                        }
+                        ContextBarPill(
+                            label = "Delete",
+                            icon = Icons.Rounded.DeleteOutline,
+                            tint = MaterialTheme.colorScheme.error,
+                            enabled = !locked
+                        ) { onDeleteAudio(audioClip.id) }
+                    }
+                    textOv != null -> {
+                        ContextBarPill("Split", Icons.Rounded.ContentCut, enabled = !locked, onClick = onSplitAtPlayhead)
+                        ContextBarPill("Edit", Icons.Rounded.Edit, enabled = !locked) { onEditText(textOv) }
+                        ContextBarPill("Duplicate", Icons.Rounded.ContentCopy, enabled = !locked) { onDuplicateText(textOv.id) }
+                        ContextBarPill(
+                            label = if (textOv.hasBackgroundPill) "Hide pill" else "Show pill",
+                            icon = Icons.Rounded.Title,
+                            enabled = !locked
+                        ) { onToggleTextPill(textOv) }
+                        ContextBarPill(
+                            label = "Delete",
+                            icon = Icons.Rounded.DeleteOutline,
+                            tint = MaterialTheme.colorScheme.error,
+                            enabled = !locked
+                        ) { onDeleteText(textOv.id) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextBarPill(
+    label: String,
+    icon: ImageVector,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val alpha = if (enabled) 1f else 0.38f
+    Box(
+        modifier = Modifier
+            .height(48.dp)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.82f),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint.copy(alpha = alpha),
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                    color = tint.copy(alpha = alpha),
+                    maxLines = 1
+                )
             }
         }
     }
