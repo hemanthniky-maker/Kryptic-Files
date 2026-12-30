@@ -70,13 +70,13 @@ jobs:
             gradle :app:assembleDebug --no-daemon --stacktrace
           fi
           mkdir -p dist
-          cp app/build/outputs/apk/debug/*.apk dist/KrypticDysmantle-debug.apk
+          cp app/build/outputs/apk/debug/*.apk dist/KrypticFiles-debug.apk
 
       - name: Upload Debug APK artifact (unzipped)
         uses: actions/upload-artifact@v7
         with:
-          name: KrypticDysmantle-debug.apk
-          path: dist/KrypticDysmantle-debug.apk
+          name: KrypticFiles-debug.apk
+          path: dist/KrypticFiles-debug.apk
           archive: false
           if-no-files-found: error
 
@@ -99,14 +99,14 @@ jobs:
           fi
           rm -f "$KEYSTORE_PATH"
           mkdir -p dist
-          cp app/build/outputs/apk/release/*.apk dist/KrypticDysmantle-release.apk
+          cp app/build/outputs/apk/release/*.apk dist/KrypticFiles-release.apk
 
       - name: Upload Release APK artifact (unzipped)
-        if: hashFiles('dist/KrypticDysmantle-release.apk') != ''
+        if: hashFiles('dist/KrypticFiles-release.apk') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: KrypticDysmantle-release.apk
-          path: dist/KrypticDysmantle-release.apk
+          name: KrypticFiles-release.apk
+          path: dist/KrypticFiles-release.apk
           archive: false
 
       - name: Publish rolling APK to GitHub Releases
