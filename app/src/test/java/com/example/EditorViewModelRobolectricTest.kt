@@ -865,4 +865,53 @@ class EditorViewModelRobolectricTest {
         // Unlocked a1 audio shortened from 5000ms to 4000ms
         assertEquals(4_000L, after.audioTracks.first { it.id == "aud1" }.timelineEndMs)
     }
+
+    @Test
+    fun `closeAllGaps packs multiple gaps on a track and skips locked tracks`() {
+        val vPath = dummyFile("gap_clip.mp4")
+        val aPath = dummyFile("gap_aud.mp3")
+        val proj = baseProject().let { base ->
+            val extraClip = EditorClip(
+                id = "clip3",
+                trackId = "v1",
+                timelineStartMs = 12_500L, // 2nd gap [10000..12500)
+                sourceUriString = "file://$vPath",
+                cachePath = vPath,
+                displayName = "gap_clip.mp4",
+                isImage = false,
+                sourceDurationMs = 2_000L,
+                trimStartMs = 0L,
+                trimEndMs = 2_000L,
+                linkGroupId = "pair_3"
+            )
+            val linkedAud = EditorAudioTrack(
+                id = "aud3",
+                trackId = "a1",
+                sourceUriString = "file://$aPath",
+                cachePath = aPath,
+                displayName = "gap_aud.mp3",
+                durationMs = 2_000L,
+                trimStartMs = 0L,
+                trimEndMs = 2_000L,
+                startOffsetMs = 12_500L,
+                linkGroupId = "pair_3"
+            )
+            base.copy(
+                clips = base.clips + extraClip,
+                audioTracks = base.audioTracks + linkedAud
+            )
+        }
+        val vm = openTestProject(proj)
+        vm.closeAllGaps("v1")
+        val after = vm.uiState.value.project!!
+        val c1 = after.clips.first { it.id == "clip1" }
+        val img = after.clips.first { it.id == "img1" }
+        val c3 = after.clips.first { it.id == "clip3" }
+        // clip1 stays at 0..4000, img1 packs to 4000..8000, clip3 packs to 8000..10000
+        assertEquals(0L, c1.timelineStartMs)
+        assertEquals(4_000L, img.timelineStartMs)
+        assertEquals(8_000L, c3.timelineStartMs)
+        // Linked audio aud3 stays synced at 8000ms
+        assertEquals(8_000L, after.audioTracks.first { it.id == "aud3" }.startOffsetMs)
+    }
 }

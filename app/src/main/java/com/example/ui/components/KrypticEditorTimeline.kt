@@ -269,6 +269,7 @@ fun KrypticEditorTimeline(
     onSetClipFades: (clipId: String, fadeInMs: Long, fadeOutMs: Long) -> Unit = { _, _, _ -> },
     onSetAudioFades: (audioId: String, fadeInMs: Long, fadeOutMs: Long) -> Unit = { _, _, _ -> },
     onCloseGap: (trackId: String, gapStartMs: Long, gapEndMs: Long, rippleAllTracks: Boolean) -> Unit = { _, _, _, _ -> },
+    onCloseAllGaps: (trackId: String) -> Unit = {},
     onSetClipTransition: (clipId: String, type: EditorTransitionType, durationMs: Long, applyToAll: Boolean) -> Unit = { _, _, _, _ -> },
     selectedTimelineKeys: Set<String> = emptySet(),
     onTapTimelineItem: (EditorTrackType, String, Boolean) -> Unit = { _, _, _ -> },
@@ -942,6 +943,8 @@ fun KrypticEditorTimeline(
                                             isTrackMuted = track.muted,
                                             isDraggingSource = isBeingDragged,
                                             isReversing = clip.id in reversingClipIds,
+                                            menuExpanded = contextMenuTargetKey == itemKey && !isMultiSelect,
+                                            onDismissMenu = { if (contextMenuTargetKey == itemKey) contextMenuTargetKey = null },
                                             frames = filmstrips[clip.id].orEmpty(),
                                             peaks = waveforms[clip.id].orEmpty(),
                                             primary = primary,
@@ -1069,7 +1072,8 @@ fun KrypticEditorTimeline(
                                                 onDismissGap = { if (selectedGap == gapKey) selectedGap = null },
                                                 onCloseGap = { rippleAll ->
                                                     onCloseGap(track.id, prev.timelineEndMs, next.timelineStartMs, rippleAll)
-                                                }
+                                                },
+                                                onCloseAllGaps = { onCloseAllGaps(track.id) }
                                             )
                                         } else if (abs(gapMs) <= 10L && dpPerSec >= 18f) {
                                             val prevWidthDp = (prev.effectiveDurationMs / 1000f) * dpPerSec
@@ -1121,6 +1125,8 @@ fun KrypticEditorTimeline(
                                             isTrackLocked = track.locked,
                                             isTrackMuted = track.muted,
                                             isDraggingSource = isBeingDragged,
+                                            menuExpanded = contextMenuTargetKey == itemKey && !isMultiSelect,
+                                            onDismissMenu = { if (contextMenuTargetKey == itemKey) contextMenuTargetKey = null },
                                             peaks = waveforms[audioClip.id].orEmpty(),
                                             primary = primary,
                                             secondary = secondary,
@@ -1240,7 +1246,8 @@ fun KrypticEditorTimeline(
                                                 onDismissGap = { if (selectedGap == gapKey) selectedGap = null },
                                                 onCloseGap = { rippleAll ->
                                                     onCloseGap(track.id, prev.timelineEndMs, next.startOffsetMs, rippleAll)
-                                                }
+                                                },
+                                                onCloseAllGaps = { onCloseAllGaps(track.id) }
                                             )
                                         }
                                     }
@@ -1274,6 +1281,8 @@ fun KrypticEditorTimeline(
                                             selectedCount = selectedTimelineKeys.size,
                                             isTrackLocked = track.locked,
                                             isDraggingSource = isBeingDragged,
+                                            menuExpanded = contextMenuTargetKey == itemKey && !isMultiSelect,
+                                            onDismissMenu = { if (contextMenuTargetKey == itemKey) contextMenuTargetKey = null },
                                             primary = primary,
                                             secondary = secondary,
                                             surfaceHigh = surfaceHigh,
@@ -1391,7 +1400,8 @@ fun KrypticEditorTimeline(
                                                 onDismissGap = { if (selectedGap == gapKey) selectedGap = null },
                                                 onCloseGap = { rippleAll ->
                                                     onCloseGap(track.id, prev.endMs, next.startMs, rippleAll)
-                                                }
+                                                },
+                                                onCloseAllGaps = { onCloseAllGaps(track.id) }
                                             )
                                         }
                                     }
@@ -1528,83 +1538,6 @@ fun KrypticEditorTimeline(
             }
         }
 
-        // Non-modal contextual action pill bar opened by long-press.
-        // Because it does not use a modal Popup, tapping other clips immediately adds them to multi-selection
-        // and closes this bar automatically once 2+ clips are selected.
-        val menuKey = contextMenuTargetKey
-        if (menuKey != null && !isMultiSelect) {
-            TimelineNonModalContextBar(
-                project = project,
-                targetKey = menuKey,
-                primary = primary,
-                secondary = secondary,
-                tertiary = tertiary,
-                onDismiss = { contextMenuTargetKey = null },
-                onSplitAtPlayhead = {
-                    contextMenuTargetKey = null
-                    onSplitAtPlayhead()
-                },
-                onDuplicateClip = { id ->
-                    contextMenuTargetKey = null
-                    onDuplicateClip(id)
-                },
-                onUnlinkClip = { id ->
-                    contextMenuTargetKey = null
-                    onUnlinkClip(id)
-                },
-                onToggleClipMute = { id ->
-                    contextMenuTargetKey = null
-                    onToggleClipMute(id)
-                },
-                onResetClipTrim = { id ->
-                    contextMenuTargetKey = null
-                    onResetClipTrim(id)
-                },
-                onDeleteClip = { id ->
-                    contextMenuTargetKey = null
-                    onDeleteClip(id)
-                },
-                onDuplicateAudio = { id ->
-                    contextMenuTargetKey = null
-                    onDuplicateAudioClip(id)
-                },
-                onUnlinkAudio = { id ->
-                    contextMenuTargetKey = null
-                    onUnlinkAudio(id)
-                },
-                onToggleAudioMute = { id ->
-                    contextMenuTargetKey = null
-                    onToggleAudioTrackMute(id)
-                },
-                onResetAudioTrim = { id ->
-                    contextMenuTargetKey = null
-                    onResetAudioClipTrim(id)
-                },
-                onDeleteAudio = { id ->
-                    contextMenuTargetKey = null
-                    onDeleteAudioTrack(id)
-                },
-                onEditText = { ov ->
-                    contextMenuTargetKey = null
-                    timelineEditTextTarget = ov
-                },
-                onDuplicateText = { id ->
-                    contextMenuTargetKey = null
-                    onDuplicateText(id)
-                },
-                onToggleTextPill = { ov ->
-                    contextMenuTargetKey = null
-                    onUpdateText(ov.id, true) { it.copy(hasBackgroundPill = !it.hasBackgroundPill) }
-                },
-                onDeleteText = { id ->
-                    contextMenuTargetKey = null
-                    onDeleteText(id)
-                },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-        }
         }
     }
 
@@ -1779,6 +1712,8 @@ private fun TimelineVideoClipItem(
     isTrackMuted: Boolean,
     isDraggingSource: Boolean,
     isReversing: Boolean,
+    menuExpanded: Boolean,
+    onDismissMenu: () -> Unit,
     frames: List<Bitmap>,
     peaks: List<Float>,
     primary: Color,
@@ -2108,6 +2043,61 @@ private fun TimelineVideoClipItem(
                     }
             )
         }
+
+        TimelineVerticalContextPopup(
+            expanded = menuExpanded,
+            onDismiss = onDismissMenu
+        ) {
+            TimelineContextMenuRow("Split at playhead", Icons.Rounded.ContentCut, enabled = !isTrackLocked) {
+                onDismissMenu()
+                onSplitAtPlayhead()
+            }
+            TimelineContextMenuRow("Duplicate", Icons.Rounded.ContentCopy, enabled = !isTrackLocked) {
+                onDismissMenu()
+                onDuplicate()
+            }
+            if (clip.linkGroupId != null) {
+                TimelineContextMenuRow("Unlink audio", Icons.Rounded.LinkOff, tint = tertiary, enabled = !isTrackLocked) {
+                    onDismissMenu()
+                    onUnlink()
+                }
+            }
+            if (!clip.isImage && clip.hasAudio) {
+                TimelineContextMenuRow(
+                    label = if (clip.muted) "Unmute audio" else "Mute audio",
+                    icon = if (clip.muted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                    enabled = !isTrackLocked
+                ) {
+                    onDismissMenu()
+                    onToggleMute()
+                }
+            }
+            val canReset = if (clip.isImage) clip.effectiveDurationMs != 4_000L
+            else clip.trimStartMs > 0L || clip.trimEndMs < clip.sourceDurationMs
+            if (canReset) {
+                TimelineContextMenuRow(
+                    label = if (clip.isImage) "Reset 4s" else "Reset trim",
+                    icon = Icons.Rounded.Refresh,
+                    enabled = !isTrackLocked
+                ) {
+                    onDismissMenu()
+                    onResetTrim()
+                }
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+            TimelineContextMenuRow(
+                label = "Delete",
+                icon = Icons.Rounded.DeleteOutline,
+                tint = MaterialTheme.colorScheme.error,
+                enabled = !isTrackLocked
+            ) {
+                onDismissMenu()
+                onDelete()
+            }
+        }
     }
 }
 
@@ -2125,6 +2115,8 @@ private fun TimelineAudioClipItem(
     isTrackLocked: Boolean,
     isTrackMuted: Boolean,
     isDraggingSource: Boolean,
+    menuExpanded: Boolean,
+    onDismissMenu: () -> Unit,
     peaks: List<Float>,
     primary: Color,
     secondary: Color,
@@ -2444,6 +2436,49 @@ private fun TimelineAudioClipItem(
                     }
             )
         }
+
+        TimelineVerticalContextPopup(
+            expanded = menuExpanded,
+            onDismiss = onDismissMenu
+        ) {
+            TimelineContextMenuRow("Duplicate", Icons.Rounded.ContentCopy, enabled = !isTrackLocked) {
+                onDismissMenu()
+                onDuplicate()
+            }
+            if (audioClip.linkGroupId != null) {
+                TimelineContextMenuRow("Unlink video", Icons.Rounded.LinkOff, tint = tertiary, enabled = !isTrackLocked) {
+                    onDismissMenu()
+                    onUnlink()
+                }
+            }
+            TimelineContextMenuRow(
+                label = if (audioClip.muted) "Unmute" else "Mute",
+                icon = if (audioClip.muted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                enabled = !isTrackLocked
+            ) {
+                onDismissMenu()
+                onToggleMute()
+            }
+            if (audioClip.trimStartMs > 0L || audioClip.trimEndMs < audioClip.durationMs) {
+                TimelineContextMenuRow("Reset trim", Icons.Rounded.Refresh, enabled = !isTrackLocked) {
+                    onDismissMenu()
+                    onResetTrim()
+                }
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+            TimelineContextMenuRow(
+                label = "Delete",
+                icon = Icons.Rounded.DeleteOutline,
+                tint = MaterialTheme.colorScheme.error,
+                enabled = !isTrackLocked
+            ) {
+                onDismissMenu()
+                onDelete()
+            }
+        }
     }
 }
 
@@ -2459,6 +2494,8 @@ private fun TimelineTextClipItem(
     selectedCount: Int,
     isTrackLocked: Boolean,
     isDraggingSource: Boolean,
+    menuExpanded: Boolean,
+    onDismissMenu: () -> Unit,
     primary: Color,
     secondary: Color,
     surfaceHigh: Color,
@@ -2631,6 +2668,41 @@ private fun TimelineTextClipItem(
                         )
                     }
             )
+        }
+
+        TimelineVerticalContextPopup(
+            expanded = menuExpanded,
+            onDismiss = onDismissMenu
+        ) {
+            TimelineContextMenuRow("Edit text", Icons.Rounded.Edit, enabled = !isTrackLocked) {
+                onDismissMenu()
+                onEditText()
+            }
+            TimelineContextMenuRow("Duplicate", Icons.Rounded.ContentCopy, enabled = !isTrackLocked) {
+                onDismissMenu()
+                onDuplicate()
+            }
+            TimelineContextMenuRow(
+                label = if (overlay.hasBackgroundPill) "Hide pill" else "Show pill",
+                icon = Icons.Rounded.Title,
+                enabled = !isTrackLocked
+            ) {
+                onDismissMenu()
+                onTogglePill()
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+            TimelineContextMenuRow(
+                label = "Delete",
+                icon = Icons.Rounded.DeleteOutline,
+                tint = MaterialTheme.colorScheme.error,
+                enabled = !isTrackLocked
+            ) {
+                onDismissMenu()
+                onDelete()
+            }
         }
     }
 }

@@ -54,11 +54,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -270,11 +274,9 @@ fun KrypticEditorViewport(
                         (clip.opacity.coerceIn(0.15f, 1f) * fadeMult * transAlpha).coerceIn(0f, 1f)
                     } else 0f
 
-                    // Render the outgoing adjacent clip's final frame underneath during a transition window
-                    // so CROSSFADE, SLIDE_LEFT/RIGHT, WIPE_LEFT, and ZOOM transition smoothly from A to B
-                    // without requiring an extra hardware ExoPlayer decoder.
-                    val outgoingClip = remember(project.clips, clip?.id, track.id, transType, transProgress) {
-                        if (clip != null && track.visible && transType != EditorTransitionType.NONE && transProgress < 0.999f) {
+                    // Remember outgoing adjacent clip WITHOUT transProgress so project.clips is not re-filtered every frame.
+                    val outgoingClip = remember(project.clips, clip?.id, track.id, transType) {
+                        if (clip != null && track.visible && transType != EditorTransitionType.NONE) {
                             project.clips
                                 .filter { it.trackId == track.id && it.id != clip.id && it.timelineEndMs <= clip.timelineStartMs + 120L }
                                 .maxByOrNull { it.timelineEndMs }
@@ -282,9 +284,19 @@ fun KrypticEditorViewport(
                         } else null
                     }
                     if (outgoingClip != null && transProgress < 0.999f) {
-                        val outBmp by produceState<Bitmap?>(initialValue = null, outgoingClip.id, outgoingClip.effectivePlaybackPath, outgoingClip.trimEndMs) {
-                            value = withContext(Dispatchers.IO) {
-                                loadTransitionTailFrame(outgoingClip)
+                        val cachedOut = remember(outgoingClip.id, outgoingClip.effectivePlaybackPath, outgoingClip.trimEndMs) {
+                            getCachedTransitionTailFrame(outgoingClip)
+                        }
+                        val outBmp by produceState<Bitmap?>(
+                            initialValue = cachedOut,
+                            outgoingClip.id,
+                            outgoingClip.effectivePlaybackPath,
+                            outgoingClip.trimEndMs
+                        ) {
+                            if (value == null) {
+                                value = withContext(Dispatchers.IO) {
+                                    preloadTransitionTailFrame(outgoingClip)
+                                }
                             }
                         }
                         outBmp?.let { bmp ->
@@ -298,14 +310,24 @@ fun KrypticEditorViewport(
                                 else -> outgoingClip.opacity.coerceIn(0.15f, 1f)
                             }
                             val outRotZ = outgoingClip.rotationDeg.toFloat()
+                            val outIsQuarter = outgoingClip.rotationDeg % 180 != 0
+                            val outRotScale = remember(stageSize, outgoingClip.width, outgoingClip.height, outIsQuarter) {
+                                if (!outIsQuarter || stageSize.width <= 0 || stageSize.height <= 0) 1f else {
+                                    val sw = stageSize.width.toFloat()
+                                    val sh = stageSize.height.toFloat()
+                                    val srcRatio = outgoingClip.width.coerceAtLeast(1).toFloat() / outgoingClip.height.coerceAtLeast(1).toFloat()
+                                    val rotRatio = outgoingClip.height.coerceAtLeast(1).toFloat() / outgoingClip.width.coerceAtLeast(1).toFloat()
+                                    val rawFitW = if (sw / sh > srcRatio) sh * srcRatio else sw
+                                    val targetW = if (sw / sh > rotRatio) sh * rotRatio else sw
+                                    val targetH = targetW / rotRatio.coerceAtLeast(0.01f)
+                                    if (rawFitW > 0f) (targetH / rawFitW).coerceIn(0.25f, 4f) else 1f
+                                }
+                            }
                             val outFreeRot = outgoingClip.freeRotationDeg
                             val outScale = outgoingClip.scale.coerceIn(0.20f, 4.0f)
                             val outTx = outgoingClip.offsetXFraction * stageSize.width.toFloat()
                             val outTy = outgoingClip.offsetYFraction * stageSize.height.toFloat()
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
@@ -313,10 +335,23 @@ fun KrypticEditorViewport(
                                         translationY = outTy
                                         scaleX = outScale * (if (outgoingClip.flipH) -1f else 1f)
                                         scaleY = outScale * (if (outgoingClip.flipV) -1f else 1f)
-                                        rotationZ = outFreeRot + outRotZ
+                                        rotationZ = outFreeRot
                                         alpha = outAlpha
                                     }
-                            )
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            rotationZ = outRotZ
+                                            scaleX = outRotScale
+                                            scaleY = outRotScale
+                                        }
+                                )
+                            }
                         }
                     }
 
@@ -335,35 +370,32 @@ fun KrypticEditorViewport(
                         }
                     }
 
-                    val wipeClipMod = if (transType == EditorTransitionType.WIPE_LEFT && transProgress < 1f) {
-                        Modifier.drawWithContent {
-                            clipRect(left = 0f, top = 0f, right = size.width * transProgress, bottom = size.height) {
-                                this@drawWithContent.drawContent()
-                            }
-                        }
-                    } else Modifier
-
                     val layerTransformMod = Modifier
                         .fillMaxSize()
-                        .then(wipeClipMod)
                         .graphicsLayer {
                             translationX = tx + transSlideX
                             translationY = ty
-                            scaleX = userScale * transScale
-                            scaleY = userScale * transScale
+                            scaleX = userScale * transScale * sX
+                            scaleY = userScale * transScale * sY
                             rotationZ = freeRotZ
+                            if (transType == EditorTransitionType.WIPE_LEFT && transProgress < 0.999f) {
+                                this.clip = true
+                                this.shape = WipeRevealShape(transProgress)
+                            } else {
+                                this.clip = false
+                            }
                         }
 
                     if (ep != null) {
                         var lastGradeCache by remember { mutableStateOf<EditorColorGrade?>(null) }
                         var cachedLayerPaint by remember { mutableStateOf<Paint?>(null) }
-                        val showVideoView = clip != null && !clip.isImage && track.visible && alphaVal > 0.005f
+                        // Keep PlayerView VISIBLE even when alphaVal == 0f at the start of a crossfade/fade-in
+                        // so Android never detaches/stalls the TextureView hardware surface right on the cut seam.
+                        val showVideoView = clip != null && !clip.isImage && track.visible
                         val videoAlpha = if (showVideoView) alphaVal else 0f
 
                         Box(
                             modifier = layerTransformMod.graphicsLayer {
-                                scaleX = sX
-                                scaleY = sY
                                 alpha = videoAlpha
                             }
                         ) {
@@ -430,8 +462,6 @@ fun KrypticEditorViewport(
                             }
                             Box(
                                 modifier = layerTransformMod.graphicsLayer {
-                                    scaleX = sX
-                                    scaleY = sY
                                     alpha = alphaVal
                                 }
                             ) {
@@ -976,6 +1006,13 @@ private fun normalizeSignedDeg(deg: Float): Float {
     return d
 }
 
+private class WipeRevealShape(private val fraction: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val clamped = fraction.coerceIn(0f, 1f)
+        return Outline.Rectangle(Rect(0f, 0f, size.width * clamped, size.height))
+    }
+}
+
 private val previewBitmapCache = object : LruCache<String, Bitmap>(24 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
 }
@@ -1003,13 +1040,29 @@ private val transitionTailCache = object : LruCache<String, Bitmap>(16 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
 }
 
-private fun loadTransitionTailFrame(clip: EditorClip): Bitmap? {
+private fun transitionTailCacheKey(clip: EditorClip): String {
+    val path = clip.effectivePlaybackPath
+    return if (clip.isImage) "$path@720" else "${clip.id}@$path@${clip.trimEndMs}"
+}
+
+internal fun getCachedTransitionTailFrame(clip: EditorClip): Bitmap? {
+    val path = clip.effectivePlaybackPath
+    if (path.isBlank()) return null
+    val key = transitionTailCacheKey(clip)
+    return if (clip.isImage) {
+        previewBitmapCache.get(key)?.takeIf { !it.isRecycled }
+    } else {
+        transitionTailCache.get(key)?.takeIf { !it.isRecycled }
+    }
+}
+
+internal fun preloadTransitionTailFrame(clip: EditorClip): Bitmap? {
     val path = clip.effectivePlaybackPath
     if (path.isBlank()) return null
     if (clip.isImage) {
         return decodeScaledBitmap(path, maxSide = 720)
     }
-    val cacheKey = "${clip.id}@$path@${clip.trimEndMs}"
+    val cacheKey = transitionTailCacheKey(clip)
     transitionTailCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
     val file = File(path)
     if (!file.exists()) return null

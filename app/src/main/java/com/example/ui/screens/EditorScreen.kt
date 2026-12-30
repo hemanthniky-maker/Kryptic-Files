@@ -118,6 +118,9 @@ import com.example.ui.components.KrypticEditorViewport
 import com.example.ui.components.KrypticTabHeader
 import com.example.ui.components.KrypticTimelineResizeHandle
 import com.example.ui.components.computeFadeMultiplier
+import com.example.ui.components.preloadTransitionTailFrame
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.ui.components.formatShortTime
 import com.example.ui.components.formatTimecode
 import com.example.ui.components.timelineNaturalHeightDp
@@ -227,6 +230,7 @@ fun EditorScreen(
     onSetClipFadesById: (String, Long, Long) -> Unit = { _, _, _ -> },
     onSetAudioFadesById: (String, Long, Long) -> Unit = { _, _, _ -> },
     onCloseGap: (String, Long, Long, Boolean) -> Unit = { _, _, _, _ -> },
+    onCloseAllGaps: (String) -> Unit = {},
     onSetClipTransition: (String, EditorTransitionType, Long, Boolean) -> Unit = { _, _, _, _ -> },
     onResetClipSpeed: () -> Unit = {},
     onResetClipColor: () -> Unit = {},
@@ -346,6 +350,24 @@ fun EditorScreen(
             .sorted()
             .joinToString(",")
     }
+    // Pre-warm outgoing tail frames for upcoming transitions near the playhead so transitions start with ZERO black flash
+    LaunchedEffect(project.clips, windowBucketMs) {
+        val warmStart = (windowBucketMs - 1_500L).coerceAtLeast(0L)
+        val warmEnd = windowBucketMs + 6_000L
+        val outgoingTargets = project.clips.mapNotNull { clip ->
+            if (clip.transitionInType == EditorTransitionType.NONE) return@mapNotNull null
+            if (clip.timelineStartMs !in warmStart..warmEnd) return@mapNotNull null
+            project.clips
+                .filter { it.trackId == clip.trackId && it.id != clip.id && it.timelineEndMs <= clip.timelineStartMs + 120L }
+                .maxByOrNull { it.timelineEndMs }
+                ?.takeIf { clip.timelineStartMs - it.timelineEndMs <= 120L }
+        }
+        if (outgoingTargets.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                outgoingTargets.forEach { preloadTransitionTailFrame(it) }
+            }
+        }
+    }
     LaunchedEffect(activeVideoTrackIdsKey) {
         val currentIds = activeVideoTrackIdsKey
             .split(',')
@@ -444,7 +466,13 @@ fun EditorScreen(
     val latestPlayhead by rememberUpdatedState(uiState.playheadMs)
     val latestPreviewMuted by rememberUpdatedState(uiState.isPreviewMuted)
 
-    fun syncTrackPlayersAt(proj: EditorProject, atMs: Long, playing: Boolean, muted: Boolean) {
+    fun syncTrackPlayersAt(
+        proj: EditorProject,
+        atMs: Long,
+        playing: Boolean,
+        muted: Boolean,
+        masterTrackId: String? = null
+    ) {
         val nowElapsed = SystemClock.elapsedRealtime()
         val activeClips = if (atMs >= proj.totalDurationMs && proj.totalDurationMs > 0L) {
             proj.activeVisualClipsAt((atMs - 1L).coerceAtLeast(0L))
@@ -463,10 +491,11 @@ fun EditorScreen(
                 return@forEach
             }
 
-            val key = "${clip.id}:$playbackPath"
-            val newlyLoaded = loadedClipKeyPerTrack[track.id] != key
+            // Key loaded media by playbackPath ONLY so split clips from the same source video glide
+            // straight across the cut seam without tearing down/re-preparing the hardware decoder.
+            val newlyLoaded = loadedClipKeyPerTrack[track.id] != playbackPath
             if (newlyLoaded) {
-                loadedClipKeyPerTrack[track.id] = key
+                loadedClipKeyPerTrack[track.id] = playbackPath
                 lastAppliedSpeedPerTrack.remove(track.id)
                 lastSeekAtPerTrack.remove(track.id)
                 lastSeekTargetPerTrack.remove(track.id)
@@ -486,27 +515,40 @@ fun EditorScreen(
 
             val lastSeekAt = lastSeekAtPerTrack[track.id] ?: 0L
             val lastTarget = lastSeekTargetPerTrack[track.id] ?: Long.MIN_VALUE
-            val shouldSeek = if (newlyLoaded || (playing && lastSeekAt == 0L)) {
+            val isMaster = playing && track.id == masterTrackId
+            val shouldSeek = if (newlyLoaded) {
                 true
             } else if (playing) {
-                (nowElapsed - lastSeekAt > 650L) &&
-                    ep.playbackState == Player.STATE_READY &&
-                    abs(ep.currentPosition - targetSrcMs) > 260L
+                if (isMaster) {
+                    // Never fight the master video player with drift seeks while it plays normally.
+                    // Only seek when starting playback from a materially different position.
+                    lastSeekAt == 0L && abs(ep.currentPosition - targetSrcMs) > 350L
+                } else {
+                    (nowElapsed - lastSeekAt > 950L) &&
+                        ep.playbackState == Player.STATE_READY &&
+                        abs(ep.currentPosition - targetSrcMs) > 450L
+                }
             } else {
                 (abs(targetSrcMs - lastTarget) > 25L && nowElapsed - lastSeekAt > 80L) ||
-                    (nowElapsed - lastSeekAt > 180L && abs(ep.currentPosition - targetSrcMs) > 90L)
+                    (nowElapsed - lastSeekAt > 180L && abs(ep.currentPosition - targetSrcMs) > 100L)
             }
             if (shouldSeek) {
                 ep.seekTo(targetSrcMs)
                 lastSeekAtPerTrack[track.id] = nowElapsed
                 lastSeekTargetPerTrack[track.id] = targetSrcMs
+            } else if (playing && lastSeekAt == 0L) {
+                lastSeekAtPerTrack[track.id] = nowElapsed
+                lastSeekTargetPerTrack[track.id] = targetSrcMs
             }
 
             val fadeMult = computeFadeMultiplier(clip, localTimelineMs)
-            ep.volume = if (muted || track.muted || clip.muted || !clip.hasAudio || clip.hasDetachedAudio) {
+            val desiredVol = if (muted || track.muted || clip.muted || !clip.hasAudio || clip.hasDetachedAudio) {
                 0f
             } else {
                 (clip.volume.coerceIn(0f, 1.5f).coerceAtMost(1f) * fadeMult)
+            }
+            if (abs(ep.volume - desiredVol) > 0.01f) {
+                ep.volume = desiredVol
             }
             if (ep.playWhenReady != playing) {
                 ep.playWhenReady = playing
@@ -525,16 +567,17 @@ fun EditorScreen(
                 val localPos = (atMs - audio.startOffsetMs).coerceIn(0L, audio.trimmedDurationMs)
                 val targetSrc = (audio.trimStartMs + (localPos * spd).toLong()).coerceIn(audio.trimStartMs, audio.trimEndMs)
                 val lastSeekAt = lastSeekAtPerAudio[audio.id] ?: 0L
-                val driftSeek = (nowElapsed - lastSeekAt > 650L) &&
+                val driftSeek = (nowElapsed - lastSeekAt > 950L) &&
                     ap.playbackState == Player.STATE_READY &&
-                    abs(ap.currentPosition - targetSrc) > 260L
+                    abs(ap.currentPosition - targetSrc) > 450L
                 if (lastSeekAt == 0L || driftSeek) {
                     ap.seekTo(targetSrc)
                     lastSeekAtPerAudio[audio.id] = nowElapsed
                     lastSeekTargetPerAudio[audio.id] = targetSrc
                 }
                 val fadeMult = computeAudioFadeMultiplier(audio, localPos)
-                ap.volume = (audio.volume.coerceIn(0f, 1f) * fadeMult)
+                val desiredVol = (audio.volume.coerceIn(0f, 1f) * fadeMult)
+                if (abs(ap.volume - desiredVol) > 0.01f) ap.volume = desiredVol
                 if (!ap.playWhenReady) ap.playWhenReady = true
             } else {
                 if (ap.playWhenReady) ap.playWhenReady = false
@@ -574,7 +617,27 @@ fun EditorScreen(
 
         var cursorMs = latestPlayhead
         var lastTickNs = System.nanoTime()
-        syncTrackPlayersAt(latestProject, cursorMs, playing = true, muted = latestPreviewMuted)
+
+        fun pickMasterClipAndPlayer(proj: EditorProject, atMs: Long): Pair<EditorClip, ExoPlayer>? {
+            val active = proj.activeVisualClipsAt(atMs)
+                .filter { !it.isImage && proj.isTrackVisible(it.trackId) }
+            for (clip in active) {
+                val ep = trackPlayers[clip.trackId] ?: continue
+                if (loadedClipKeyPerTrack[clip.trackId] == clip.effectivePlaybackPath) {
+                    return clip to ep
+                }
+            }
+            return null
+        }
+
+        val initialMaster = pickMasterClipAndPlayer(latestProject, cursorMs)
+        syncTrackPlayersAt(
+            latestProject,
+            cursorMs,
+            playing = true,
+            muted = latestPreviewMuted,
+            masterTrackId = initialMaster?.first?.trackId
+        )
 
         while (latestPlaying) {
             delay(20L)
@@ -589,7 +652,30 @@ fun EditorScreen(
                 break
             }
 
-            cursorMs = (cursorMs + dtMs).coerceAtMost(total)
+            val master = pickMasterClipAndPlayer(proj, cursorMs)
+            val nextCursorMs = if (master != null) {
+                val (mClip, mPlayer) = master
+                when (mPlayer.playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        // Hold the playhead steady while the decoder buffers so we never run ahead and trigger seek loops.
+                        cursorMs
+                    }
+                    Player.STATE_READY -> {
+                        val spd = mClip.speed.coerceIn(0.25f, 4f)
+                        val derived = mClip.timelineStartMs + ((mPlayer.currentPosition - mClip.trimStartMs) / spd).toLong()
+                        if (derived in (cursorMs - 40L)..(mClip.timelineEndMs + 100L)) {
+                            maxOf(cursorMs, derived.coerceAtMost(total))
+                        } else {
+                            (cursorMs + dtMs).coerceAtMost(total)
+                        }
+                    }
+                    else -> (cursorMs + dtMs).coerceAtMost(total)
+                }
+            } else {
+                (cursorMs + dtMs).coerceAtMost(total)
+            }
+
+            cursorMs = nextCursorMs
             onSetPlayheadMs(cursorMs)
 
             if (cursorMs >= total) {
@@ -599,7 +685,14 @@ fun EditorScreen(
                 break
             }
 
-            syncTrackPlayersAt(proj, cursorMs, playing = true, muted = latestPreviewMuted)
+            val curMasterTrackId = pickMasterClipAndPlayer(proj, cursorMs)?.first?.trackId
+            syncTrackPlayersAt(
+                proj,
+                cursorMs,
+                playing = true,
+                muted = latestPreviewMuted,
+                masterTrackId = curMasterTrackId
+            )
         }
     }
 
@@ -717,6 +810,7 @@ fun EditorScreen(
             onSetClipFades = onSetClipFadesById,
             onSetAudioFades = onSetAudioFadesById,
             onCloseGap = onCloseGap,
+            onCloseAllGaps = onCloseAllGaps,
             onSetClipTransition = onSetClipTransition,
             selectedTimelineKeys = uiState.selectedTimelineKeys,
             onTapTimelineItem = onTapTimelineItem,

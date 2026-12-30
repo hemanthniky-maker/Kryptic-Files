@@ -1757,6 +1757,127 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         emit(EditorEvent.ShowMessage(msg))
     }
 
+    fun closeAllGaps(trackId: String) {
+        flushContinuousEditIfNeeded()
+        val project = _uiState.value.project ?: return
+        val track = project.tracks.firstOrNull { it.id == trackId } ?: return
+        if (track.locked) {
+            emit(EditorEvent.ShowMessage("Track is locked."))
+            return
+        }
+
+        var closedCount = 0
+        val updatedClips: List<EditorClip>
+        val updatedAudios: List<EditorAudioTrack>
+        val updatedTexts: List<EditorTextOverlay>
+
+        when (track.type) {
+            EditorTrackType.VIDEO -> {
+                val sorted = project.clips.filter { it.trackId == trackId }.sortedBy { it.timelineStartMs }
+                if (sorted.size < 2) return
+                val newStarts = mutableMapOf<String, Long>()
+                val linkedShift = mutableMapOf<String, Long>()
+                var cursorMs = sorted.first().timelineStartMs
+                sorted.forEach { clip ->
+                    val gap = clip.timelineStartMs - cursorMs
+                    if (gap > 10L) {
+                        closedCount++
+                        val nextStart = cursorMs
+                        newStarts[clip.id] = nextStart
+                        clip.linkGroupId?.let { linkedShift[it] = gap }
+                        cursorMs = nextStart + clip.effectiveDurationMs
+                    } else {
+                        cursorMs = maxOf(cursorMs, clip.timelineEndMs)
+                    }
+                }
+                if (closedCount == 0) {
+                    emit(EditorEvent.ShowMessage("No gaps to close on ${track.name}"))
+                    return
+                }
+                updatedClips = project.clips.map { c ->
+                    newStarts[c.id]?.let { c.copy(timelineStartMs = it.coerceAtLeast(0L)) } ?: c
+                }
+                updatedAudios = project.audioTracks.map { a ->
+                    val delta = a.linkGroupId?.let { linkedShift[it] }
+                    if (delta != null && !project.isTrackLocked(a.trackId)) {
+                        a.copy(startOffsetMs = (a.startOffsetMs - delta).coerceAtLeast(0L))
+                    } else a
+                }
+                updatedTexts = project.textOverlays
+            }
+            EditorTrackType.AUDIO -> {
+                val sorted = project.audioTracks.filter { it.trackId == trackId }.sortedBy { it.startOffsetMs }
+                if (sorted.size < 2) return
+                val newStarts = mutableMapOf<String, Long>()
+                val linkedShift = mutableMapOf<String, Long>()
+                var cursorMs = sorted.first().startOffsetMs
+                sorted.forEach { aud ->
+                    val gap = aud.startOffsetMs - cursorMs
+                    if (gap > 10L) {
+                        closedCount++
+                        val nextStart = cursorMs
+                        newStarts[aud.id] = nextStart
+                        aud.linkGroupId?.let { linkedShift[it] = gap }
+                        cursorMs = nextStart + aud.trimmedDurationMs
+                    } else {
+                        cursorMs = maxOf(cursorMs, aud.timelineEndMs)
+                    }
+                }
+                if (closedCount == 0) {
+                    emit(EditorEvent.ShowMessage("No gaps to close on ${track.name}"))
+                    return
+                }
+                updatedAudios = project.audioTracks.map { a ->
+                    newStarts[a.id]?.let { a.copy(startOffsetMs = it.coerceAtLeast(0L)) } ?: a
+                }
+                updatedClips = project.clips.map { c ->
+                    val delta = c.linkGroupId?.let { linkedShift[it] }
+                    if (delta != null && !project.isTrackLocked(c.trackId)) {
+                        c.copy(timelineStartMs = (c.timelineStartMs - delta).coerceAtLeast(0L))
+                    } else c
+                }
+                updatedTexts = project.textOverlays
+            }
+            EditorTrackType.TEXT -> {
+                val sorted = project.textOverlays.filter { it.trackId == trackId }.sortedBy { it.startMs }
+                if (sorted.size < 2) return
+                val newStarts = mutableMapOf<String, Long>()
+                var cursorMs = sorted.first().startMs
+                sorted.forEach { ov ->
+                    val gap = ov.startMs - cursorMs
+                    if (gap > 10L) {
+                        closedCount++
+                        newStarts[ov.id] = cursorMs
+                        cursorMs += ov.durationMs
+                    } else {
+                        cursorMs = maxOf(cursorMs, ov.endMs)
+                    }
+                }
+                if (closedCount == 0) {
+                    emit(EditorEvent.ShowMessage("No gaps to close on ${track.name}"))
+                    return
+                }
+                updatedClips = project.clips
+                updatedAudios = project.audioTracks
+                updatedTexts = project.textOverlays.map { t ->
+                    newStarts[t.id]?.let { ns ->
+                        val dur = t.durationMs
+                        t.copy(startMs = ns.coerceAtLeast(0L), endMs = ns.coerceAtLeast(0L) + dur)
+                    } ?: t
+                }
+            }
+        }
+
+        commitProject(
+            project.copy(
+                clips = updatedClips,
+                audioTracks = updatedAudios,
+                textOverlays = updatedTexts
+            ).ensureTracksAndClamp()
+        )
+        emit(EditorEvent.ShowMessage("Closed $closedCount gap${if (closedCount == 1) "" else "s"} on ${track.name}"))
+    }
+
     fun duplicateActiveClip() {
         val active = _uiState.value.activeClip ?: return
         duplicateClipById(active.id)

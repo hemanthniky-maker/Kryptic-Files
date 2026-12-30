@@ -1732,6 +1732,7 @@ private fun KrypticApp(
                     onSetClipFadesById = { id, fIn, fOut -> editorViewModel.setClipFadesById(id, fIn, fOut, false) },
                     onSetAudioFadesById = { id, fIn, fOut -> editorViewModel.setAudioFadesById(id, fIn, fOut, false) },
                     onCloseGap = editorViewModel::closeGap,
+                    onCloseAllGaps = editorViewModel::closeAllGaps,
                     onSetClipTransition = editorViewModel::setClipTransition,
                     onResetClipSpeed = editorViewModel::resetActiveClipSpeed,
                     onResetClipColor = editorViewModel::resetActiveClipColor,
